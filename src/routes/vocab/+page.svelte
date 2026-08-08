@@ -289,18 +289,9 @@
 
 			<div class="char-display">
 				{testCurrent.type === 'reading' 
-					? (testCurrent.item.word !== testCurrent.item.kana ? testCurrent.item.word : testCurrent.item.meaning)
-					: testCurrent.item.word}
+					? testCurrent.item.meaning
+					: testCurrent.item.kana}
 			</div>
-			{#if testCurrent.type === 'reading'}
-				{#if testCurrent.item.word !== testCurrent.item.kana}
-					<div class="card-kanji">{testCurrent.item.meaning}</div>
-				{/if}
-			{:else}
-				{#if testCurrent.item.word !== testCurrent.item.kana}
-					<div class="card-kanji">{testCurrent.item.kana}</div>
-				{/if}
-			{/if}
 
 			{#if testFeedback === 'none'}
 				{#if testCurrent.type === 'reading'}
