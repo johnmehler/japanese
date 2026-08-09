@@ -4,7 +4,7 @@
 
 	type Mode = 'select' | 'test';
 	type Level = 'n5' | 'n4';
-	type MenuStage = 'levels' | 'options';
+	type MenuStage = 'levels' | 'units' | 'options';
 	type StudyMode = 'all' | 'missed';
 	type TestType = 'reading' | 'meaning';
 
@@ -22,6 +22,7 @@
 	let mode = $state<Mode>('select');
 	let menuStage = $state<MenuStage>('levels');
 	let selectedLevel = $state<Level>('n5');
+	let selectedUnit = $state<number | 'all'>('all');
 	let studyMode = $state<StudyMode>('all');
 
 	// Test state
@@ -37,8 +38,19 @@
 		return selectedLevel === 'n4' ? n4Vocab : n5Data;
 	}
 
+	function getFilteredVocab(): VocabItem[] {
+		const vocab = getVocab();
+		if (selectedUnit === 'all') return vocab;
+		return vocab.filter(v => v.unit === selectedUnit);
+	}
+
 	function selectLevel(level: Level) {
 		selectedLevel = level;
+		menuStage = 'units';
+	}
+
+	function selectUnit(unit: number | 'all') {
+		selectedUnit = unit;
 		menuStage = 'options';
 	}
 
@@ -99,13 +111,13 @@
 
 	function getMissedCount(): number {
 		const progress = loadProgress();
-		return getVocab().filter((item) => progress[item.id]?.isMissed).length;
+		return getFilteredVocab().filter((item) => progress[item.id]?.isMissed).length;
 	}
 
 	function startStudy(selectedStudyMode: StudyMode) {
 		studyMode = selectedStudyMode;
 		const progress = loadProgress();
-		const vocab = getVocab();
+		const vocab = getFilteredVocab();
 
 		let itemsToStudy: VocabItem[] = [];
 		if (studyMode === 'all') {
@@ -208,6 +220,18 @@
 			selectLevel(e.key === '1' ? 'n5' : 'n4');
 			return;
 		}
+		if (menuStage === 'units') {
+			if (e.key >= '1' && e.key <= '5') {
+				e.preventDefault();
+				selectUnit(Number(e.key));
+				return;
+			}
+			if (e.key === '6') {
+				e.preventDefault();
+				selectUnit('all');
+				return;
+			}
+		}
 		if (menuStage === 'options' && e.key === '1') {
 			e.preventDefault();
 			startStudy('all');
@@ -221,6 +245,8 @@
 		if (isBackKey(e)) {
 			e.preventDefault();
 			if (menuStage === 'options') {
+				menuStage = 'units';
+			} else if (menuStage === 'units') {
 				menuStage = 'levels';
 			} else {
 				goto('/');
@@ -252,10 +278,24 @@
 				<span class="mode-sample">Intermediate vocabulary</span>
 			</button>
 			<a href="/" class="back-link">← Home</a>
-		{:else}
+		{:else if menuStage === 'units'}
 			<h1>{selectedLevel.toUpperCase()} Vocab</h1>
+			<p class="subtitle">Choose a unit</p>
+			{#each [1, 2, 3, 4, 5] as u}
+				<button onclick={() => selectUnit(u)} class="mode-btn">
+					<span class="mode-label"><span class="shortcut">{u}</span> Unit {u}</span>
+					<span class="mode-sample">~140 words</span>
+				</button>
+			{/each}
+			<button onclick={() => selectUnit('all')} class="mode-btn">
+				<span class="mode-label"><span class="shortcut">6</span> All Units</span>
+				<span class="mode-sample">The whole level</span>
+			</button>
+			<p class="hint">H / Esc back</p>
+		{:else}
+			<h1>{selectedLevel.toUpperCase()} {selectedUnit === 'all' ? '' : `Unit ${selectedUnit}`} Vocab</h1>
 			<p class="subtitle">Choose study mode</p>
-			<button onclick={() => startStudy('all')} class="mode-btn" disabled={getVocab().length === 0}>
+			<button onclick={() => startStudy('all')} class="mode-btn" disabled={getFilteredVocab().length === 0}>
 				<span class="mode-label"><span class="shortcut">1</span> All Words</span>
 				<span class="mode-sample">Learn & level up your vocabulary</span>
 			</button>
