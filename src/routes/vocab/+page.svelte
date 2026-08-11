@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { n4Vocab, n5Vocab as n5Data, type VocabItem } from '$lib/data/vocab';
+	import { n4Vocab, n5Vocab as n5Data, isReadingCorrect, type VocabItem } from '$lib/data/vocab';
 
 	type Mode = 'select' | 'test';
 	type Level = 'n5' | 'n4';
@@ -150,9 +150,15 @@
 	}
 
 	function makeChoices(item: VocabItem): string[] {
-		const others = getVocab().filter((v) => v.id !== item.id);
-		const wrong = shuffle(others).slice(0, 3).map((v) => v.meaning);
-		return shuffle([item.meaning, ...wrong]);
+		const others = getVocab().filter((v) => v.id !== item.id && v.meaning !== item.meaning);
+		const wrongMeanings: string[] = [];
+		for (const v of shuffle(others)) {
+			if (!wrongMeanings.includes(v.meaning)) {
+				wrongMeanings.push(v.meaning);
+			}
+			if (wrongMeanings.length === 3) break;
+		}
+		return shuffle([item.meaning, ...wrongMeanings]);
 	}
 
 	function nextTestQuestion() {
@@ -173,8 +179,7 @@
 
 		let correct: boolean;
 		if (testCurrent.type === 'reading') {
-			const answer = testInput.trim();
-			correct = answer === testCurrent.item.kana || answer.toLowerCase() === testCurrent.item.romaji;
+			correct = isReadingCorrect(testInput, testCurrent.item.kana, testCurrent.item.romaji);
 		} else {
 			correct = testInput === testCurrent.item.meaning;
 		}
@@ -183,8 +188,6 @@
 		testCount++;
 		if (correct) testCorrect++;
 		recordResult(testCurrent.item.id, correct);
-		
-		// Optional: if wrong in 'all' mode, they could see it again, but user said just goes to Missed Words.
 	}
 
 	function selectChoice(choice: string) {
