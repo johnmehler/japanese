@@ -1,23 +1,58 @@
 :root {
-	--bg: #ffffff;
-	--text: #1a1a1a;
-	--text-secondary: #6b7280;
-	--primary: var(--c3);
-	--primary-hover: var(--c4);
-	--border: #e5e7eb;
-	--surface: #f9fafb;
+	--bg: #f8f5ef;
+	--surface: #ffffff;
+	--surface-alt: #f2ede4;
+	--text: #181614;
+	--text-secondary: #625c54;
+	--text-muted: #8a8277;
+	--border: #e4ddd2;
+	--border-strong: #cfc6b8;
+	--primary: #c43c2c;
+	--primary-hover: #a62f21;
+	--primary-soft: rgba(196, 60, 44, 0.09);
+	--indigo: #2c4a6e;
+	--indigo-soft: rgba(44, 74, 110, 0.1);
+	--success: #2a7a4f;
+	--success-soft: rgba(42, 122, 79, 0.11);
+	--warn: #b4690e;
+	--warn-soft: rgba(180, 105, 14, 0.11);
 	--radius: 12px;
+	--radius-sm: 8px;
+	--shadow-sm: 0 1px 2px rgba(24, 22, 20, 0.04);
+	--shadow-md: 0 6px 20px rgba(24, 22, 20, 0.06);
+	--font-sans: 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+	--font-serif: 'Noto Serif JP', Georgia, serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+	/* Legacy palette compatibility for upgraded drill views */
+	--c1: #2a7a4f;
+	--c2: #c43c2c;
+	--c3: #c43c2c;
+	--c4: #a62f21;
+	--c5: #2c4a6e;
 }
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--bg: #0f0f0f;
-		--text: #f5f5f5;
-		--text-secondary: #9ca3af;
-		--primary: var(--c2);
-		--primary-hover: var(--c5);
-		--border: #2a2a2a;
-		--surface: #1a1a1a;
+		--bg: #11100f;
+		--surface: #191816;
+		--surface-alt: #22201d;
+		--text: #f3efe8;
+		--text-secondary: #a8a095;
+		--text-muted: #787168;
+		--border: #2c2925;
+		--border-strong: #3e3a34;
+		--primary: #e05a47;
+		--primary-hover: #ef6f5d;
+		--primary-soft: rgba(224, 90, 71, 0.14);
+		--indigo: #7aa6d6;
+		--indigo-soft: rgba(122, 166, 214, 0.14);
+		--success: #45b376;
+		--success-soft: rgba(69, 179, 118, 0.14);
+		--warn: #e5a336;
+		--warn-soft: rgba(229, 163, 54, 0.14);
+		--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+		--shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
 	}
 }
 
@@ -29,14 +64,120 @@
 
 html,
 body {
-	font-family: system-ui, -apple-system, sans-serif;
+	font-family: var(--font-sans);
 	background-color: var(--bg);
 	color: var(--text);
 	min-height: 100vh;
+	line-height: 1.55;
 	-webkit-font-smoothing: antialiased;
 }
 
 a {
 	color: inherit;
 	text-decoration: none;
+}
+
+button {
+	font-family: inherit;
+	cursor: pointer;
+}
+
+input,
+textarea,
+select {
+	font-family: inherit;
+}
+
+.jp-serif {
+	font-family: var(--font-serif);
+}
+
+.mono {
+	font-family: var(--font-mono);
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.45rem;
+	padding: 0.55rem 1rem;
+	border-radius: var(--radius-sm);
+	font-size: 0.875rem;
+	font-weight: 500;
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+}
+
+.btn:hover:not(:disabled) {
+	border-color: var(--border-strong);
+	background: var(--surface-alt);
+}
+
+.btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.btn-primary {
+	background: var(--primary);
+	border-color: var(--primary);
+	color: #fff;
+}
+
+.btn-primary:hover:not(:disabled) {
+	background: var(--primary-hover);
+	border-color: var(--primary-hover);
+}
+
+.btn-ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--text-secondary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+	background: var(--surface-alt);
+	color: var(--text);
+}
+
+.badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.18rem 0.55rem;
+	border-radius: 999px;
+	font-size: 0.72rem;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	background: var(--surface-alt);
+	color: var(--text-secondary);
+	border: 1px solid var(--border);
+}
+
+.badge-primary {
+	background: var(--primary-soft);
+	color: var(--primary);
+	border-color: transparent;
+}
+
+.badge-indigo {
+	background: var(--indigo-soft);
+	color: var(--indigo);
+	border-color: transparent;
+}
+
+.badge-success {
+	background: var(--success-soft);
+	color: var(--success);
+	border-color: transparent;
+}
+
+.card {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	box-shadow: var(--shadow-sm);
 }

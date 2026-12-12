@@ -1,6 +1,10 @@
 {
 	"/": [],
+	"/api/tutor": [
+		"src/routes/api/tutor/+server.ts"
+	],
 	"/kanji": [],
 	"/letters": [],
+	"/tutor": [],
 	"/vocab": []
 }

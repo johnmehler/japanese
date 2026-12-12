@@ -14,7 +14,8 @@ export const nodes = [
 	() => import('./nodes/2'),
 	() => import('./nodes/3'),
 	() => import('./nodes/4'),
-	() => import('./nodes/5')
+	() => import('./nodes/5'),
+	() => import('./nodes/6')
 ];
 
 export const server_loads = [];
@@ -23,7 +24,8 @@ export const dictionary = {
 		"/": [2],
 		"/kanji": [3],
 		"/letters": [4],
-		"/vocab": [5]
+		"/tutor": [5],
+		"/vocab": [6]
 	};
 
 export const hooks = {

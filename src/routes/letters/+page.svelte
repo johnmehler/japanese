@@ -1,190 +1,48 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { getKana, type KanaSet } from '$lib/data/kana';
+	import {
+		getKana,
+		hiragana,
+		hiraganaDakuten,
+		hiraganaYoon,
+		katakana,
+		type KanaChar,
+		type KanaSet
+	} from '$lib/data/kana';
 	import { SRSDeck } from '$lib/srs';
+	import { speakJapanese } from '$lib/audio';
 
-	let mode = $state<'select' | 'missed-options' | 'quiz' | 'study'>('select');
-	let selectedSet = $state<KanaSet | null>(null);
-	let selectedMissedSet = $state<KanaSet | null>(null);
+	type Mode = 'chart' | 'quiz';
+	type Direction = 'forward' | 'reverse';
+
+	let mode = $state<Mode>('chart');
+	let chartTab = $state<'hiragana' | 'katakana' | 'dakuten' | 'yoon'>('hiragana');
+	let selectedSet = $state<KanaSet>('hiragana');
+	let direction = $state<Direction>('forward');
+	let missedOnly = $state(false);
+
+	// Quiz state
 	let deck = $state<SRSDeck | null>(null);
-	let quizLabel = $state('');
-	let quizDirection = $state<'forward' | 'reverse'>('forward');
-
-	let queue = $state<string[]>([]);
-	let currentId = $state<string | null>(null);
-	let currentChar = $state('');
-	let currentRomaji = $state('');
+	let queue = $state<KanaChar[]>([]);
+	let current = $state<KanaChar | null>(null);
 	let input = $state('');
+	let choices = $state<KanaChar[]>([]);
+	let selectedChoice = $state<string | null>(null);
 	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
-	let sessionCount = $state(0);
+	let sessionTotal = $state(0);
 	let sessionCorrect = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
 
-	// Study state
-	let studyQueue = $state<string[]>([]);
-	let studyId = $state<string | null>(null);
-	let studyFlipped = $state(false);
-	let studyCount = $state(0);
+	let chartItems = $derived(
+		chartTab === 'hiragana'
+			? hiragana
+			: chartTab === 'katakana'
+				? katakana
+				: chartTab === 'dakuten'
+					? hiraganaDakuten
+					: hiraganaYoon
+	);
 
-	// Reverse mode: multiple choice
-	let choices = $state<string[]>([]);
-	let selectedChoice = $state<string | null>(null);
-	let isMissedMode = $state(false);
-
-	type LetterStats = {
-		total: number;
-		correct: number;
-		wrong: number;
-	};
-
-	function getLetterStats(): Record<string, LetterStats> {
-		if (typeof localStorage === 'undefined') return {};
-		try {
-			const raw = localStorage.getItem('letters:stats');
-			return raw ? JSON.parse(raw) : {};
-		} catch {
-			return {};
-		}
-	}
-
-	function recordAnswer(char: string, correct: boolean) {
-		if (typeof localStorage === 'undefined') return;
-		const stats = getLetterStats();
-		const current = stats[char] ?? { total: 0, correct: 0, wrong: 0 };
-		stats[char] = {
-			total: current.total + 1,
-			correct: current.correct + (correct ? 1 : 0),
-			wrong: current.wrong + (correct ? 0 : 1),
-		};
-		localStorage.setItem('letters:stats', JSON.stringify(stats));
-	}
-
-	function getMissCounts(set: KanaSet): Record<string, number> {
-		if (typeof localStorage === 'undefined') return {};
-		try {
-			const raw = localStorage.getItem(`letters:miss:${set}`);
-			return raw ? JSON.parse(raw) : {};
-		} catch {
-			return {};
-		}
-	}
-
-	function recordMiss(set: KanaSet, char: string) {
-		if (typeof localStorage === 'undefined') return;
-		const counts = getMissCounts(set);
-		counts[char] = (counts[char] ?? 0) + 1;
-		localStorage.setItem(`letters:miss:${set}`, JSON.stringify(counts));
-	}
-
-	function getMissedLetters(set: KanaSet, limit = 15): string[] {
-		const stats = getLetterStats();
-		const legacyCounts = getMissCounts(set);
-		if (set === 'both') {
-			for (const [char, count] of Object.entries(getMissCounts('hiragana')))
-				legacyCounts[char] = Math.max(legacyCounts[char] ?? 0, count);
-			for (const [char, count] of Object.entries(getMissCounts('katakana')))
-				legacyCounts[char] = Math.max(legacyCounts[char] ?? 0, count);
-		}
-		const chars = getKana(set);
-
-		return chars
-			.map(({ char }) => {
-				const stat = stats[char];
-				const wrong = Math.max(stat?.wrong ?? 0, legacyCounts[char] ?? 0);
-				const total = Math.max(stat?.total ?? 0, wrong);
-				const missRate = total > 0 ? wrong / total : 0;
-				return { char, wrong, score: wrong * (1 + missRate) };
-			})
-			.filter(({ wrong }) => wrong > 0)
-			.sort((a, b) => b.score - a.score || b.wrong - a.wrong)
-			.slice(0, limit)
-			.map(({ char }) => char);
-	}
-
-	function startQuiz(set: KanaSet, direction: 'forward' | 'reverse' = 'forward') {
-		selectedSet = set;
-		isMissedMode = false;
-		quizDirection = direction;
-		deck = new SRSDeck(`letters:${set}`);
-		const chars = getKana(set);
-		const allIds = chars.map((c) => c.char);
-		const due = deck.getDueCards(allIds);
-		queue = shuffle(due);
-		quizLabel = set === 'hiragana' ? 'Hiragana' : set === 'katakana' ? 'Katakana' : 'Combined';
-		if (direction === 'reverse') quizLabel += ' (reverse)';
-		sessionCount = 0;
-		sessionCorrect = 0;
-		feedback = 'none';
-		input = '';
-		mode = 'quiz';
-		nextCard();
-	}
-
-	function openMissedOptions(set: KanaSet) {
-		selectedMissedSet = set;
-		mode = 'missed-options';
-	}
-
-	function startMissedQuiz(set: KanaSet, direction: 'forward' | 'reverse' = 'forward') {
-		const missed = getMissedLetters(set);
-		if (missed.length === 0) return;
-		selectedSet = set;
-		isMissedMode = true;
-		quizDirection = direction;
-		deck = new SRSDeck(`letters:${set}`);
-		queue = shuffle(missed);
-		quizLabel = 'Missed';
-		if (direction === 'reverse') quizLabel += ' (reverse)';
-		sessionCount = 0;
-		sessionCorrect = 0;
-		feedback = 'none';
-		input = '';
-		mode = 'quiz';
-		nextCard();
-	}
-
-	function startMissedStudy(set: KanaSet) {
-		const missed = getMissedLetters(set);
-		if (missed.length === 0) return;
-		selectedSet = set;
-		deck = new SRSDeck(`letters:${set}`);
-		studyQueue = shuffle(missed);
-		studyCount = 0;
-		studyFlipped = false;
-		mode = 'study';
-		nextStudyCard();
-	}
-
-	function nextStudyCard() {
-		if (studyQueue.length === 0) {
-			studyId = null;
-			return;
-		}
-		studyId = studyQueue.shift() ?? null;
-		const chars = getKana(selectedSet!);
-		const found = chars.find((c) => c.char === studyId);
-		currentChar = found?.char ?? '';
-		currentRomaji = found?.romaji ?? '';
-		studyFlipped = false;
-		studyCount++;
-	}
-
-	function flipStudyCard() {
-		studyFlipped = !studyFlipped;
-	}
-
-	function studyRate(rating: 'again' | 'hard' | 'good' | 'easy') {
-		if (!deck || !studyId) return;
-		const quality = rating === 'again' ? 0 : rating === 'hard' ? 3 : rating === 'good' ? 4 : 5;
-		deck.review(studyId, quality);
-
-		if (rating === 'again' || rating === 'hard') {
-			studyQueue.splice(Math.min(rating === 'again' ? 2 : 4, studyQueue.length), 0, studyId);
-		}
-		nextStudyCard();
-	}
-
-	function shuffle(arr: string[]) {
+	function shuffle<T>(arr: T[]): T[] {
 		const copy = [...arr];
 		for (let i = copy.length - 1; i > 0; i--) {
 			const j = Math.floor(Math.random() * (i + 1));
@@ -193,680 +51,557 @@
 		return copy;
 	}
 
-	function nextCard() {
-		if (queue.length === 0) {
-			currentId = null;
-			return;
+	function getMissMap(): Record<string, number> {
+		if (typeof localStorage === 'undefined') return {};
+		try {
+			const raw = localStorage.getItem('letters:stats');
+			if (!raw) return {};
+			const parsed = JSON.parse(raw) as Record<string, { wrong?: number }>;
+			const out: Record<string, number> = {};
+			for (const [k, v] of Object.entries(parsed)) {
+				if (v?.wrong) out[k] = v.wrong;
+			}
+			return out;
+		} catch {
+			return {};
 		}
-		currentId = queue.shift() ?? null;
-		const chars = getKana(selectedSet!);
-		const found = chars.find((c) => c.char === currentId);
-		currentChar = found?.char ?? '';
-		currentRomaji = found?.romaji ?? '';
-		input = '';
-		feedback = 'none';
-		selectedChoice = null;
-		if (quizDirection === 'reverse' && found) {
-			choices = makeChoices(found.char, chars);
+	}
+
+	function recordStat(char: string, correct: boolean) {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			const raw = localStorage.getItem('letters:stats');
+			const stats = raw ? JSON.parse(raw) : {};
+			const prev = stats[char] ?? { total: 0, correct: 0, wrong: 0 };
+			stats[char] = {
+				total: prev.total + 1,
+				correct: prev.correct + (correct ? 1 : 0),
+				wrong: prev.wrong + (correct ? 0 : 1)
+			};
+			localStorage.setItem('letters:stats', JSON.stringify(stats));
+		} catch {
+			// ignore
+		}
+	}
+
+	function startQuiz(set: KanaSet, dir: Direction, onlyMissed = false) {
+		selectedSet = set;
+		direction = dir;
+		missedOnly = onlyMissed;
+		deck = new SRSDeck(`letters:${set}`);
+		const all = getKana(set);
+
+		let pool = all;
+		if (onlyMissed) {
+			const misses = getMissMap();
+			const missed = all.filter((k) => (misses[k.char] ?? 0) > 0);
+			pool = missed.length > 0 ? missed : all;
 		} else {
-			requestAnimationFrame(() => inputEl?.focus());
-		}
-	}
-
-	function makeChoices(correctChar: string, chars: { char: string; romaji: string }[]): string[] {
-		const wrong = chars.filter((c) => c.char !== correctChar);
-		const picked = shuffle(wrong.map((c) => c.char)).slice(0, 3);
-		return shuffle([correctChar, ...picked]);
-	}
-
-	function submit() {
-		if (feedback !== 'none' || !currentId || !deck || !selectedSet) return;
-
-		const chars = getKana(selectedSet);
-		const found = chars.find((c) => c.char === currentId);
-		if (!found) return;
-
-		let correct: boolean;
-		if (quizDirection === 'reverse') {
-			correct = selectedChoice === found.char;
-		} else {
-			const answer = input.trim().toLowerCase();
-			correct = answer === found.romaji;
-		}
-		feedback = correct ? 'correct' : 'wrong';
-		sessionCount++;
-		if (correct) sessionCorrect++;
-		recordAnswer(currentId, correct);
-
-		deck.review(currentId, correct ? 5 : 0);
-
-		if (!correct) {
-			recordMiss(selectedSet!, currentId);
-			queue.push(currentId);
-		}
-	}
-
-	function selectChoice(choice: string) {
-		if (feedback !== 'none') return;
-		selectedChoice = choice;
-		submit();
-	}
-
-	function handleKey(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			e.preventDefault();
-			if (mode === 'missed-options' || mode === 'study') backToSelect();
-			else goto('/');
-			return;
+			const dueSet = new Set(deck.getDueCards(all.map((k) => k.char)));
+			const due = all.filter((k) => dueSet.has(k.char));
+			pool = due.length > 0 ? due : all;
 		}
 
-		if (mode === 'study') {
-			if (studyFlipped && ['1', '2', '3', '4'].includes(e.key)) {
-				e.preventDefault();
-				studyRate(({ '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' } as any)[e.key]);
-				return;
-			}
-			if (e.key === ' ' || e.key === 'Enter') {
-				e.preventDefault();
-				if (studyFlipped) {
-					studyRate('good');
-				} else {
-					flipStudyCard();
-				}
-			}
-			return;
-		}
-
-		if (mode === 'quiz') {
-			if (e.key === 'Enter') {
-				if (feedback !== 'none') {
-					nextCard();
-				} else {
-					submit();
-				}
-			} else if (e.key === ' ' && feedback !== 'none') {
-				e.preventDefault();
-				nextCard();
-			} else if (quizDirection === 'reverse' && feedback === 'none' && e.key >= '1' && e.key <= '4') {
-				const idx = parseInt(e.key) - 1;
-				if (choices[idx]) selectChoice(choices[idx]);
-			}
-		}
-	}
-
-	function backToSelect() {
-		mode = 'select';
-		selectedSet = null;
-		deck = null;
-		queue = [];
-		currentId = null;
-		refreshMissedCounts();
-	}
-
-	function restart() {
-		if (!selectedSet) return;
-		const chars = getKana(selectedSet);
-		queue = shuffle(chars.map((c) => c.char));
-		quizLabel = selectedSet === 'hiragana' ? 'Hiragana' : selectedSet === 'katakana' ? 'Katakana' : 'Combined';
-		if (quizDirection === 'reverse') quizLabel += ' (reverse)';
-		sessionCount = 0;
+		queue = shuffle(pool);
+		sessionTotal = 0;
 		sessionCorrect = 0;
-		feedback = 'none';
+		mode = 'quiz';
+		loadCard();
+	}
+
+	function loadCard() {
+		if (queue.length === 0) {
+			current = null;
+			return;
+		}
+		current = queue[0];
 		input = '';
-		nextCard();
+		selectedChoice = null;
+		feedback = 'none';
+
+		if (direction === 'reverse') {
+			const all = getKana(selectedSet);
+			const distractors = shuffle(all.filter((k) => k.char !== current?.char && k.romaji !== current?.romaji)).slice(0, 3);
+			choices = shuffle([current, ...distractors]);
+		} else {
+			setTimeout(() => inputEl?.focus(), 20);
+		}
 	}
 
-	let missedHiragana = $state(0);
-	let missedKatakana = $state(0);
-	let missedBoth = $state(0);
-
-	function refreshMissedCounts() {
-		missedHiragana = getMissedLetters('hiragana').length;
-		missedKatakana = getMissedLetters('katakana').length;
-		missedBoth = getMissedLetters('both').length;
+	function acceptRomaji(typed: string, expected: string): boolean {
+		const clean = typed.trim().toLowerCase();
+		if (clean === expected) return true;
+		if (expected === 'shi' && clean === 'si') return true;
+		if (expected === 'chi' && clean === 'ti') return true;
+		if (expected === 'tsu' && clean === 'tu') return true;
+		if (expected === 'fu' && clean === 'hu') return true;
+		if (expected === 'wo' && clean === 'o') return true;
+		if (expected === 'ji' && (clean === 'zi' || clean === 'di')) return true;
+		if (expected === 'zu' && clean === 'du') return true;
+		return false;
 	}
 
-	refreshMissedCounts();
+	function submitForward() {
+		if (!current || feedback !== 'none' || !input.trim()) return;
+		const ok = acceptRomaji(input, current.romaji);
+		finishAnswer(ok);
+	}
+
+	function pickReverse(choice: KanaChar) {
+		if (!current || feedback !== 'none') return;
+		selectedChoice = choice.char;
+		finishAnswer(choice.char === current.char);
+	}
+
+	function finishAnswer(ok: boolean) {
+		if (!current) return;
+		feedback = ok ? 'correct' : 'wrong';
+		sessionTotal += 1;
+		if (ok) sessionCorrect += 1;
+		recordStat(current.char, ok);
+		deck?.review(current.char, ok ? 5 : 1);
+		speakJapanese(current.char);
+
+		if (ok) {
+			setTimeout(() => advance(), 480);
+		}
+	}
+
+	function advance() {
+		if (!current) return;
+		const rest = queue.slice(1);
+		if (feedback === 'wrong') {
+			rest.splice(Math.min(3, rest.length), 0, current);
+		}
+		queue = rest;
+		loadCard();
+	}
+
+	function handleQuizKey(e: KeyboardEvent) {
+		if (mode !== 'quiz') return;
+		if (e.key === 'Enter' && feedback !== 'none') {
+			e.preventDefault();
+			advance();
+		}
+		if (direction === 'reverse' && feedback === 'none') {
+			const idx = Number(e.key) - 1;
+			if (idx >= 0 && idx < choices.length) {
+				e.preventDefault();
+				pickReverse(choices[idx]);
+			}
+		}
+	}
 </script>
 
-<svelte:window onkeydown={handleKey} />
+<svelte:window onkeydown={handleQuizKey} />
 
-{#if mode === 'select'}
-	<div class="select-screen">
-		<h1>Letters</h1>
-		<p class="subtitle">Choose a writing system</p>
-		<div class="btn-pair">
-			<button onclick={() => startQuiz('hiragana')} class="mode-btn">
-				<span class="mode-label">Hiragana</span>
-				<span class="mode-sample">あ → a</span>
-			</button>
-			<button onclick={() => startQuiz('hiragana', 'reverse')} class="mode-btn reverse-btn">
-				<span class="mode-label">Reverse</span>
-				<span class="mode-sample">a → あ</span>
-			</button>
-		</div>
-		<div class="btn-pair">
-			<button onclick={() => startQuiz('katakana')} class="mode-btn">
-				<span class="mode-label">Katakana</span>
-				<span class="mode-sample">ア → a</span>
-			</button>
-			<button onclick={() => startQuiz('katakana', 'reverse')} class="mode-btn reverse-btn">
-				<span class="mode-label">Reverse</span>
-				<span class="mode-sample">a → ア</span>
-			</button>
-		</div>
-		<div class="btn-pair">
-			<button onclick={() => startQuiz('both')} class="mode-btn combined-btn">
-				<span class="mode-label">Combined</span>
-				<span class="mode-sample">あ + ア → a</span>
-			</button>
-			<button onclick={() => startQuiz('both', 'reverse')} class="mode-btn reverse-btn">
-				<span class="mode-label">Reverse</span>
-				<span class="mode-sample">a → あ / ア</span>
-			</button>
-		</div>
-		{#if missedBoth > 0}
-			<div class="missed-section">
-				<p class="missed-title">Missed</p>
-				<div class="btn-pair">
-					{#if missedHiragana > 0}
-						<button onclick={() => openMissedOptions('hiragana')} class="mode-btn missed-btn">
-							<span class="mode-label">Hiragana</span>
-							<span class="mode-sample">{missedHiragana} letters</span>
-						</button>
-					{/if}
-					{#if missedKatakana > 0}
-						<button onclick={() => openMissedOptions('katakana')} class="mode-btn missed-btn">
-							<span class="mode-label">Katakana</span>
-							<span class="mode-sample">{missedKatakana} letters</span>
-						</button>
-					{/if}
-					<button onclick={() => openMissedOptions('both')} class="mode-btn missed-btn">
-						<span class="mode-label">Both</span>
-						<span class="mode-sample">{missedBoth} letters</span>
-					</button>
-				</div>
-			</div>
-		{/if}
-		<a href="/" class="back-link">← Home</a>
+<div class="lab-header">
+	<div>
+		<span class="badge badge-indigo">Stage 1 Companion Lab</span>
+		<h1 class="jp-serif">Kana Mastery Lab <span class="sub-jp">仮名</span></h1>
+		<p class="lab-desc">
+			Click any character to hear native pronunciation, or drill Hiragana, Katakana, Dakuten, and
+			Yōon with SM-2 spaced repetition.
+		</p>
 	</div>
-{:else if mode === 'missed-options'}
-	<div class="select-screen">
-		<h1>Missed Letters</h1>
-		<p class="subtitle">Select a study mode</p>
-		<div class="btn-pair">
-			<button onclick={() => startMissedStudy(selectedMissedSet!)} class="mode-btn">
-				<span class="mode-label">Flashcards</span>
-				<span class="mode-sample">Flip to memorize</span>
-			</button>
-			<button onclick={() => startMissedQuiz(selectedMissedSet!, 'forward')} class="mode-btn">
-				<span class="mode-label">Quiz</span>
-				<span class="mode-sample">Type romaji</span>
-			</button>
-			<button onclick={() => startMissedQuiz(selectedMissedSet!, 'reverse')} class="mode-btn reverse-btn">
-				<span class="mode-label">Reverse Quiz</span>
-				<span class="mode-sample">Select kana</span>
-			</button>
-		</div>
-		<button onclick={backToSelect} class="back-link">← Back</button>
-	</div>
-{:else if mode === 'study'}
-	{#if studyId === null}
-		<div class="done-screen">
-			<h1>Study Complete</h1>
-			<p class="score">{studyCount} reviewed</p>
-			<button onclick={() => startMissedStudy(selectedMissedSet!)} class="action-btn">Redo This Set</button>
-			<button onclick={backToSelect} class="action-btn secondary">Return to Letters Menu</button>
-			<button onclick={() => goto('/')} class="action-btn secondary">Return to Main Menu</button>
-		</div>
-	{:else}
-		<div class="quiz-screen">
-			<div class="quiz-header">
-				<button onclick={backToSelect} class="back-btn">←</button>
-				<span class="counter">Study · {studyCount} reviewed · {studyQueue.length} left</span>
-				<div style="width: 24px"></div>
-			</div>
 
-			<!-- svelte-ignore a11y_click_events_have_key_events -->
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="card {studyFlipped ? 'flipped' : ''}" onclick={flipStudyCard}>
-				<div class="card-face card-front">
-					<span class="char-display">{currentChar}</span>
-				</div>
-				<div class="card-face card-back">
-					<span class="char-display">{currentChar}</span>
-					<span class="romaji-display">{currentRomaji}</span>
-				</div>
-			</div>
-
-			<div class="study-controls {studyFlipped ? 'visible' : ''}">
-				<button onclick={() => studyRate('again')} class="rate-btn again">
-					<span class="key-hint">1</span>Again
-				</button>
-				<button onclick={() => studyRate('hard')} class="rate-btn hard">
-					<span class="key-hint">2</span>Hard
-				</button>
-				<button onclick={() => studyRate('good')} class="rate-btn good">
-					<span class="key-hint">3</span>Good
-				</button>
-				<button onclick={() => studyRate('easy')} class="rate-btn easy">
-					<span class="key-hint">4</span>Easy
-				</button>
-			</div>
-			{#if !studyFlipped}
-				<p class="hint">press space or click card to flip</p>
-			{/if}
-		</div>
-	{/if}
-{:else if currentId === null}
-	<div class="done-screen">
-		<h1>Session Complete</h1>
-		<p class="score">{sessionCorrect} / {sessionCount} correct</p>
-		<button onclick={() => isMissedMode ? startMissedQuiz(selectedSet!, quizDirection) : startQuiz(selectedSet!, quizDirection)} class="action-btn">Redo This Set</button>
-		<button onclick={backToSelect} class="action-btn secondary">Return to Letters Menu</button>
-		<button onclick={() => goto('/')} class="action-btn secondary">Return to Main Menu</button>
+	<div class="lab-actions">
+		<button
+			type="button"
+			class="btn"
+			class:btn-primary={mode === 'chart'}
+			onclick={() => (mode = 'chart')}
+		>
+			Audio Chart
+		</button>
+		<button
+			type="button"
+			class="btn"
+			class:btn-primary={mode === 'quiz' && direction === 'forward' && !missedOnly}
+			onclick={() => startQuiz(chartTab, 'forward')}
+		>
+			SRS Type Quiz
+		</button>
+		<button
+			type="button"
+			class="btn"
+			class:btn-primary={mode === 'quiz' && direction === 'reverse'}
+			onclick={() => startQuiz(chartTab, 'reverse')}
+		>
+			Reverse Choice
+		</button>
+		<button
+			type="button"
+			class="btn"
+			class:btn-primary={mode === 'quiz' && missedOnly}
+			onclick={() => startQuiz(chartTab, 'forward', true)}
+		>
+			Missed Only
+		</button>
 	</div>
+</div>
+
+<div class="set-tabs card">
+	<div class="tabs-left">
+		{#each [
+			{ id: 'hiragana', label: 'Hiragana (あ–ん)' },
+			{ id: 'katakana', label: 'Katakana (ア–ン)' },
+			{ id: 'dakuten', label: 'Dakuten (が・ぱ)' },
+			{ id: 'yoon', label: 'Yōon Glides (きゃ)' }
+		] as tab}
+			<button
+				type="button"
+				class="chip"
+				class:active={chartTab === tab.id}
+				onclick={() => {
+					chartTab = tab.id as typeof chartTab;
+					if (mode === 'quiz') startQuiz(chartTab, direction, missedOnly);
+				}}
+			>
+				{tab.label}
+			</button>
+		{/each}
+	</div>
+	<a href="/tutor?stage=kana-phonology" class="btn btn-sm">
+		Test Phonology in Socratic Tutor →
+	</a>
+</div>
+
+{#if mode === 'chart'}
+	<section class="kana-grid card">
+		{#each chartItems as item}
+			<button
+				type="button"
+				class="kana-tile"
+				onclick={() => speakJapanese(item.char)}
+				title={`Listen to ${item.char} (${item.romaji})`}
+			>
+				<span class="kana-char jp-serif">{item.char}</span>
+				<span class="kana-romaji mono">{item.romaji}</span>
+			</button>
+		{/each}
+	</section>
 {:else}
-	<div class="quiz-screen">
-		<div class="quiz-header">
-			<button onclick={backToSelect} class="back-btn">←</button>
-			<span class="counter">{quizLabel} · {sessionCount} reviewed · {queue.length} left</span>
-			<button onclick={restart} class="restart-btn">↻</button>
-		</div>
+	<section class="quiz-card card">
+		{#if current}
+			<div class="quiz-top">
+				<span class="badge badge-primary">
+					{selectedSet.toUpperCase()} · {direction === 'forward' ? 'Type Romaji' : 'Pick Kana'}
+					{missedOnly ? ' · Missed' : ''}
+				</span>
+				<span class="mono quiz-score">
+					{sessionCorrect}/{sessionTotal} · {queue.length} left
+				</span>
+			</div>
 
-		<div class="char-display">{quizDirection === 'reverse' ? currentRomaji : currentChar}</div>
-
-		{#if feedback === 'none'}
-			{#if quizDirection === 'reverse'}
-				<div class="choices">
-					{#each choices as choice, i}
-					<button
-						onclick={() => selectChoice(choice)}
-						class="choice-btn"
-					>
-						<span class="choice-num">{i + 1}</span>
-						{choice}
+			<div class="quiz-display">
+				{#if direction === 'forward'}
+					<div class="big-char jp-serif">{current.char}</div>
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(current?.char ?? '')}>
+						🔊 Hear Sound
 					</button>
-					{/each}
-				</div>
-			{:else}
-				<input
-					bind:this={inputEl}
-					bind:value={input}
-					placeholder="type romaji..."
-					class="answer-input"
-					autocomplete="off"
-					autocapitalize="none"
-					spellcheck="false"
-				/>
-				<button onclick={submit} class="action-btn" disabled={!input.trim()}>
-					Check
-				</button>
-			{/if}
-		{:else}
-			<div class="feedback {feedback}">
-				{#if feedback === 'correct'}
-					✓ Correct!
 				{:else}
-					✗ Correct answer: {quizDirection === 'reverse' ? getKana(selectedSet!).find((c) => c.char === currentId)?.char : getKana(selectedSet!).find((c) => c.char === currentId)?.romaji}
+					<div class="big-romaji mono">{current.romaji}</div>
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(current?.char ?? '')}>
+						🔊 Hear Sound
+					</button>
 				{/if}
 			</div>
-			<button onclick={nextCard} class="action-btn">Next →</button>
-			<p class="hint">press space for next</p>
+
+			{#if direction === 'forward'}
+				<form
+					class="type-form"
+					onsubmit={(e) => {
+						e.preventDefault();
+						submitForward();
+					}}
+				>
+					<input
+						bind:this={inputEl}
+						bind:value={input}
+						placeholder="Type romaji and press Enter…"
+						autocomplete="off"
+						autocapitalize="none"
+						disabled={feedback !== 'none'}
+					/>
+					<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !input.trim()}>
+						Check
+					</button>
+				</form>
+			{:else}
+				<div class="choice-grid">
+					{#each choices as ch, i}
+						<button
+							type="button"
+							class="choice-btn jp-serif"
+							class:correct={feedback !== 'none' && ch.char === current.char}
+							class:wrong={feedback === 'wrong' && selectedChoice === ch.char}
+							onclick={() => pickReverse(ch)}
+							disabled={feedback !== 'none'}
+						>
+							<span class="choice-idx mono">{i + 1}</span>
+							<span>{ch.char}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+
+			{#if feedback === 'wrong'}
+				<div class="wrong-box">
+					<span>
+						Answer: <strong class="jp-serif">{current.char}</strong> = <strong class="mono">{current.romaji}</strong>
+					</span>
+					<button type="button" class="btn btn-primary btn-sm" onclick={advance}>
+						Continue (Enter) →
+					</button>
+				</div>
+			{/if}
+		{:else}
+			<div class="done-box">
+				<h2 class="jp-serif">Kana Session Complete!</h2>
+				<p>Score: {sessionCorrect}/{sessionTotal}</p>
+				<div class="done-actions">
+					<button type="button" class="btn btn-primary" onclick={() => startQuiz(selectedSet, direction, missedOnly)}>
+						Practice Again
+					</button>
+					<a href="/tutor?stage=kana-phonology" class="btn">Socratic Phonology Check →</a>
+				</div>
+			</div>
 		{/if}
-	</div>
+	</section>
 {/if}
 
 <style>
-	.select-screen,
-	.done-screen,
-	.quiz-screen {
+	.lab-header {
 		display: flex;
-		flex-direction: column;
-		align-items: center;
+		align-items: flex-end;
+		justify-content: space-between;
 		gap: 1rem;
+		flex-wrap: wrap;
+		margin-bottom: 1rem;
 	}
 
-	h1 {
-		font-size: 1.75rem;
-		font-weight: 700;
-		letter-spacing: -0.02em;
+	.lab-header h1 {
+		font-size: 1.6rem;
+		margin-top: 0.35rem;
 	}
 
-	.subtitle {
+	.sub-jp {
+		font-size: 1.05rem;
+		color: var(--primary);
+		margin-left: 0.35rem;
+	}
+
+	.lab-desc {
+		font-size: 0.88rem;
 		color: var(--text-secondary);
-		font-size: 0.9rem;
-		margin-bottom: 0.5rem;
+		max-width: 60ch;
+		margin-top: 0.25rem;
 	}
 
-	.mode-btn {
+	.lab-actions {
+		display: flex;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+	}
+
+	.set-tabs {
+		padding: 0.75rem 1rem;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-bottom: 1.1rem;
+	}
+
+	.tabs-left {
+		display: flex;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+
+	.chip {
+		padding: 0.32rem 0.7rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		color: var(--text-secondary);
+		font-size: 0.8rem;
+		font-weight: 500;
+	}
+
+	.chip.active {
+		background: var(--primary);
+		border-color: var(--primary);
+		color: #fff;
+	}
+
+	.btn-sm {
+		padding: 0.36rem 0.7rem;
+		font-size: 0.8rem;
+	}
+
+	.kana-grid {
+		padding: 1.15rem;
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+		gap: 0.6rem;
+	}
+
+	.kana-tile {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 0.25rem;
-		padding: 1.5rem 1.25rem;
+		justify-content: center;
+		padding: 0.8rem 0.4rem;
+		border-radius: var(--radius-sm);
 		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		cursor: pointer;
-		transition: border-color 0.15s;
-		font-family: inherit;
+		background: var(--surface-alt);
+		color: var(--text);
+		gap: 0.2rem;
+		transition: border-color 0.15s, transform 0.1s;
 	}
 
-	.mode-btn:hover {
+	.kana-tile:hover {
+		border-color: var(--primary);
+		transform: translateY(-1px);
+	}
+
+	.kana-char {
+		font-size: 1.75rem;
+		line-height: 1.15;
+	}
+
+	.kana-romaji {
+		font-size: 0.76rem;
+		color: var(--text-secondary);
+	}
+
+	.quiz-card {
+		max-width: 560px;
+		margin: 0 auto;
+		padding: 1.5rem;
+		display: flex;
+		flex-direction: column;
+		gap: 1.2rem;
+	}
+
+	.quiz-top {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+
+	.quiz-score {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+	}
+
+	.quiz-display {
+		text-align: center;
+		padding: 1.2rem 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.big-char {
+		font-size: 5rem;
+		line-height: 1.1;
+	}
+
+	.big-romaji {
+		font-size: 3.2rem;
+		font-weight: 700;
+		line-height: 1.15;
+	}
+
+	.type-form {
+		display: flex;
+		gap: 0.55rem;
+	}
+
+	.type-form input {
+		flex: 1;
+		padding: 0.72rem 0.9rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--bg);
+		color: var(--text);
+		font-size: 1rem;
+		text-align: center;
+		outline: none;
+	}
+
+	.type-form input:focus {
 		border-color: var(--primary);
 	}
 
-	.mode-label {
-		font-size: 1.2rem;
-		font-weight: 600;
-		color: var(--text);
-	}
-
-	.mode-sample {
-		font-size: 0.85rem;
-		color: var(--text-secondary);
-	}
-
-	.btn-pair {
-		display: flex;
-		gap: 0.5rem;
-		width: 100%;
-	}
-
-	.btn-pair .mode-btn {
-		flex: 1;
-	}
-
-	.missed-section {
-		width: 100%;
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		margin-top: 0.5rem;
-		padding-top: 1rem;
-		border-top: 1px solid var(--border);
-	}
-
-	.missed-title {
-		font-size: 0.8rem;
-		font-weight: 600;
-		color: var(--text-secondary);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-	}
-
-	.missed-btn {
-		padding: 1rem 1.25rem;
-	}
-
-	.missed-btn .mode-label {
-		font-size: 1rem;
-		color: #ef4444;
-	}
-
-	.reverse-btn {
-		padding: 1rem 1.25rem;
-	}
-
-	.reverse-btn .mode-label {
-		font-size: 1rem;
-		color: var(--text-secondary);
-	}
-
-	.combined-btn .mode-label {
-		color: var(--primary);
-	}
-
-	.choices {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		width: 100%;
-		justify-content: center;
+	.choice-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.65rem;
 	}
 
 	.choice-btn {
-		flex: 1 1 calc(50% - 0.25rem);
-		min-width: 80px;
-		padding: 1.25rem 0.5rem;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		cursor: pointer;
-		font-family: inherit;
-		font-size: 2rem;
-		color: var(--text);
-		transition: border-color 0.15s;
 		position: relative;
+		padding: 1.1rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--surface-alt);
+		color: var(--text);
+		font-size: 1.8rem;
 	}
 
-	.choice-btn:hover {
+	.choice-btn:hover:not(:disabled) {
 		border-color: var(--primary);
 	}
 
-	.choice-num {
+	.choice-btn.correct {
+		background: var(--success-soft);
+		border-color: var(--success);
+		color: var(--success);
+	}
+
+	.choice-btn.wrong {
+		background: var(--primary-soft);
+		border-color: var(--primary);
+		color: var(--primary);
+	}
+
+	.choice-idx {
 		position: absolute;
-		top: 0.25rem;
-		left: 0.4rem;
-		font-size: 0.7rem;
-		color: var(--text-secondary);
-		opacity: 0.5;
+		top: 0.45rem;
+		left: 0.6rem;
+		font-size: 0.72rem;
+		color: var(--text-muted);
 	}
 
-	.back-link {
-		color: var(--text-secondary);
-		font-size: 0.85rem;
-		margin-top: 0.5rem;
-	}
-
-	.quiz-header {
-		width: 100%;
+	.wrong-box {
 		display: flex;
-		align-items: center;
 		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.85rem 1rem;
+		border-radius: var(--radius-sm);
+		background: var(--primary-soft);
+		border: 1px solid var(--primary);
+		font-size: 0.9rem;
 	}
 
-	.back-btn {
-		background: none;
-		border: none;
-		font-size: 1.2rem;
-		cursor: pointer;
-		color: var(--text-secondary);
-		padding: 0.25rem 0.5rem;
-	}
-
-	.counter {
-		font-size: 0.8rem;
-		color: var(--text-secondary);
-	}
-
-	.restart-btn {
-		background: none;
-		border: none;
-		font-size: 1.1rem;
-		cursor: pointer;
-		color: var(--text-secondary);
-		padding: 0.25rem 0.5rem;
-	}
-
-	.hint {
-		font-size: 0.75rem;
-		color: var(--text-secondary);
-		opacity: 0.6;
-	}
-
-	.char-display {
-		font-size: 6rem;
-		line-height: 1.2;
+	.done-box {
 		text-align: center;
-		margin: 1.5rem 0;
-	}
-
-	.answer-input {
-		width: 100%;
-		padding: 0.75rem 1rem;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		font-size: 1.1rem;
-		text-align: center;
-		background: var(--bg);
-		color: var(--text);
-		font-family: inherit;
-	}
-
-	.answer-input:focus {
-		outline: none;
-		border-color: var(--primary);
-	}
-
-	.action-btn {
-		padding: 0.75rem 1.5rem;
-		border: none;
-		border-radius: var(--radius);
-		background: var(--primary);
-		color: white;
-		font-size: 1rem;
-		font-weight: 500;
-		cursor: pointer;
-		font-family: inherit;
-		transition: background 0.15s;
-	}
-
-	.action-btn:hover:not(:disabled) {
-		background: var(--primary-hover);
-	}
-
-	.action-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	.action-btn.secondary {
-		background: var(--surface);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-
-	.feedback {
-		font-size: 1.1rem;
-		font-weight: 500;
-		text-align: center;
-		padding: 0.75rem 1rem;
-		border-radius: var(--radius);
-		width: 100%;
-	}
-
-	.feedback.correct {
-		background: #22c55e20;
-		color: #22c55e;
-	}
-
-	.feedback.wrong {
-		background: #ef444420;
-		color: #ef4444;
-	}
-
-	.score {
-		font-size: 1.5rem;
-		font-weight: 600;
-		color: var(--text);
-	}
-
-	.card {
-		width: 100%;
-		max-width: 400px;
-		min-height: 280px;
-		perspective: 1000px;
-		cursor: pointer;
-		position: relative;
-		margin: 1.5rem 0;
-	}
-
-	.card-face {
-		position: absolute;
-		inset: 0;
+		padding: 1.5rem 0;
 		display: flex;
 		flex-direction: column;
+		gap: 0.85rem;
 		align-items: center;
-		justify-content: center;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		backface-visibility: hidden;
-		transition: transform 0.4s;
-		padding: 1.5rem;
 	}
 
-	.card-front {
-		transform: rotateY(0deg);
-	}
-
-	.card-back {
-		transform: rotateY(180deg);
-	}
-
-	.card.flipped .card-front {
-		transform: rotateY(-180deg);
-	}
-
-	.card.flipped .card-back {
-		transform: rotateY(0deg);
-	}
-
-	.romaji-display {
-		font-size: 2rem;
-		color: var(--text-secondary);
-		margin-top: 1rem;
-	}
-
-	.study-controls {
+	.done-actions {
 		display: flex;
-		gap: 0.5rem;
-		width: 100%;
-		max-width: 400px;
-		opacity: 0;
-		pointer-events: none;
-		transition: opacity 0.2s;
+		gap: 0.55rem;
 	}
-
-	.study-controls.visible {
-		opacity: 1;
-		pointer-events: auto;
-	}
-
-	.rate-btn {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.25rem;
-		padding: 0.75rem 0;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		cursor: pointer;
-		font-size: 0.85rem;
-		font-weight: 500;
-		transition: all 0.15s;
-		color: var(--text);
-	}
-
-	.rate-btn:hover {
-		filter: brightness(0.95);
-	}
-
-	.key-hint {
-		font-size: 0.7rem;
-		color: var(--text-secondary);
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		padding: 0 0.25rem;
-		min-width: 1.2rem;
-	}
-
-	.rate-btn.again { border-bottom-color: #ef4444; border-bottom-width: 3px; }
-	.rate-btn.hard { border-bottom-color: #f97316; border-bottom-width: 3px; }
-	.rate-btn.good { border-bottom-color: #22c55e; border-bottom-width: 3px; }
-	.rate-btn.easy { border-bottom-color: #3b82f6; border-bottom-width: 3px; }
 </style>
