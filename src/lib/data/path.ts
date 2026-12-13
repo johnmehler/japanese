@@ -184,8 +184,8 @@ export const FLUENCY_PATH: PathUnit[] = [
 			...kanaItems(hiraganaDakuten.slice(0, 10), 'dak'),
 			...kanaItems(hiraganaYoon.slice(0, 6), 'yoo')
 		],
-		socraticGoal: 'Test the distinction between びょういん (hospital) vs びよういん (salon) and おばさん vs おばあさん.',
-		socraticConcepts: ['Dakuten systematic voicing', 'Small ゃ/ゅ/ょ vs full や/ゆ/よ', 'Small っ (sokuon) & long vowels'],
+		socraticGoal: 'Test voicing rules (か→が, は→ば/ぱ), small glide vs full kana pronunciation (きゃ vs きや, びょ vs びよ), and mora beat counting with っ and long vowels. Do NOT quiz vocabulary meanings.',
+		socraticConcepts: ['Dakuten systematic voicing (k→g, s→z, t→d, h→b/p)', 'Small ゃ/ゅ/ょ (1 beat) vs full や/ゆ/よ (2 beats)', 'Small っ pause & long vowel timing'],
 		offlineQuestions: [
 			{
 				q: 'Compare 「びょういん」 (hospital) and 「びよういん」 (hair salon). How does the small ょ change the pronunciation and beat count?',

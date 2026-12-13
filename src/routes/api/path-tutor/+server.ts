@@ -44,6 +44,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			? 'IMPORTANT SCRIPT RULE: The learner has NOT started kanji yet. Write ALL Japanese words and sentences in pure hiragana/katakana ONLY (use spaces between words if helpful). Do NOT introduce kanji.'
 			: `SCRIPT RULE: The learner has unlocked these kanji: ${unlockedKanji.join('・') || 'none yet'}. Prefer hiragana for words whose kanji they have NOT unlocked, or always include furigana in parentheses for any unlearned kanji.`;
 
+	const scopePolicy =
+		unit.order <= 5
+			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
+			: 'SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Never quiz the learner on unlearned words.';
+
 	const system = `You are the Jane Street Socratic Tutor running a focused Mastery Check for:
 **Unit ${unit.order}: ${unit.title} (${unit.jp})**
 Goal: ${unit.socraticGoal}
@@ -51,6 +56,7 @@ Key concepts: ${unit.socraticConcepts.join(' | ')}
 Items just drilled in SRS: ${sampleItems}
 Items the learner struggled with in today's drill: ${missedList}
 ${kanjiPolicy}
+${scopePolicy}
 ${priorUnits ? `Recently mastered units (weave in 1 quick interleaved review check if helpful): ${priorUnits}` : ''}
 ${body.isTestOut ? 'The learner is attempting to TEST OUT of this unit — make your 3 questions crisp and diagnostic.' : ''}
 
