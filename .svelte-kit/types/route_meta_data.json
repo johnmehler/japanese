@@ -1,5 +1,8 @@
 {
 	"/": [],
+	"/api/path-tutor": [
+		"src/routes/api/path-tutor/+server.ts"
+	],
 	"/api/tutor": [
 		"src/routes/api/tutor/+server.ts"
 	],

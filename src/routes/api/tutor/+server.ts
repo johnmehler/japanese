@@ -1,12 +1,8 @@
-import { streamText } from 'ai';
 import { json } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
 import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
 import { buildSocraticSystemPrompt } from '$lib/socratic';
-
-const DEFAULT_MODEL = 'google/gemini-3-flash';
-const FALLBACK_MODELS = ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4.6'];
+import { streamTutorResponse } from '$lib/server/aiModel';
 
 interface ChatPayload {
 	messages: { role: 'user' | 'assistant'; content: string }[];
@@ -58,27 +54,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		});
 	}
 
-	const model = env.AI_GATEWAY_MODEL || DEFAULT_MODEL;
-
 	try {
-		const result = streamText({
-			model,
+		return await streamTutorResponse({
 			system,
 			messages,
 			temperature: 0.45,
-			maxOutputTokens: 700,
-			providerOptions: {
-				gateway: {
-					models: FALLBACK_MODELS,
-					caching: 'auto'
-				}
-			}
-		});
-
-		return result.toTextStreamResponse({
-			headers: {
-				'Cache-Control': 'no-cache, no-transform'
-			}
+			maxOutputTokens: 450
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'AI Gateway request failed.';

@@ -20,8 +20,8 @@
 	--radius-sm: 8px;
 	--shadow-sm: 0 1px 2px rgba(24, 22, 20, 0.04);
 	--shadow-md: 0 6px 20px rgba(24, 22, 20, 0.06);
-	--font-sans: 'Noto Sans JP', system-ui, -apple-system, sans-serif;
-	--font-serif: 'Noto Serif JP', Georgia, serif;
+	--font-sans: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Yu Gothic UI', 'Yu Gothic', 'Meiryo', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+	--font-serif: var(--font-sans);
 	--font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
 	/* Legacy palette compatibility for upgraded drill views */
@@ -62,13 +62,17 @@
 	box-sizing: border-box;
 }
 
+html {
+	font-size: 17.5px;
+}
+
 html,
 body {
 	font-family: var(--font-sans);
 	background-color: var(--bg);
 	color: var(--text);
 	min-height: 100vh;
-	line-height: 1.55;
+	line-height: 1.65;
 	-webkit-font-smoothing: antialiased;
 }
 
@@ -101,9 +105,9 @@ select {
 	align-items: center;
 	justify-content: center;
 	gap: 0.45rem;
-	padding: 0.55rem 1rem;
+	padding: 0.65rem 1.15rem;
 	border-radius: var(--radius-sm);
-	font-size: 0.875rem;
+	font-size: 0.94rem;
 	font-weight: 500;
 	border: 1px solid var(--border);
 	background: var(--surface);

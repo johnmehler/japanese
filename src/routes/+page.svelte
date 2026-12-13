@@ -1,508 +1,1621 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { FLUENCY_PATH, resolveItemDisplay, type PathItem, type PathUnit } from '$lib/data/path';
 	import {
-		CURRICULUM,
-		computeOverallMastery,
-		computeStageMastery,
-		getStageById,
-		renderAsciiSkillMap
-	} from '$lib/data/curriculum';
-	import { createDefaultState, loadSocraticState, type SocraticState } from '$lib/socratic';
+		calibrateStartUnit,
+		completeUnit,
+		createDefaultPathProgress,
+		getDueReviewItems,
+		getMasteredUnitCount,
+		getUnlockedKanjiSet,
+		loadPathProgress,
+		recordSrsReview,
+		renderPathAsciiMap,
+		savePathProgress,
+		type PathProgress
+	} from '$lib/pathStore';
+	import type { MasteryLevel } from '$lib/data/curriculum';
+	import { speakJapanese } from '$lib/audio';
 
-	let socraticState = $state<SocraticState>(createDefaultState());
+	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic' | 'complete';
+
+	interface ChatMsg {
+		id: string;
+		role: 'user' | 'assistant';
+		content: string;
+	}
+
+	let progress = $state<PathProgress>(createDefaultPathProgress());
 	let mounted = $state(false);
+	let screen = $state<Screen>('home');
+	let showSkillMap = $state(false);
+
+	// Active session state
+	let sessionUnit = $state<PathUnit>(FLUENCY_PATH[0]);
+	let isTestOut = $state(false);
+	let drillQueue = $state<PathItem[]>([]);
+	let currentItem = $state<PathItem | null>(null);
+	let typedAnswer = $state('');
+	let choices = $state<string[]>([]);
+	let selectedChoice = $state<string | null>(null);
+	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
+	let missedInSession = $state<{ prompt: string; answer: string }[]>([]);
+	let phaseTotal = $state(0);
+	let phaseDone = $state(0);
+	let inputEl = $state<HTMLInputElement | null>(null);
+
+	// Socratic Check state
+	let socraticMsgs = $state<ChatMsg[]>([]);
+	let socraticInput = $state('');
+	let isStreaming = $state(false);
+	let streamingText = $state('');
+	let offlineSocratic = $state(false);
+	let offlineIdx = $state(0);
+	let offlineTries = $state(0);
+	let checkPassed = $state<{ mastery: MasteryLevel; summary: string } | null>(null);
+	let chatScrollEl = $state<HTMLDivElement | null>(null);
+	let socraticInputEl = $state<HTMLTextAreaElement | null>(null);
+
+	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
+	let dueItems = $derived(getDueReviewItems(progress));
+	let masteredCount = $derived(getMasteredUnitCount(progress));
+	let unlockedCardCount = $derived(Object.keys(progress.srsCards).length);
+	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
+	let asciiMap = $derived(renderPathAsciiMap(progress));
+
+	function toggleKanjiPeek() {
+		progress = { ...progress, showKanjiPeek: !progress.showKanjiPeek };
+		savePathProgress(progress);
+	}
 
 	onMount(() => {
-		socraticState = loadSocraticState();
+		progress = loadPathProgress();
 		mounted = true;
 	});
 
-	let overall = $derived(computeOverallMastery(socraticState.levels));
-	let activeStage = $derived(getStageById(socraticState.activeStageId));
-	let activeStageAscii = $derived(
-		renderAsciiSkillMap(
-			activeStage,
-			socraticState.levels,
-			socraticState.currentSubskillId,
-			socraticState.targetLevel
-		)
-	);
+	function shuffle<T>(arr: T[]): T[] {
+		const copy = [...arr];
+		for (let i = copy.length - 1; i > 0; i--) {
+			const j = Math.floor(Math.random() * (i + 1));
+			[copy[i], copy[j]] = [copy[j], copy[i]];
+		}
+		return copy;
+	}
 
-	function handleKey(e: KeyboardEvent) {
-		const tag = (e.target as HTMLElement | null)?.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-		const routes: Record<string, string> = {
-			'1': '/tutor',
-			'2': '/letters',
-			'3': '/vocab',
-			'4': '/kanji'
-		};
-		const route = routes[e.key];
-		if (!route) return;
-		e.preventDefault();
-		goto(route);
+	function pickCalibration(startIndex: number) {
+		progress = calibrateStartUnit(startIndex);
+		screen = 'home';
+	}
+
+	function resetCalibration() {
+		progress = { ...progress, calibrated: false };
+		savePathProgress(progress);
+		screen = 'home';
+	}
+
+	// Start the unified 3-phase guided session
+	function startGuidedSession(unit: PathUnit = currentUnit, testOut = false) {
+		sessionUnit = unit;
+		isTestOut = testOut;
+		missedInSession = [];
+		checkPassed = null;
+		socraticMsgs = [];
+		offlineSocratic = false;
+		offlineIdx = 0;
+		offlineTries = 0;
+
+		if (testOut) {
+			enterSocraticPhase();
+			return;
+		}
+
+		const due = getDueReviewItems(progress, 12);
+		if (due.length > 0) {
+			drillQueue = shuffle(due);
+			phaseTotal = due.length;
+			phaseDone = 0;
+			screen = 'reviews';
+			loadNextDrillItem();
+		} else {
+			screen = 'preview';
+		}
+	}
+
+	function startNewMaterialDrill() {
+		drillQueue = shuffle(sessionUnit.items);
+		phaseTotal = sessionUnit.items.length;
+		phaseDone = 0;
+		screen = 'drill';
+		loadNextDrillItem();
+	}
+
+	function loadNextDrillItem() {
+		if (drillQueue.length === 0) {
+			currentItem = null;
+			if (screen === 'reviews') {
+				screen = 'preview';
+			} else if (screen === 'drill') {
+				enterSocraticPhase();
+			}
+			return;
+		}
+
+		const item = drillQueue[0];
+		currentItem = item;
+		typedAnswer = '';
+		selectedChoice = null;
+		feedback = 'none';
+
+		if (item.kind === 'choice') {
+			const pool = (item.distractors ?? []).filter((d) => d !== item.answer);
+			choices = shuffle([item.answer, ...shuffle(pool).slice(0, 3)]);
+		} else {
+			setTimeout(() => inputEl?.focus(), 20);
+		}
+	}
+
+	function submitTyped() {
+		if (!currentItem || feedback !== 'none' || !typedAnswer.trim()) return;
+		const clean = typedAnswer.trim().toLowerCase();
+		const ok = currentItem.acceptedAnswers.some((a) => a.toLowerCase() === clean);
+		gradeDrill(ok);
+	}
+
+	function submitChoice(choice: string) {
+		if (!currentItem || feedback !== 'none') return;
+		selectedChoice = choice;
+		gradeDrill(choice === currentItem.answer);
+	}
+
+	function gradeDrill(ok: boolean) {
+		if (!currentItem) return;
+		feedback = ok ? 'correct' : 'wrong';
+		progress = recordSrsReview(progress, currentItem.id, ok);
+		speakJapanese(currentItem.audioText);
+
+		if (!ok) {
+			if (!missedInSession.some((m) => m.prompt === currentItem?.prompt)) {
+				missedInSession = [
+					...missedInSession,
+					{ prompt: currentItem.prompt, answer: currentItem.answer }
+				];
+			}
+		} else {
+			phaseDone += 1;
+			setTimeout(() => advanceDrill(), 480);
+		}
+	}
+
+	function advanceDrill() {
+		if (!currentItem) return;
+		const rest = drillQueue.slice(1);
+		if (feedback === 'wrong') {
+			rest.splice(Math.min(2, rest.length), 0, currentItem);
+		}
+		drillQueue = rest;
+		loadNextDrillItem();
+	}
+
+	function handleDrillKey(e: KeyboardEvent) {
+		if (screen !== 'reviews' && screen !== 'drill') return;
+		if (e.key === 'Enter' && feedback === 'wrong') {
+			e.preventDefault();
+			advanceDrill();
+		}
+		if (currentItem?.kind === 'choice' && feedback === 'none') {
+			const idx = Number(e.key) - 1;
+			if (idx >= 0 && idx < choices.length) {
+				e.preventDefault();
+				submitChoice(choices[idx]);
+			}
+		}
+	}
+
+	// Phase 3: Contextual Jane Street Socratic Mastery Check
+	async function enterSocraticPhase() {
+		screen = 'socratic';
+		socraticMsgs = [];
+		checkPassed = null;
+		await streamSocratic([]);
+	}
+
+	async function scrollChat() {
+		await tick();
+		if (chatScrollEl) {
+			chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
+		}
+	}
+
+	function parseUnitCheck(raw: string): {
+		clean: string;
+		result: { passed: boolean; mastery: MasteryLevel; summary: string } | null;
+	} {
+		let result: { passed: boolean; mastery: MasteryLevel; summary: string } | null = null;
+		const clean = raw
+			.replace(/<unit_check>([\s\S]*?)<\/unit_check>/g, (_, jsonStr: string) => {
+				try {
+					const parsed = JSON.parse(jsonStr.trim());
+					if (parsed.passed) {
+						result = {
+							passed: true,
+							mastery: (parsed.mastery === 5 ? 5 : 4) as MasteryLevel,
+							summary:
+								typeof parsed.summary === 'string'
+									? parsed.summary
+									: 'Solid reasoning demonstrated across this unit.'
+						};
+					}
+				} catch {
+					// ignore malformed metadata
+				}
+				return '';
+			})
+			.trim();
+		return { clean, result };
+	}
+
+	function runOfflineSocratic(userText?: string) {
+		const bank = sessionUnit.offlineQuestions;
+		const q = bank[offlineIdx % bank.length];
+		if (!userText) {
+			socraticMsgs = [
+				...socraticMsgs,
+				{ id: crypto.randomUUID(), role: 'assistant', content: q.q }
+			];
+			scrollChat();
+			return;
+		}
+
+		const ok =
+			userText.trim().toLowerCase() === 'just tell me' || q.accept.some((re) => re.test(userText));
+		if (ok) {
+			offlineTries = 0;
+			offlineIdx += 1;
+			if (offlineIdx >= bank.length) {
+				const summary = q.explain;
+				socraticMsgs = [
+					...socraticMsgs,
+					{
+						id: crypto.randomUUID(),
+						role: 'assistant',
+						content: `Exact. ${q.explain}\n\nYou've cleared the mastery check for Unit ${sessionUnit.order}.`
+					}
+				];
+				finalizeUnitPass(4, summary);
+			} else {
+				const nextQ = bank[offlineIdx];
+				socraticMsgs = [
+					...socraticMsgs,
+					{
+						id: crypto.randomUUID(),
+						role: 'assistant',
+						content: `Exact. ${q.explain}\n\nNext question: ${nextQ.q}`
+					}
+				];
+			}
+		} else {
+			offlineTries += 1;
+			if (offlineTries >= 2) {
+				offlineTries = 0;
+				socraticMsgs = [
+					...socraticMsgs,
+					{
+						id: crypto.randomUUID(),
+						role: 'assistant',
+						content: `${q.explain}\n\nPut that rule in your own words to lock it in:`
+					}
+				];
+			} else {
+				socraticMsgs = [
+					...socraticMsgs,
+					{ id: crypto.randomUUID(), role: 'assistant', content: `Not quite. ${q.probe}` }
+				];
+			}
+		}
+		scrollChat();
+	}
+
+	async function sendSocraticReply(overrideText?: string) {
+		const text = (overrideText ?? socraticInput).trim();
+		if (!text || isStreaming) return;
+		socraticInput = '';
+
+		const nextHistory: ChatMsg[] = [
+			...socraticMsgs,
+			{ id: crypto.randomUUID(), role: 'user', content: text }
+		];
+		socraticMsgs = nextHistory;
+		await scrollChat();
+
+		if (offlineSocratic) {
+			runOfflineSocratic(text);
+			return;
+		}
+		await streamSocratic(nextHistory);
+	}
+
+	async function streamSocratic(history: ChatMsg[]) {
+		isStreaming = true;
+		streamingText = '';
+
+		try {
+			const completedIds = FLUENCY_PATH.filter(
+				(u) => (progress.unitMastery[u.id] ?? 0) >= 4
+			).map((u) => u.id);
+
+			const res = await fetch('/api/path-tutor', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					unitId: sessionUnit.id,
+					messages: history.map((m) => ({ role: m.role, content: m.content })),
+					missedItems: missedInSession,
+					completedUnitIds: completedIds,
+					unlockedKanji: [...unlockedKanji],
+					isTestOut
+				})
+			});
+
+			if (!res.ok || !res.body) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let full = '';
+
+			while (true) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				full += decoder.decode(value, { stream: true });
+				streamingText = full.replace(/<unit_check>[\s\S]*$/g, '').trim();
+				await scrollChat();
+			}
+
+			const { clean, result } = parseUnitCheck(full);
+			socraticMsgs = [
+				...socraticMsgs,
+				{
+					id: crypto.randomUUID(),
+					role: 'assistant',
+					content: clean || 'Let’s test one more angle.'
+				}
+			];
+
+			if (result?.passed) {
+				finalizeUnitPass(result.mastery, result.summary);
+			}
+		} catch {
+			offlineSocratic = true;
+			runOfflineSocratic(history.length > 0 ? history[history.length - 1].content : undefined);
+		} finally {
+			isStreaming = false;
+			streamingText = '';
+			await scrollChat();
+			socraticInputEl?.focus();
+		}
+	}
+
+	function finalizeUnitPass(mastery: MasteryLevel, summary: string) {
+		progress = completeUnit(progress, sessionUnit, mastery);
+		checkPassed = { mastery, summary };
+	}
+
+	function extractJp(text: string): string | null {
+		const m = text.match(/[\u3040-\u30ff\u4e00-\u9fafー「」。、？！]+/g);
+		if (!m) return null;
+		const joined = m.filter((s) => s.length >= 2).slice(0, 5).join('、');
+		return joined.length >= 2 ? joined : null;
 	}
 </script>
 
-<svelte:window onkeydown={handleKey} />
+<svelte:window onkeydown={handleDrillKey} />
 
-<section class="hero card">
-	<div class="hero-copy">
-		<div class="hero-badges">
-			<span class="badge badge-primary">Jane Street Socratic Tutor</span>
-			<span class="badge">JLPT Pre-N5 → N3</span>
-			{#if mounted && socraticState.streakDays > 0}
-				<span class="badge badge-success">{socraticState.streakDays}-day streak</span>
-			{/if}
-		</div>
-		<h1 class="jp-serif">Methodical Japanese Mastery</h1>
-		<p class="hero-lead">
-			No passive lectures. Learn Japanese by reasoning, predicting, and producing — one Socratic
-			question at a time, backed by a strict 0–5 skill map and spaced-repetition labs.
+{#if mounted && !progress.calibrated}
+	<section class="onboard card">
+		<span class="badge badge-primary">Step 1 of 1 · Quick Calibration</span>
+		<h1 class="jp-serif">Where are you starting in Japanese?</h1>
+		<p class="onboard-sub">
+			Pick your starting point. The system will guide you one measured step at a time:
+			<strong>Spaced Reviews → Small New Batch → Jane Street Socratic Check</strong>.
 		</p>
-		<div class="hero-actions">
-			<a href={`/tutor?stage=${activeStage.id}`} class="btn btn-primary btn-lg">
-				<span>Continue Socratic Tutor · Stage {activeStage.number}</span>
-				<span aria-hidden="true">→</span>
-			</a>
-			<a href="/letters" class="btn">Kana Lab</a>
-			<a href="/vocab" class="btn">Vocab SRS</a>
-			<a href="/kanji" class="btn">Kanji & Radicals</a>
+
+		<div class="onboard-grid">
+			<button type="button" class="onboard-choice" onclick={() => pickCalibration(0)}>
+				<span class="choice-tag mono">UNIT 01</span>
+				<strong>Complete Beginner</strong>
+				<p>Start from scratch with Hiragana (あ–こ), pure vowel timing, and build up cleanly.</p>
+			</button>
+
+			<button type="button" class="onboard-choice" onclick={() => pickCalibration(5)}>
+				<span class="choice-tag mono">UNIT 06</span>
+				<strong>I Can Read Kana</strong>
+				<p>Skip basic kana drills and start at sentence structure (だ/です), は vs が, and core N5.</p>
+			</button>
+
+			<button type="button" class="onboard-choice" onclick={() => pickCalibration(8)}>
+				<span class="choice-tag mono">UNIT 09</span>
+				<strong>I Know N5 Basics</strong>
+				<p>Start at the verb conjugation engine, て-form, kanji radicals, and N4 fluency syntax.</p>
+			</button>
 		</div>
-		<p class="shortcut-line">
-			Shortcuts: <kbd>1</kbd> Tutor · <kbd>2</kbd> Kana · <kbd>3</kbd> Vocab · <kbd>4</kbd> Kanji
-		</p>
+	</section>
+{:else if screen === 'home'}
+	<div class="telemetry-bar">
+		<div class="tele-item">
+			<span class="tele-label">Progress</span>
+			<strong>{masteredCount} / {FLUENCY_PATH.length} Units</strong>
+		</div>
+		<div class="tele-item">
+			<span class="tele-label">Due Reviews</span>
+			<strong class:accent-num={dueItems.length > 0}>{dueItems.length}</strong>
+		</div>
+		<div class="tele-item">
+			<span class="tele-label">In SRS Memory</span>
+			<strong>{unlockedCardCount} items</strong>
+		</div>
+		<div class="tele-item">
+			<span class="tele-label">Streak</span>
+			<strong>{progress.streakDays} {progress.streakDays === 1 ? 'day' : 'days'}</strong>
+		</div>
 	</div>
 
-	<div class="hero-telemetry">
-		<div class="stat-row">
-			<div class="stat-box">
-				<span class="stat-label">Overall Mastery</span>
-				<strong class="stat-value">{overall.percent}%</strong>
+	<section class="next-card card">
+		<div class="next-top">
+			<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
+			<span class="mono est-time">~{currentUnit.estimatedMin} min session</span>
+		</div>
+
+		<h1 class="jp-serif">
+			{currentUnit.title}
+			<span class="next-jp">{currentUnit.jp}</span>
+		</h1>
+		<p class="next-brief">{currentUnit.brief}</p>
+
+		<div class="pipeline">
+			<div class="pipe-step" class:muted={dueItems.length === 0}>
+				<span class="pipe-num mono">1</span>
+				<div>
+					<strong>Spaced Reviews</strong>
+					<span>{dueItems.length > 0 ? `${dueItems.length} due cards` : 'None due right now'}</span>
+				</div>
 			</div>
-			<div class="stat-box">
-				<span class="stat-label">Subskills Independent</span>
-				<strong class="stat-value">{overall.masteredCount}<small>/{overall.totalSubskills}</small></strong>
+			<span class="pipe-arrow" aria-hidden="true">→</span>
+			<div class="pipe-step">
+				<span class="pipe-num mono">2</span>
+				<div>
+					<strong>New Lesson Batch</strong>
+					<span>{currentUnit.items.length} items + audio drill</span>
+				</div>
+			</div>
+			<span class="pipe-arrow" aria-hidden="true">→</span>
+			<div class="pipe-step">
+				<span class="pipe-num mono">3</span>
+				<div>
+					<strong>Socratic Check</strong>
+					<span>3–4 active reasoning Qs</span>
+				</div>
 			</div>
 		</div>
-		<div class="ascii-preview">
-			<div class="ascii-head">
-				<span>LIVE SKILL MAP · STAGE {activeStage.number}</span>
-				<span>TARGET {socraticState.targetLevel}/5</span>
+
+		<div class="next-actions">
+			<button
+				type="button"
+				class="btn btn-primary btn-xl"
+				onclick={() => startGuidedSession(currentUnit, false)}
+			>
+				Start Session →
+			</button>
+			<button
+				type="button"
+				class="btn"
+				onclick={() => startGuidedSession(currentUnit, true)}
+			>
+				Already know this? Test out
+			</button>
+		</div>
+	</section>
+
+	<section class="path-section">
+		<div class="path-header">
+			<div>
+				<h2 class="jp-serif">Your Fluency Path</h2>
+				<p class="path-sub">Ordered for maximum retention and zero wasted effort. Complete each unit to unlock the next.</p>
 			</div>
-			<pre class="mono">{activeStageAscii}</pre>
+			<div class="path-header-actions">
+				<button
+					type="button"
+					class="btn btn-sm"
+					class:btn-primary={progress.showKanjiPeek}
+					onclick={toggleKanjiPeek}
+					title="By default, words stay in hiragana until you unlock their kanji in Units 8+."
+				>
+					{progress.showKanjiPeek ? 'Kanji: Peek On' : 'Kanji: Progressive'}
+				</button>
+				<button type="button" class="btn btn-sm" onclick={() => (showSkillMap = !showSkillMap)}>
+					{showSkillMap ? 'Hide ASCII Map' : 'ASCII Skill Map'}
+				</button>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={resetCalibration}>
+					Recalibrate
+				</button>
+			</div>
 		</div>
-	</div>
-</section>
 
-<section class="principles">
-	<div class="principle card">
-		<span class="principle-num mono">01</span>
-		<h3>Diagnostic First</h3>
-		<p>Every stage begins with 3–5 probing questions to place your true starting level before teaching.</p>
-	</div>
-	<div class="principle card">
-		<span class="principle-num mono">02</span>
-		<h3>One Question at a Time</h3>
-		<p>No info-dumps. When wrong, you get a narrower question exposing the contradiction—not the answer.</p>
-	</div>
-	<div class="principle card">
-		<span class="principle-num mono">03</span>
-		<h3>Earned 0–5 Levels</h3>
-		<p>Levels rise only across 2+ independent checks including unprompted recall, never flattery.</p>
-	</div>
-	<div class="principle card">
-		<span class="principle-num mono">04</span>
-		<h3>Spaced Interleaving</h3>
-		<p>Earlier subskills return unannounced; combine Socratic reasoning with SM-2 Kana, Kanji & Vocab drills.</p>
-	</div>
-</section>
+		{#if showSkillMap}
+			<pre class="ascii-drawer mono">{asciiMap}</pre>
+		{/if}
 
-<section class="roadmap-section">
-	<div class="section-header">
-		<div>
-			<h2 class="jp-serif">Six-Stage Curriculum Tree</h2>
-			<p class="section-sub">
-				Work sequentially from phonology to real-world reading, or jump straight into any stage’s
-				diagnostic.
-			</p>
-		</div>
-	</div>
-
-	<div class="stage-grid">
-		{#each CURRICULUM as stage}
-			{@const pct = computeStageMastery(stage, socraticState.levels)}
-			<article class="stage-card card" class:is-active={stage.id === socraticState.activeStageId}>
-				<div class="stage-top">
-					<div class="stage-title-wrap">
-						<span class="stage-num mono">STAGE 0{stage.number}</span>
-						<span class="badge badge-indigo">{stage.jlpt}</span>
+		<div class="unit-list">
+			{#each FLUENCY_PATH as unit, idx}
+				{@const mastery = progress.unitMastery[unit.id] ?? 0}
+				{@const isCurrent = idx === progress.currentUnitIndex}
+				{@const isMastered = mastery >= 4}
+				{@const isLocked = idx > progress.currentUnitIndex && !isMastered}
+				<article
+					class="unit-row card"
+					class:current={isCurrent}
+					class:mastered={isMastered}
+					class:locked={isLocked}
+				>
+					<div class="unit-left">
+						<span class="status-dot mono">
+							{#if isMastered}✓{:else if isCurrent}●{:else}{unit.order}{/if}
+						</span>
+						<div>
+							<div class="unit-meta">
+								<span class="unit-stage">{unit.stageLabel}</span>
+								{#if isMastered}
+									<span class="badge badge-success">{mastery}/5 Mastered</span>
+								{:else if isCurrent}
+									<span class="badge badge-primary">Current Focus</span>
+								{/if}
+							</div>
+							<h3 class="unit-title">
+								<span>Unit {unit.order}: {unit.title}</span>
+								<span class="unit-jp jp-serif">{unit.jp}</span>
+							</h3>
+						</div>
 					</div>
-					<span class="stage-pct mono">{pct}%</span>
-				</div>
 
-				<h3 class="stage-title">
-					<span>{stage.title}</span>
-					<span class="stage-jp jp-serif">{stage.japaneseTitle}</span>
-				</h3>
-				<p class="stage-summary">{stage.summary}</p>
+					<div class="unit-right">
+						{#if isCurrent}
+							<button
+								type="button"
+								class="btn btn-primary btn-sm"
+								onclick={() => startGuidedSession(unit, false)}
+							>
+								Study →
+							</button>
+						{:else if isMastered}
+							<button
+								type="button"
+								class="btn btn-sm"
+								onclick={() => startGuidedSession(unit, false)}
+							>
+								Review
+							</button>
+						{:else}
+							<button
+								type="button"
+								class="btn btn-ghost btn-sm"
+								onclick={() => startGuidedSession(unit, true)}
+							>
+								Test Out
+							</button>
+						{/if}
+					</div>
+				</article>
+			{/each}
+		</div>
+	</section>
+{:else}
+	<!-- ACTIVE GUIDED SESSION SHELL -->
+	<div class="session-topbar">
+		<button type="button" class="btn btn-ghost btn-sm" onclick={() => (screen = 'home')}>
+			← Exit to Path
+		</button>
 
-				<div class="progress-track" aria-label={`Stage ${stage.number} mastery ${pct}%`}>
-					<div class="progress-fill" style={`width: ${pct}%`}></div>
-				</div>
+		<div class="stepper">
+			<span class="step-pill" class:active={screen === 'reviews'} class:done={screen !== 'reviews'}>
+				1. Reviews
+			</span>
+			<span class="step-sep">›</span>
+			<span
+				class="step-pill"
+				class:active={screen === 'preview' || screen === 'drill'}
+				class:done={screen === 'socratic' || screen === 'complete'}
+			>
+				2. Unit {sessionUnit.order}
+			</span>
+			<span class="step-sep">›</span>
+			<span class="step-pill" class:active={screen === 'socratic'}>
+				3. Socratic Check
+			</span>
+		</div>
 
-				<ul class="subskill-list">
-					{#each stage.subskills as sub}
-						{@const lvl = socraticState.levels[sub.id] ?? 0}
-						<li class="subskill-row">
-							<span class="subskill-name">{sub.shortName}</span>
-							<span class="dots" aria-label={`Level ${lvl} of 5`}>
-								{#each [1, 2, 3, 4, 5] as pip}
-									<span class="dot" class:filled={lvl >= pip}></span>
-								{/each}
-								<span class="lvl-num mono">{lvl}/5</span>
-							</span>
-						</li>
-					{/each}
-				</ul>
-
-				<div class="stage-actions">
-					<a href={`/tutor?stage=${stage.id}`} class="btn btn-primary stage-cta">
-						Socratic Session →
-					</a>
-					{#if stage.recommendedDrill}
-						<a href={stage.recommendedDrill} class="btn">Practice Lab</a>
-					{/if}
-				</div>
-			</article>
-		{/each}
+		<span class="mono session-unit-tag">{sessionUnit.jp}</span>
 	</div>
-</section>
+
+	{#if screen === 'preview'}
+		<section class="preview-card card">
+			<span class="badge badge-primary">Step 2 of 3 · Preview New Material</span>
+			<h1 class="jp-serif">Unit {sessionUnit.order}: {sessionUnit.title}</h1>
+			<p class="key-point">{sessionUnit.keyPoint}</p>
+			<p class="preview-instruction">
+				Click any card below to hear it. When you’ve glanced through them, start the quick active-recall drill.
+			</p>
+
+			<div class="preview-grid">
+				{#each sessionUnit.items as item}
+					{@const disp = resolveItemDisplay(item, unlockedKanji, progress.showKanjiPeek)}
+					<button
+						type="button"
+						class="preview-tile"
+						onclick={() => speakJapanese(item.audioText)}
+						title="Click to hear pronunciation"
+					>
+						{#if disp.furigana}
+							<span class="tile-furi">{disp.furigana}</span>
+						{/if}
+						<strong class="tile-prompt jp-serif">{disp.primary}</strong>
+						<span class="tile-ans">{item.answer}</span>
+						{#if item.subprompt}
+							<span class="tile-sub">{item.subprompt}</span>
+						{/if}
+					</button>
+				{/each}
+			</div>
+
+			<div class="preview-footer">
+				<button type="button" class="btn btn-primary btn-xl" onclick={startNewMaterialDrill}>
+					Start Active Recall Drill ({sessionUnit.items.length} items) →
+				</button>
+				<button type="button" class="btn btn-ghost" onclick={enterSocraticPhase}>
+					Skip straight to Socratic Check
+				</button>
+			</div>
+		</section>
+	{:else if screen === 'reviews' || screen === 'drill'}
+		<section class="drill-card card">
+			{#if currentItem}
+				<div class="drill-head">
+					<span class="badge badge-indigo">
+						{screen === 'reviews' ? 'Step 1 · Due SRS Review' : `Step 2 · Unit ${sessionUnit.order} Recall`}
+					</span>
+					<span class="mono drill-count">
+						{phaseDone}/{phaseTotal} · {drillQueue.length} left
+					</span>
+				</div>
+
+				<div class="drill-progress">
+					<div
+						class="drill-fill"
+						style={`width: ${phaseTotal > 0 ? Math.min(100, (phaseDone / phaseTotal) * 100) : 0}%`}
+					></div>
+				</div>
+
+				{@const disp = resolveItemDisplay(currentItem, unlockedKanji, progress.showKanjiPeek)}
+				<div class="drill-body">
+					{#if disp.furigana && (progress.showKanjiPeek || feedback !== 'none')}
+						<span class="drill-furi">{disp.furigana}</span>
+					{/if}
+					<div class="drill-prompt jp-serif">{disp.primary}</div>
+					{#if disp.substituted}
+						<span class="badge badge-success">Kanji unlocked</span>
+					{/if}
+					{#if currentItem.subprompt}
+						<p class="drill-sub">{currentItem.subprompt}</p>
+					{/if}
+					<button
+						type="button"
+						class="btn btn-ghost btn-sm"
+						onclick={() => speakJapanese(currentItem?.audioText ?? '')}
+					>
+						🔊 Listen
+					</button>
+				</div>
+
+				{#if currentItem.kind === 'type'}
+					<form
+						class="type-form"
+						onsubmit={(e) => {
+							e.preventDefault();
+							submitTyped();
+						}}
+					>
+						<input
+							bind:this={inputEl}
+							bind:value={typedAnswer}
+							placeholder={currentItem.hint ?? 'Type your answer…'}
+							autocomplete="off"
+							autocapitalize="none"
+							disabled={feedback !== 'none'}
+						/>
+						<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !typedAnswer.trim()}>
+							Check
+						</button>
+					</form>
+				{:else}
+					<div class="choice-grid">
+						{#each choices as ch, i}
+							<button
+								type="button"
+								class="choice-btn"
+								class:correct={feedback !== 'none' && ch === currentItem.answer}
+								class:wrong={feedback === 'wrong' && selectedChoice === ch}
+								onclick={() => submitChoice(ch)}
+								disabled={feedback !== 'none'}
+							>
+								<span class="choice-idx mono">{i + 1}</span>
+								<span>{ch}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+
+				{#if feedback === 'wrong'}
+					<div class="wrong-banner">
+						<div>
+							Correct answer: <strong>{currentItem.answer}</strong>
+							{#if currentItem.hint && currentItem.category === 'kanji'}
+								<span class="hint-inline"> — {currentItem.hint}</span>
+							{/if}
+						</div>
+						<button type="button" class="btn btn-primary btn-sm" onclick={advanceDrill}>
+							Got it (Enter) →
+						</button>
+					</div>
+				{/if}
+			{/if}
+		</section>
+	{:else if screen === 'socratic'}
+		<section class="socratic-card card">
+			<div class="socratic-head">
+				<div>
+					<span class="badge badge-primary">Step 3 of 3 · Jane Street Socratic Mastery Check</span>
+					<h2 class="jp-serif">Unit {sessionUnit.order}: {sessionUnit.title}</h2>
+				</div>
+				<span class="badge" class:badge-success={!offlineSocratic}>
+					{offlineSocratic ? 'Offline Check' : 'Live AI Socratic'}
+				</span>
+			</div>
+
+			<div class="socratic-stream" bind:this={chatScrollEl}>
+				{#each socraticMsgs as msg (msg.id)}
+					{@const jp = msg.role === 'assistant' ? extractJp(msg.content) : null}
+					<article class="msg" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
+						<div class="msg-meta">
+							<span>{msg.role === 'assistant' ? 'Socratic Tutor' : 'You'}</span>
+							{#if jp}
+								<button type="button" class="speak-pill" onclick={() => speakJapanese(jp)}>
+									🔊 Listen
+								</button>
+							{/if}
+						</div>
+						<div class="msg-bubble">{msg.content}</div>
+					</article>
+				{/each}
+
+				{#if isStreaming}
+					<article class="msg assistant">
+						<div class="msg-meta"><span>Socratic Tutor</span><span>thinking…</span></div>
+						<div class="msg-bubble">
+							{streamingText || 'Formulating your next question…'}
+						</div>
+					</article>
+				{/if}
+			</div>
+
+			{#if checkPassed}
+				<div class="pass-banner">
+					<div>
+						<span class="badge badge-success">Unit {sessionUnit.order} Mastered ({checkPassed.mastery}/5)</span>
+						<p class="pass-summary">{checkPassed.summary}</p>
+					</div>
+					<div class="pass-actions">
+						<button type="button" class="btn" onclick={() => (screen = 'home')}>
+							Back to Path
+						</button>
+						{#if progress.currentUnitIndex < FLUENCY_PATH.length}
+							<button
+								type="button"
+								class="btn btn-primary"
+								onclick={() => startGuidedSession(FLUENCY_PATH[progress.currentUnitIndex], false)}
+							>
+								Start Unit {FLUENCY_PATH[progress.currentUnitIndex].order} →
+							</button>
+						{/if}
+					</div>
+				</div>
+			{:else}
+				<form
+					class="socratic-composer"
+					onsubmit={(e) => {
+						e.preventDefault();
+						sendSocraticReply();
+					}}
+				>
+					<textarea
+						bind:this={socraticInputEl}
+						bind:value={socraticInput}
+						onkeydown={(e) => {
+							if (e.key === 'Enter' && !e.shiftKey) {
+								e.preventDefault();
+								sendSocraticReply();
+							}
+						}}
+						placeholder="Answer in English or Japanese (Enter to send)…"
+						rows="2"
+						disabled={isStreaming}
+					></textarea>
+					<div class="composer-btns">
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							onclick={() => sendSocraticReply('just tell me')}
+							disabled={isStreaming}
+						>
+							Just tell me
+						</button>
+						<button type="submit" class="btn btn-primary" disabled={isStreaming || !socraticInput.trim()}>
+							Send
+						</button>
+					</div>
+				</form>
+			{/if}
+		</section>
+	{/if}
+{/if}
 
 <style>
-	.hero {
-		display: grid;
-		grid-template-columns: 1.15fr 1fr;
-		gap: 1.75rem;
-		padding: 1.75rem;
-		margin-bottom: 1.5rem;
-	}
-
-	.hero-badges {
+	.onboard {
+		max-width: 760px;
+		margin: 1.5rem auto;
+		padding: 2rem;
+		text-align: center;
 		display: flex;
-		gap: 0.45rem;
-		flex-wrap: wrap;
-		margin-bottom: 0.85rem;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.9rem;
 	}
 
-	.hero h1 {
-		font-size: clamp(1.7rem, 2.7vw, 2.3rem);
-		line-height: 1.2;
-		letter-spacing: -0.02em;
-		margin-bottom: 0.75rem;
+	.onboard h1 {
+		font-size: clamp(1.5rem, 3vw, 2rem);
 	}
 
-	.hero-lead {
+	.onboard-sub {
 		color: var(--text-secondary);
-		font-size: 0.96rem;
-		max-width: 54ch;
-		margin-bottom: 1.25rem;
+		max-width: 56ch;
+		font-size: 0.94rem;
 	}
 
-	.hero-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.55rem;
-		margin-bottom: 0.9rem;
+	.onboard-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 0.85rem;
+		width: 100%;
+		margin-top: 0.6rem;
 	}
 
-	.btn-lg {
-		padding: 0.65rem 1.15rem;
-		font-size: 0.92rem;
-	}
-
-	.shortcut-line {
-		font-size: 0.78rem;
-		color: var(--text-muted);
-	}
-
-	kbd {
-		display: inline-block;
-		padding: 0.08rem 0.38rem;
-		font-size: 0.72rem;
-		font-family: var(--font-mono);
+	.onboard-choice {
+		text-align: left;
+		padding: 1.15rem;
+		border-radius: var(--radius);
 		border: 1px solid var(--border-strong);
-		border-radius: 4px;
 		background: var(--surface-alt);
 		color: var(--text);
-	}
-
-	.hero-telemetry {
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
-		justify-content: space-between;
+		gap: 0.35rem;
+		transition: border-color 0.15s, transform 0.12s;
 	}
 
-	.stat-row {
+	.onboard-choice:hover {
+		border-color: var(--primary);
+		transform: translateY(-2px);
+	}
+
+	.choice-tag {
+		font-size: 0.7rem;
+		color: var(--primary);
+		font-weight: 700;
+	}
+
+	.onboard-choice p {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+		line-height: 1.45;
+	}
+
+	.telemetry-bar {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.75rem;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 0.7rem;
+		margin-bottom: 1.15rem;
 	}
 
-	.stat-box {
-		background: var(--surface-alt);
+	.tele-item {
+		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-sm);
-		padding: 0.8rem 1rem;
+		padding: 0.7rem 0.95rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.15rem;
 	}
 
-	.stat-label {
-		font-size: 0.74rem;
+	.tele-label {
+		font-size: 0.7rem;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 		color: var(--text-muted);
 		font-weight: 600;
 	}
 
-	.stat-value {
-		font-size: 1.55rem;
-		font-weight: 700;
-		letter-spacing: -0.02em;
+	.tele-item strong {
+		font-size: 1.15rem;
+		margin-top: 0.1rem;
 	}
 
-	.stat-value small {
-		font-size: 0.95rem;
-		color: var(--text-secondary);
-		font-weight: 500;
-	}
-
-	.ascii-preview {
-		background: #141312;
-		color: #ece7df;
-		border-radius: var(--radius-sm);
-		padding: 0.8rem 0.9rem;
-		border: 1px solid var(--border-strong);
-		overflow-x: auto;
-	}
-
-	.ascii-head {
-		display: flex;
-		justify-content: space-between;
-		font-size: 0.68rem;
-		letter-spacing: 0.06em;
-		color: #a99f93;
-		margin-bottom: 0.45rem;
-		font-family: var(--font-mono);
-	}
-
-	.ascii-preview pre {
-		font-size: 0.68rem;
-		line-height: 1.45;
-		white-space: pre;
-	}
-
-	.principles {
-		display: grid;
-		grid-template-columns: repeat(4, 1fr);
-		gap: 0.85rem;
-		margin-bottom: 2rem;
-	}
-
-	.principle {
-		padding: 1rem 1.05rem;
-	}
-
-	.principle-num {
-		font-size: 0.72rem;
+	.accent-num {
 		color: var(--primary);
-		font-weight: 600;
 	}
 
-	.principle h3 {
-		font-size: 0.92rem;
-		margin: 0.2rem 0 0.3rem;
-	}
-
-	.principle p {
-		font-size: 0.8rem;
-		color: var(--text-secondary);
-		line-height: 1.45;
-	}
-
-	.section-header {
-		margin-bottom: 1rem;
-	}
-
-	.section-header h2 {
-		font-size: 1.35rem;
-		margin-bottom: 0.25rem;
-	}
-
-	.section-sub {
-		font-size: 0.88rem;
-		color: var(--text-secondary);
-	}
-
-	.stage-grid {
-		display: grid;
-		grid-template-columns: repeat(2, 1fr);
+	.next-card {
+		padding: 2rem 2.2rem;
+		margin-bottom: 2.25rem;
+		border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+		box-shadow: var(--shadow-md);
+		display: flex;
+		flex-direction: column;
 		gap: 1.1rem;
 	}
 
-	.stage-card {
-		padding: 1.25rem;
+	.next-top {
 		display: flex;
-		flex-direction: column;
-		gap: 0.7rem;
-		transition: border-color 0.15s, box-shadow 0.15s;
-	}
-
-	.stage-card.is-active {
-		border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
-		box-shadow: var(--shadow-md);
-	}
-
-	.stage-top {
-		display: flex;
-		align-items: center;
 		justify-content: space-between;
-	}
-
-	.stage-title-wrap {
-		display: flex;
 		align-items: center;
 		gap: 0.5rem;
+		flex-wrap: wrap;
 	}
 
-	.stage-num {
-		font-size: 0.72rem;
-		font-weight: 600;
+	.est-time {
+		font-size: 0.78rem;
 		color: var(--text-muted);
-		letter-spacing: 0.05em;
 	}
 
-	.stage-pct {
-		font-size: 0.82rem;
-		font-weight: 600;
-		color: var(--text-secondary);
-	}
-
-	.stage-title {
+	.next-card h1 {
+		font-size: clamp(1.65rem, 2.8vw, 2.15rem);
 		display: flex;
 		align-items: baseline;
-		justify-content: space-between;
-		gap: 0.5rem;
-		font-size: 1.08rem;
+		gap: 0.7rem;
+		flex-wrap: wrap;
 	}
 
-	.stage-jp {
-		font-size: 0.92rem;
+	.next-jp {
+		font-size: 1.15rem;
 		color: var(--primary);
 		font-weight: 500;
 	}
 
-	.stage-summary {
+	.next-brief {
+		color: var(--text-secondary);
+		font-size: 1.02rem;
+		max-width: 64ch;
+	}
+
+	.pipeline {
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+		padding: 0.85rem 1rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+		flex-wrap: wrap;
+	}
+
+	.pipe-step {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		flex: 1;
+		min-width: 170px;
+	}
+
+	.pipe-step.muted {
+		opacity: 0.6;
+	}
+
+	.pipe-num {
+		width: 1.55rem;
+		height: 1.55rem;
+		border-radius: 999px;
+		background: var(--surface);
+		border: 1px solid var(--border-strong);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.75rem;
+		font-weight: 700;
+		flex-shrink: 0;
+	}
+
+	.pipe-step div {
+		display: flex;
+		flex-direction: column;
+		line-height: 1.25;
+	}
+
+	.pipe-step strong {
+		font-size: 0.84rem;
+	}
+
+	.pipe-step span {
+		font-size: 0.75rem;
+		color: var(--text-secondary);
+	}
+
+	.pipe-arrow {
+		color: var(--text-muted);
+		font-weight: 700;
+	}
+
+	.next-actions {
+		display: flex;
+		gap: 0.65rem;
+		align-items: center;
+		flex-wrap: wrap;
+		margin-top: 0.2rem;
+	}
+
+	.btn-xl {
+		padding: 0.75rem 1.45rem;
+		font-size: 0.96rem;
+		font-weight: 600;
+	}
+
+	.btn-sm {
+		padding: 0.36rem 0.72rem;
+		font-size: 0.8rem;
+	}
+
+	.path-header {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-end;
+		gap: 1rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.9rem;
+	}
+
+	.path-header h2 {
+		font-size: 1.3rem;
+	}
+
+	.path-sub {
+		font-size: 0.86rem;
+		color: var(--text-secondary);
+	}
+
+	.path-header-actions {
+		display: flex;
+		gap: 0.4rem;
+	}
+
+	.ascii-drawer {
+		background: #141312;
+		color: #ece7df;
+		padding: 1rem;
+		border-radius: var(--radius-sm);
+		font-size: 0.72rem;
+		line-height: 1.5;
+		overflow-x: auto;
+		margin-bottom: 1rem;
+	}
+
+	.unit-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+	}
+
+	.unit-row {
+		padding: 1rem 1.15rem;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+
+	.unit-row.current {
+		border-color: var(--primary);
+		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
+	}
+
+	.unit-row.locked {
+		opacity: 0.72;
+	}
+
+	.unit-left {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.85rem;
+	}
+
+	.status-dot {
+		width: 1.9rem;
+		height: 1.9rem;
+		border-radius: 999px;
+		border: 1px solid var(--border-strong);
+		background: var(--surface-alt);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.78rem;
+		font-weight: 700;
+		flex-shrink: 0;
+		margin-top: 0.15rem;
+	}
+
+	.unit-row.mastered .status-dot {
+		background: var(--success-soft);
+		border-color: var(--success);
+		color: var(--success);
+	}
+
+	.unit-row.current .status-dot {
+		background: var(--primary);
+		border-color: var(--primary);
+		color: #fff;
+	}
+
+	.unit-meta {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		margin-bottom: 0.15rem;
+	}
+
+	.unit-stage {
+		font-size: 0.72rem;
+		color: var(--text-muted);
+		font-weight: 600;
+	}
+
+	.unit-title {
+		font-size: 0.98rem;
+		display: flex;
+		align-items: baseline;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.unit-jp {
+		font-size: 0.84rem;
+		color: var(--primary);
+		font-weight: 500;
+	}
+
+	.unit-desc {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+		margin-top: 0.15rem;
+	}
+
+	/* Active session shell */
+	.session-topbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-bottom: 1.1rem;
+	}
+
+	.stepper {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-size: 0.8rem;
+	}
+
+	.step-pill {
+		padding: 0.25rem 0.65rem;
+		border-radius: 999px;
+		background: var(--surface-alt);
+		color: var(--text-muted);
+		border: 1px solid var(--border);
+		font-weight: 600;
+	}
+
+	.step-pill.active {
+		background: var(--primary);
+		color: #fff;
+		border-color: var(--primary);
+	}
+
+	.step-pill.done {
+		background: var(--success-soft);
+		color: var(--success);
+		border-color: transparent;
+	}
+
+	.step-sep {
+		color: var(--text-muted);
+	}
+
+	.session-unit-tag {
+		font-size: 0.8rem;
+		color: var(--text-secondary);
+	}
+
+	.preview-card {
+		padding: 2rem 2.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 1.05rem;
+	}
+
+	.key-point {
+		padding: 0.75rem 1rem;
+		border-left: 3px solid var(--primary);
+		background: var(--surface-alt);
+		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+		font-size: 0.9rem;
+	}
+
+	.preview-instruction {
 		font-size: 0.84rem;
 		color: var(--text-secondary);
 	}
 
-	.progress-track {
+	.preview-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+		gap: 0.8rem;
+		margin: 0.5rem 0;
+	}
+
+	.preview-tile {
+		padding: 1rem 0.85rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		color: var(--text);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		text-align: center;
+		gap: 0.3rem;
+	}
+
+	.preview-tile:hover {
+		border-color: var(--primary);
+	}
+
+	.tile-furi {
+		font-size: 0.78rem;
+		color: var(--text-muted);
+	}
+
+	.tile-prompt {
+		font-size: 1.85rem;
+		line-height: 1.25;
+	}
+
+	.drill-furi {
+		font-size: 0.9rem;
+		color: var(--primary);
+		font-weight: 500;
+	}
+
+	.tile-ans {
+		font-size: 0.85rem;
+		color: var(--primary);
+		font-weight: 600;
+	}
+
+	.tile-sub {
+		font-size: 0.68rem;
+		color: var(--text-muted);
+	}
+
+	.preview-footer {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-top: 0.4rem;
+	}
+
+	.drill-card {
+		max-width: 700px;
+		margin: 0 auto;
+		padding: 2rem 2.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 1.35rem;
+	}
+
+	.drill-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+
+	.drill-count {
+		font-size: 0.8rem;
+		color: var(--text-secondary);
+	}
+
+	.drill-progress {
 		height: 6px;
 		background: var(--surface-alt);
 		border-radius: 999px;
 		overflow: hidden;
 	}
 
-	.progress-fill {
+	.drill-fill {
 		height: 100%;
 		background: var(--primary);
-		border-radius: 999px;
-		transition: width 0.25s ease;
+		transition: width 0.2s ease;
 	}
 
-	.subskill-list {
-		list-style: none;
+	.drill-body {
+		text-align: center;
+		padding: 1rem 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.42rem;
-		padding: 0.35rem 0;
-		border-top: 1px solid var(--border);
-		border-bottom: 1px solid var(--border);
+		align-items: center;
+		gap: 0.45rem;
 	}
 
-	.subskill-row {
+	.drill-prompt {
+		font-size: clamp(3.2rem, 7vw, 5.2rem);
+		line-height: 1.15;
+	}
+
+	.drill-sub {
+		font-size: 0.84rem;
+		color: var(--text-secondary);
+	}
+
+	.type-form {
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		font-size: 0.82rem;
+		gap: 0.55rem;
 	}
 
-	.subskill-name {
-		color: var(--text);
-	}
-
-	.dots {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.22rem;
-	}
-
-	.dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 2px;
-		background: var(--surface-alt);
+	.type-form input {
+		flex: 1;
+		padding: 0.75rem 0.9rem;
+		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
+		background: var(--bg);
+		color: var(--text);
+		font-size: 1.05rem;
+		text-align: center;
+		outline: none;
 	}
 
-	.dot.filled {
-		background: var(--primary);
+	.type-form input:focus {
 		border-color: var(--primary);
 	}
 
-	.lvl-num {
+	.choice-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.65rem;
+	}
+
+	.choice-btn {
+		position: relative;
+		padding: 0.95rem 1rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--surface-alt);
+		color: var(--text);
+		font-size: 0.92rem;
+		font-weight: 500;
+	}
+
+	.choice-btn:hover:not(:disabled) {
+		border-color: var(--primary);
+	}
+
+	.choice-btn.correct {
+		background: var(--success-soft);
+		border-color: var(--success);
+		color: var(--success);
+	}
+
+	.choice-btn.wrong {
+		background: var(--primary-soft);
+		border-color: var(--primary);
+		color: var(--primary);
+	}
+
+	.choice-idx {
+		position: absolute;
+		top: 0.35rem;
+		left: 0.5rem;
 		font-size: 0.7rem;
 		color: var(--text-muted);
-		margin-left: 0.3rem;
-		min-width: 1.6rem;
-		text-align: right;
 	}
 
-	.stage-actions {
+	.wrong-banner {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.85rem 1rem;
+		border-radius: var(--radius-sm);
+		background: var(--primary-soft);
+		border: 1px solid var(--primary);
+		font-size: 0.88rem;
+		flex-wrap: wrap;
+	}
+
+	.hint-inline {
+		color: var(--text-secondary);
+		font-size: 0.82rem;
+	}
+
+	/* Socratic Check */
+	.socratic-card {
+		max-width: 860px;
+		margin: 0 auto;
+		display: flex;
+		flex-direction: column;
+		height: calc(100vh - 10.5rem);
+		min-height: 520px;
+		overflow: hidden;
+	}
+
+	.socratic-head {
+		padding: 1rem 1.2rem;
+		border-bottom: 1px solid var(--border);
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
+
+	.socratic-head h2 {
+		font-size: 1.1rem;
+		margin-top: 0.25rem;
+	}
+
+	.socratic-stream {
+		flex: 1;
+		overflow-y: auto;
+		padding: 1.1rem 1.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+
+	.msg {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		max-width: 90%;
+	}
+
+	.msg.user {
+		align-self: flex-end;
+	}
+
+	.msg.assistant {
+		align-self: flex-start;
+	}
+
+	.msg-meta {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.72rem;
+		color: var(--text-muted);
+	}
+
+	.msg.user .msg-meta {
+		justify-content: flex-end;
+	}
+
+	.speak-pill {
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		color: var(--text-secondary);
+		padding: 0.08rem 0.45rem;
+		border-radius: 999px;
+		font-size: 0.7rem;
+	}
+
+	.msg-bubble {
+		padding: 1rem 1.2rem;
+		border-radius: var(--radius);
+		font-size: 1.02rem;
+		line-height: 1.7;
+		white-space: pre-wrap;
+	}
+
+	.msg.assistant .msg-bubble {
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+		border-top-left-radius: 4px;
+	}
+
+	.msg.user .msg-bubble {
+		background: var(--primary);
+		color: #fff;
+		border-top-right-radius: 4px;
+	}
+
+	.socratic-composer {
+		padding: 0.8rem 1rem;
+		border-top: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+		background: var(--surface);
+	}
+
+	.socratic-composer textarea {
+		width: 100%;
+		resize: none;
+		padding: 0.65rem 0.85rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--bg);
+		color: var(--text);
+		font-size: 0.92rem;
+		outline: none;
+	}
+
+	.socratic-composer textarea:focus {
+		border-color: var(--primary);
+	}
+
+	.composer-btns {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+
+	.pass-banner {
+		padding: 1rem 1.2rem;
+		border-top: 1px solid var(--success);
+		background: var(--success-soft);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+
+	.pass-summary {
+		font-size: 0.86rem;
+		margin-top: 0.3rem;
+	}
+
+	.pass-actions {
 		display: flex;
 		gap: 0.5rem;
-		margin-top: auto;
-		padding-top: 0.2rem;
-	}
-
-	.stage-cta {
-		flex: 1;
-	}
-
-	@media (max-width: 960px) {
-		.hero {
-			grid-template-columns: 1fr;
-		}
-		.principles {
-			grid-template-columns: repeat(2, 1fr);
-		}
 	}
 
 	@media (max-width: 720px) {
-		.stage-grid {
+		.onboard-grid {
 			grid-template-columns: 1fr;
 		}
-		.principles {
-			grid-template-columns: 1fr;
+		.telemetry-bar {
+			grid-template-columns: repeat(2, 1fr);
 		}
-		.hero {
-			padding: 1.2rem;
+		.pipe-arrow {
+			display: none;
+		}
+		.unit-row {
+			flex-direction: column;
+			align-items: stretch;
 		}
 	}
 </style>
