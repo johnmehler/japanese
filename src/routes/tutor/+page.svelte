@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import {
 		CURRICULUM,
@@ -320,7 +321,7 @@
 		errorBanner = null;
 
 		try {
-			const res = await fetch('/api/tutor', {
+			const res = await fetch(`${base}/api/tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
@@ -683,7 +684,7 @@
 			</div>
 
 			{#if activeStage.recommendedDrill}
-				<a href={activeStage.recommendedDrill} class="btn drill-link">
+				<a href={`${base}${activeStage.recommendedDrill}`} class="btn drill-link">
 					Open Companion Practice Lab →
 				</a>
 			{/if}

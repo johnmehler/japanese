@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { KANJI_GROUPS, KANJI_LIST, type KanjiItem } from '$lib/data/kanji';
 	import { SRSDeck } from '$lib/srs';
 	import { speakJapanese } from '$lib/audio';
@@ -104,7 +105,7 @@
 
 	function tutorPromptUrl(k: KanjiItem): string {
 		const prompt = `Quiz me Socratically on the kanji ${k.char} (${k.meaning}, radical ${k.radical}) — test my ability to distinguish its onyomi vs kunyomi and deduce compound meanings.`;
-		return `/tutor?stage=kanji-radicals&prompt=${encodeURIComponent(prompt)}`;
+		return `${base}/tutor?stage=kanji-radicals&prompt=${encodeURIComponent(prompt)}`;
 	}
 </script>
 
@@ -323,7 +324,7 @@
 					<button type="button" class="btn btn-primary" onclick={() => startDrill(drillType)}>
 						Drill Again
 					</button>
-					<a href="/tutor?stage=kanji-radicals" class="btn">Test in Socratic Tutor →</a>
+					<a href={`${base}/tutor?stage=kanji-radicals`} class="btn">Test in Socratic Tutor →</a>
 				</div>
 			</div>
 		{/if}

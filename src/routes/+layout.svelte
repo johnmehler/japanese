@@ -1,5 +1,6 @@
 <script lang="ts">
 	import '../app.css';
+	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 
 	let { children } = $props();
@@ -12,8 +13,9 @@
 	];
 
 	function isActive(href: string, pathname: string): boolean {
-		if (href === '/') return pathname === '/';
-		return pathname.startsWith(href);
+		const rel = pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname;
+		if (href === '/') return rel === '/';
+		return rel.startsWith(href);
 	}
 </script>
 
@@ -21,7 +23,7 @@
 	<header class="topbar">
 		<div class="topbar-inner">
 			<div class="left-group">
-				<a href="/" class="brand">
+				<a href={`${base}/`} class="brand">
 					<span class="hanko" aria-hidden="true">道</span>
 					<span class="brand-text">
 						<strong class="jp-serif">日本語 Path</strong>
@@ -29,7 +31,7 @@
 					</span>
 				</a>
 
-				<a href="/" class="primary-tab" class:active={isActive('/', $page.url.pathname)}>
+				<a href={`${base}/`} class="primary-tab" class:active={isActive('/', $page.url.pathname)}>
 					Study Path
 				</a>
 			</div>
@@ -38,7 +40,7 @@
 				<span class="nav-label">Free Practice:</span>
 				{#each secondaryLinks as item}
 					<a
-						href={item.href}
+						href={`${base}${item.href}`}
 						class="nav-link"
 						class:active={isActive(item.href, $page.url.pathname)}
 					>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import {
 		getKana,
 		hiragana,
@@ -262,7 +263,7 @@
 			</button>
 		{/each}
 	</div>
-	<a href="/tutor?stage=kana-phonology" class="btn btn-sm">
+	<a href={`${base}/tutor?stage=kana-phonology`} class="btn btn-sm">
 		Test Phonology in Socratic Tutor →
 	</a>
 </div>
@@ -364,7 +365,7 @@
 					<button type="button" class="btn btn-primary" onclick={() => startQuiz(selectedSet, direction, missedOnly)}>
 						Practice Again
 					</button>
-					<a href="/tutor?stage=kana-phonology" class="btn">Socratic Phonology Check →</a>
+					<a href={`${base}/tutor?stage=kana-phonology`} class="btn">Socratic Phonology Check →</a>
 				</div>
 			</div>
 		{/if}

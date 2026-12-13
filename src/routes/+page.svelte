@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { base } from '$app/paths';
 	import { FLUENCY_PATH, resolveItemDisplay, type PathItem, type PathUnit } from '$lib/data/path';
 	import {
 		calibrateStartUnit,
@@ -344,7 +345,7 @@
 				(u) => (progress.unitMastery[u.id] ?? 0) >= 4
 			).map((u) => u.id);
 
-			const res = await fetch('/api/path-tutor', {
+			const res = await fetch(`${base}/api/path-tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({

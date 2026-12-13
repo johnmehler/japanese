@@ -4,6 +4,8 @@
  * only if a native ja-JP voice is actually installed.
  */
 
+import { base } from '$app/paths';
+
 const audioUrlCache = new Map<string, string>();
 const inflightFetches = new Map<string, Promise<string | null>>();
 let activeAudio: HTMLAudioElement | null = null;
@@ -17,7 +19,7 @@ async function fetchTtsUrl(text: string): Promise<string | null> {
 
 	const promise = (async () => {
 		try {
-			const res = await fetch(`/api/tts?v=3&text=${encodeURIComponent(text)}`);
+			const res = await fetch(`${base}/api/tts?v=3&text=${encodeURIComponent(text)}`);
 			if (!res.ok) return null;
 			const blob = await res.blob();
 			if (blob.size === 0) return null;

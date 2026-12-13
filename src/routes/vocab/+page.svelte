@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { n4Vocab, n5Vocab, isReadingCorrect, type VocabItem } from '$lib/data/vocab';
 	import { speakJapanese } from '$lib/audio';
 
@@ -174,7 +175,7 @@
 
 	function tutorLink(item: VocabItem): string {
 		const prompt = `Drill me Socratically on the word ${item.word} (${item.kana} — "${item.meaning}"): make me use it in a natural Japanese sentence with the right particles and contrast it with a near-synonym or common mistake.`;
-		return `/tutor?stage=vocab-context&prompt=${encodeURIComponent(prompt)}`;
+		return `${base}/tutor?stage=vocab-context&prompt=${encodeURIComponent(prompt)}`;
 	}
 </script>
 
@@ -380,7 +381,7 @@
 					<button type="button" class="btn btn-primary" onclick={() => startTest(studyMode)}>
 						Quiz Again
 					</button>
-					<a href="/tutor?stage=vocab-context" class="btn">Practice in Socratic Tutor →</a>
+					<a href={`${base}/tutor?stage=vocab-context`} class="btn">Practice in Socratic Tutor →</a>
 				</div>
 			</div>
 		{/if}
