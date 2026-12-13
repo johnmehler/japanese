@@ -17,7 +17,7 @@ async function fetchTtsUrl(text: string): Promise<string | null> {
 
 	const promise = (async () => {
 		try {
-			const res = await fetch(`/api/tts?v=2&text=${encodeURIComponent(text)}`);
+			const res = await fetch(`/api/tts?v=3&text=${encodeURIComponent(text)}`);
 			if (!res.ok) return null;
 			const blob = await res.blob();
 			if (blob.size === 0) return null;
