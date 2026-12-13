@@ -884,10 +884,10 @@
 	}
 
 	.msg-body {
-		padding: 0.85rem 1rem;
+		padding: 1.05rem 1.25rem;
 		border-radius: var(--radius);
-		font-size: 0.93rem;
-		line-height: 1.62;
+		font-size: 1.18rem;
+		line-height: 1.6;
 		display: flex;
 		flex-direction: column;
 		gap: 0.6rem;
@@ -977,12 +977,12 @@
 	.composer textarea {
 		flex: 1;
 		resize: none;
-		padding: 0.65rem 0.85rem;
+		padding: 0.75rem 0.95rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: 0.92rem;
+		font-size: 1.08rem;
 		line-height: 1.45;
 		outline: none;
 	}

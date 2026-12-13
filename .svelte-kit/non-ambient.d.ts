@@ -29,7 +29,7 @@ declare module "$app/types" {
 	type MatcherParam<M> = M extends (param : string) => param is (infer U extends string) ? U : string;
 
 	export interface AppTypes {
-		RouteId(): "/" | "/api" | "/api/path-tutor" | "/api/tutor" | "/kanji" | "/letters" | "/tutor" | "/vocab";
+		RouteId(): "/" | "/api" | "/api/path-tutor" | "/api/tts" | "/api/tutor" | "/kanji" | "/letters" | "/tutor" | "/vocab";
 		RouteParams(): {
 			
 		};
@@ -37,13 +37,14 @@ declare module "$app/types" {
 			"/": Record<string, never>;
 			"/api": Record<string, never>;
 			"/api/path-tutor": Record<string, never>;
+			"/api/tts": Record<string, never>;
 			"/api/tutor": Record<string, never>;
 			"/kanji": Record<string, never>;
 			"/letters": Record<string, never>;
 			"/tutor": Record<string, never>;
 			"/vocab": Record<string, never>
 		};
-		Pathname(): "/" | "/api/path-tutor" | "/api/tutor" | "/kanji" | "/letters" | "/tutor" | "/vocab";
+		Pathname(): "/" | "/api/path-tutor" | "/api/tts" | "/api/tutor" | "/kanji" | "/letters" | "/tutor" | "/vocab";
 		ResolvedPathname(): `${"" | `/${string}`}${ReturnType<AppTypes['Pathname']>}`;
 		Asset(): "/favicon.svg" | string & {};
 	}

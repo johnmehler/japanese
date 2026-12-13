@@ -15,7 +15,7 @@
 		type PathProgress
 	} from '$lib/pathStore';
 	import type { MasteryLevel } from '$lib/data/curriculum';
-	import { speakJapanese } from '$lib/audio';
+	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
 
 	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic' | 'complete';
 
@@ -118,6 +118,7 @@
 			loadNextDrillItem();
 		} else {
 			screen = 'preview';
+			preloadJapaneseAudio(unit.items.map((i) => i.audioText));
 		}
 	}
 
@@ -406,6 +407,30 @@
 		if (!m) return null;
 		const joined = m.filter((s) => s.length >= 2).slice(0, 5).join('、');
 		return joined.length >= 2 ? joined : null;
+	}
+
+	function formatInline(line: string): string {
+		const escaped = line
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;');
+		return escaped
+			.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+			.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+	}
+
+	function splitTutorLines(text: string): { html: string; isJpDisplay: boolean }[] {
+		const normalized = text.replace(/\n{2,}/g, '\n').trim();
+		return normalized
+			.split('\n')
+			.map((raw) => raw.trim())
+			.filter(Boolean)
+			.map((line) => {
+				const isJpDisplay =
+					/^[\u3040-\u30ff\u4e00-\u9fafー\s「」『』・、。？！]+$/.test(line) &&
+					line.length <= 24;
+				return { html: formatInline(line), isJpDisplay };
+			});
 	}
 </script>
 
@@ -792,7 +817,11 @@
 								</button>
 							{/if}
 						</div>
-						<div class="msg-bubble">{msg.content}</div>
+						<div class="msg-bubble">
+							{#each splitTutorLines(msg.content) as line}
+								<p class="msg-line" class:jp-display={line.isJpDisplay}>{@html line.html}</p>
+							{/each}
+						</div>
 					</article>
 				{/each}
 
@@ -800,7 +829,13 @@
 					<article class="msg assistant">
 						<div class="msg-meta"><span>Socratic Tutor</span><span>thinking…</span></div>
 						<div class="msg-bubble">
-							{streamingText || 'Formulating your next question…'}
+							{#if streamingText}
+								{#each splitTutorLines(streamingText) as line}
+									<p class="msg-line" class:jp-display={line.isJpDisplay}>{@html line.html}</p>
+								{/each}
+							{:else}
+								<p class="msg-line">Formulating your next question…</p>
+							{/if}
 						</div>
 					</article>
 				{/if}
@@ -1196,12 +1231,6 @@
 		font-weight: 500;
 	}
 
-	.unit-desc {
-		font-size: 0.82rem;
-		color: var(--text-secondary);
-		margin-top: 0.15rem;
-	}
-
 	/* Active session shell */
 	.session-topbar {
 		display: flex;
@@ -1462,17 +1491,17 @@
 
 	/* Socratic Check */
 	.socratic-card {
-		max-width: 860px;
+		max-width: 960px;
 		margin: 0 auto;
 		display: flex;
 		flex-direction: column;
-		height: calc(100vh - 10.5rem);
-		min-height: 520px;
+		height: calc(100vh - 9.5rem);
+		min-height: 540px;
 		overflow: hidden;
 	}
 
 	.socratic-head {
-		padding: 1rem 1.2rem;
+		padding: 1rem 1.35rem;
 		border-bottom: 1px solid var(--border);
 		display: flex;
 		justify-content: space-between;
@@ -1482,24 +1511,24 @@
 	}
 
 	.socratic-head h2 {
-		font-size: 1.1rem;
+		font-size: 1.25rem;
 		margin-top: 0.25rem;
 	}
 
 	.socratic-stream {
 		flex: 1;
 		overflow-y: auto;
-		padding: 1.1rem 1.2rem;
+		padding: 1.25rem 1.4rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.9rem;
+		gap: 1.05rem;
 	}
 
 	.msg {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
-		max-width: 90%;
+		gap: 0.3rem;
+		max-width: 94%;
 	}
 
 	.msg.user {
@@ -1514,7 +1543,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		font-size: 0.72rem;
+		font-size: 0.78rem;
 		color: var(--text-muted);
 	}
 
@@ -1526,17 +1555,39 @@
 		border: 1px solid var(--border);
 		background: var(--surface-alt);
 		color: var(--text-secondary);
-		padding: 0.08rem 0.45rem;
+		padding: 0.15rem 0.55rem;
 		border-radius: 999px;
-		font-size: 0.7rem;
+		font-size: 0.76rem;
 	}
 
 	.msg-bubble {
-		padding: 1rem 1.2rem;
+		padding: 1.15rem 1.4rem;
 		border-radius: var(--radius);
-		font-size: 1.02rem;
-		line-height: 1.7;
-		white-space: pre-wrap;
+		font-size: 1.26rem;
+		line-height: 1.55;
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.msg-line {
+		margin: 0;
+	}
+
+	.msg-line.jp-display {
+		font-size: 2.15rem;
+		line-height: 1.3;
+		font-weight: 500;
+		letter-spacing: 0.08em;
+		padding: 0.2rem 0;
+	}
+
+	:global(.inline-code) {
+		font-family: var(--font-mono);
+		font-size: 0.92em;
+		padding: 0.08em 0.35em;
+		border-radius: 5px;
+		background: color-mix(in srgb, var(--text) 8%, transparent);
 	}
 
 	.msg.assistant .msg-bubble {
@@ -1563,12 +1614,12 @@
 	.socratic-composer textarea {
 		width: 100%;
 		resize: none;
-		padding: 0.65rem 0.85rem;
+		padding: 0.8rem 1rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: 0.92rem;
+		font-size: 1.12rem;
 		outline: none;
 	}
 
