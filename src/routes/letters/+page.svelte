@@ -31,10 +31,12 @@
 
 	let mastery = $state<MasteryMap>({});
 	let mode = $state<Mode>('chart');
+	let showManual = $state(false);
 	let selectedSet = $state<KanaSet>('hiragana');
 	let chartFilter = $state<ChartFilter>('all');
 	let direction = $state<Direction>('forward');
 	let grindFilter = $state<GrindFilter>('weak');
+	let activeLessonLabel = $state('');
 
 	// Grind state
 	let queue = $state<KanaChar[]>([]);
@@ -112,8 +114,69 @@
 		return candidates[0];
 	}
 
+	const orderedKanaSets: { id: KanaSet; label: string; items: KanaChar[] }[] = [
+		{ id: 'hiragana', label: 'Hiragana', items: hiragana },
+		{ id: 'dakuten', label: 'Dakuten', items: hiraganaDakuten },
+		{ id: 'yoon', label: 'Yōon Glides', items: hiraganaYoon },
+		{ id: 'katakana', label: 'Katakana', items: katakana }
+	];
+
+	let nextLessonPreview = $derived.by(() => {
+		const allKana = [...hiragana, ...hiraganaDakuten, ...hiraganaYoon, ...katakana];
+		const weakAll = allKana
+			.filter((k) => isWeakOrFlagged(getRecord(mastery, kanaKey(k.char))))
+			.sort(
+				(a, b) =>
+					weaknessScore(getRecord(mastery, kanaKey(b.char))) -
+					weaknessScore(getRecord(mastery, kanaKey(a.char)))
+			);
+		const weakPick = weakAll.slice(0, 5);
+		const weakChars = new Set(weakPick.map((k) => k.char));
+
+		const frontier =
+			orderedKanaSets.find((s) =>
+				s.items.some((k) => getRecord(mastery, kanaKey(k.char)).status !== 'known')
+			) ?? orderedKanaSets[0];
+
+		const newPick = frontier.items
+			.filter((k) => !weakChars.has(k.char) && getRecord(mastery, kanaKey(k.char)).status !== 'known')
+			.slice(0, 8);
+
+		const items = [...weakPick, ...newPick];
+		const finalItems = items.length > 0 ? items : shuffle(allKana).slice(0, 10);
+
+		const parts: string[] = [];
+		if (weakPick.length > 0) parts.push(`${weakPick.length} weak`);
+		if (newPick.length > 0) parts.push(`${newPick.length} new ${frontier.label}`);
+		const summary =
+			parts.length > 0 ? parts.join(' + ') : `10-card mixed retention review`;
+
+		return {
+			frontierSet: frontier.id,
+			frontierLabel: frontier.label,
+			items: finalItems,
+			summary,
+			weakCount: weakPick.length,
+			newCount: newPick.length
+		};
+	});
+
+	function startNextLesson() {
+		const plan = nextLessonPreview;
+		selectedSet = plan.frontierSet;
+		grindFilter = plan.weakCount > 0 ? 'weak' : 'unmastered';
+		activeLessonLabel = `Next Lesson · ${plan.summary}`;
+		queue = shuffle(plan.items);
+		sessionHits = {};
+		sessionTotal = 0;
+		sessionCorrect = 0;
+		mode = 'grind';
+		loadCard();
+	}
+
 	function startGrind(filter: GrindFilter) {
 		grindFilter = filter;
+		activeLessonLabel = '';
 		const all = getKana(selectedSet);
 		let pool: KanaChar[] = [];
 
@@ -284,193 +347,191 @@
 	<div>
 		<h1>Kana <span class="sub-jp">仮名</span></h1>
 		<p class="lab-desc">
-			Mark what you already know vs. what needs more reps, then drill only the ones that aren't sticking.
+			High-repetition kana training. Start your next adaptive lesson or pick a specific set below.
 		</p>
 	</div>
-
-	<div class="lab-actions">
-		<button
-			type="button"
-			class="btn"
-			class:btn-primary={mode === 'chart'}
-			onclick={() => (mode = 'chart')}
-		>
-			Chart
+	{#if mode === 'grind'}
+		<button type="button" class="btn" onclick={() => (mode = 'chart')}>
+			← Back to Kana
 		</button>
-		<button
-			type="button"
-			class="btn btn-primary"
-			onclick={() => startGrind('weak')}
-		>
-			Practice Weak ({counts.weak})
-		</button>
-		<button
-			type="button"
-			class="btn"
-			onclick={() => startGrind('unmastered')}
-		>
-			Practice Unlearned
-		</button>
-		<button
-			type="button"
-			class="btn"
-			onclick={() => startGrind('endless')}
-		>
-			Endless
-		</button>
-	</div>
-</div>
-
-<div class="stats-strip">
-	<div class="stat-pill known">
-		<span>Know ✓</span>
-		<strong>{counts.known}</strong>
-	</div>
-	<div class="stat-pill weak">
-		<span>Not Sticking ✗</span>
-		<strong>{counts.weak}</strong>
-	</div>
-	<div class="stat-pill learning">
-		<span>In Progress</span>
-		<strong>{counts.learning}</strong>
-	</div>
-	<div class="stat-pill unseen">
-		<span>Unseen</span>
-		<strong>{counts.unseen}</strong>
-	</div>
-</div>
-
-<div class="set-tabs card">
-	<div class="tabs-left">
-		{#each [
-			{ id: 'hiragana', label: 'Hiragana (46)' },
-			{ id: 'katakana', label: 'Katakana (46)' },
-			{ id: 'dakuten', label: 'Dakuten (25)' },
-			{ id: 'yoon', label: 'Yōon (33)' },
-			{ id: 'both', label: 'All Hira + Kata' }
-		] as tab}
-			<button
-				type="button"
-				class="chip"
-				class:active={selectedSet === tab.id}
-				onclick={() => {
-					selectedSet = tab.id as KanaSet;
-					if (mode === 'grind') startGrind(grindFilter);
-				}}
-			>
-				{tab.label}
-			</button>
-		{/each}
-	</div>
-
-	<div class="tabs-right">
-		<div class="dir-toggle" role="group" aria-label="Quiz Direction">
-			<button
-				type="button"
-				class:active={direction === 'forward'}
-				onclick={() => {
-					direction = 'forward';
-					if (mode === 'grind') loadCard();
-				}}
-			>
-				Type Romaji
-			</button>
-			<button
-				type="button"
-				class:active={direction === 'reverse'}
-				onclick={() => {
-					direction = 'reverse';
-					if (mode === 'grind') loadCard();
-				}}
-			>
-				Pick Kana
-			</button>
-		</div>
-	</div>
+	{/if}
 </div>
 
 {#if mode === 'chart'}
-	<div class="chart-filter-bar">
-		<div class="filter-pills">
-			<button type="button" class="chip" class:active={chartFilter === 'all'} onclick={() => (chartFilter = 'all')}>
-				All ({setItems.length})
+	<section class="next-lesson-card card">
+		<div class="nl-main">
+			<span class="badge badge-primary">Recommended Next</span>
+			<h2>{nextLessonPreview.frontierLabel} Lesson</h2>
+			<p class="nl-summary">
+				{nextLessonPreview.summary} · tracked in <code>localStorage</code> with repeat reinforcement on misses.
+			</p>
+		</div>
+		<div class="nl-actions">
+			<button type="button" class="btn btn-primary btn-xl" onclick={startNextLesson}>
+				Next Lesson →
 			</button>
-			<button type="button" class="chip" class:active={chartFilter === 'weak'} onclick={() => (chartFilter = 'weak')}>
-				Not Sticking ({counts.weak})
-			</button>
-			<button type="button" class="chip" class:active={chartFilter === 'known'} onclick={() => (chartFilter = 'known')}>
-				Known ✓ ({counts.known})
-			</button>
-			<button type="button" class="chip" class:active={chartFilter === 'unseen'} onclick={() => (chartFilter = 'unseen')}>
-				Unseen / Learning ({counts.unseen + counts.learning})
+			<button
+				type="button"
+				class="btn"
+				onclick={() => (showManual = !showManual)}
+			>
+				{showManual ? 'Hide custom options' : 'Choose specific kana'}
 			</button>
 		</div>
-		<span class="chart-hint">Click a kana to hear it · Use ✓ / ✗ to mark what sticks</span>
-	</div>
+	</section>
 
-	<section class="kana-grid card">
-		{#each visibleChartItems as item (item.char)}
-			{@const rec = getRecord(mastery, kanaKey(item.char))}
-			{@const isKnown = rec.status === 'known'}
-			{@const isWeak = isWeakOrFlagged(rec)}
-			<div
-				class="kana-tile"
-				class:is-known={isKnown}
-				class:is-weak={isWeak}
-			>
-				<button
-					type="button"
-					class="tile-sound-area"
-					onclick={() => speakJapanese(item.char)}
-					title={`Listen to ${item.char} (${item.romaji})`}
-				>
-					<span class="kana-char">{item.char}</span>
-					<span class="kana-romaji mono">{item.romaji}</span>
-					{#if rec.correct > 0 || rec.wrong > 0}
-						<span class="tile-record mono">
-							<span class="ok-c">✓{rec.correct}</span>
-							<span class="bad-c">✗{rec.wrong}</span>
-						</span>
-					{/if}
-				</button>
+	{#if showManual}
+		<div class="stats-strip">
+			<div class="stat-pill known">
+				<span>Know ✓</span>
+				<strong>{counts.known}</strong>
+			</div>
+			<div class="stat-pill weak">
+				<span>Not Sticking ✗</span>
+				<strong>{counts.weak}</strong>
+			</div>
+			<div class="stat-pill learning">
+				<span>In Progress</span>
+				<strong>{counts.learning}</strong>
+			</div>
+			<div class="stat-pill unseen">
+				<span>Unseen</span>
+				<strong>{counts.unseen}</strong>
+			</div>
+		</div>
 
-				<div class="tile-mark-row">
+		<div class="set-tabs card">
+			<div class="tabs-left">
+				{#each [
+					{ id: 'hiragana', label: 'Hiragana (46)' },
+					{ id: 'katakana', label: 'Katakana (46)' },
+					{ id: 'dakuten', label: 'Dakuten (25)' },
+					{ id: 'yoon', label: 'Yōon (33)' },
+					{ id: 'both', label: 'All Hira + Kata' }
+				] as tab}
 					<button
 						type="button"
-						class="mark-btn know"
-						class:active={isKnown}
-						onclick={(e) => toggleKnow(item.char, 'known', e)}
-						title="Mark as Known"
+						class="chip"
+						class:active={selectedSet === tab.id}
+						onclick={() => (selectedSet = tab.id as KanaSet)}
 					>
-						✓
+						{tab.label}
+					</button>
+				{/each}
+			</div>
+
+			<div class="tabs-right">
+				<button type="button" class="btn btn-sm btn-primary" onclick={() => startGrind('weak')}>
+					Practice Weak ({counts.weak})
+				</button>
+				<button type="button" class="btn btn-sm" onclick={() => startGrind('unmastered')}>
+					Unlearned
+				</button>
+				<button type="button" class="btn btn-sm" onclick={() => startGrind('endless')}>
+					Endless
+				</button>
+				<div class="dir-toggle" role="group" aria-label="Quiz Direction">
+					<button
+						type="button"
+						class:active={direction === 'forward'}
+						onclick={() => (direction = 'forward')}
+					>
+						Type
 					</button>
 					<button
 						type="button"
-						class="mark-btn flag"
-						class:active={isWeak}
-						onclick={(e) => toggleKnow(item.char, 'flagged', e)}
-						title="Mark as Not Sticking (Grind)"
+						class:active={direction === 'reverse'}
+						onclick={() => (direction = 'reverse')}
 					>
-						✗
+						Choice
 					</button>
 				</div>
 			</div>
-		{/each}
-		{#if visibleChartItems.length === 0}
-			<p class="empty-note">No kana in this filter. Switch filter or start grinding!</p>
-		{/if}
-	</section>
+		</div>
+
+		<div class="chart-filter-bar">
+			<div class="filter-pills">
+				<button type="button" class="chip" class:active={chartFilter === 'all'} onclick={() => (chartFilter = 'all')}>
+					All ({setItems.length})
+				</button>
+				<button type="button" class="chip" class:active={chartFilter === 'weak'} onclick={() => (chartFilter = 'weak')}>
+					Not Sticking ({counts.weak})
+				</button>
+				<button type="button" class="chip" class:active={chartFilter === 'known'} onclick={() => (chartFilter = 'known')}>
+					Known ✓ ({counts.known})
+				</button>
+				<button type="button" class="chip" class:active={chartFilter === 'unseen'} onclick={() => (chartFilter = 'unseen')}>
+					Unseen / Learning ({counts.unseen + counts.learning})
+				</button>
+			</div>
+			<span class="chart-hint">Click a kana to hear it · Use ✓ / ✗ to mark what sticks</span>
+		</div>
+
+		<section class="kana-grid card">
+			{#each visibleChartItems as item (item.char)}
+				{@const rec = getRecord(mastery, kanaKey(item.char))}
+				{@const isKnown = rec.status === 'known'}
+				{@const isWeak = isWeakOrFlagged(rec)}
+				<div
+					class="kana-tile"
+					class:is-known={isKnown}
+					class:is-weak={isWeak}
+				>
+					<button
+						type="button"
+						class="tile-sound-area"
+						onclick={() => speakJapanese(item.char)}
+						title={`Listen to ${item.char} (${item.romaji})`}
+					>
+						<span class="kana-char">{item.char}</span>
+						<span class="kana-romaji mono">{item.romaji}</span>
+						{#if rec.correct > 0 || rec.wrong > 0}
+							<span class="tile-record mono">
+								<span class="ok-c">✓{rec.correct}</span>
+								<span class="bad-c">✗{rec.wrong}</span>
+							</span>
+						{/if}
+					</button>
+
+					<div class="tile-mark-row">
+						<button
+							type="button"
+							class="mark-btn know"
+							class:active={isKnown}
+							onclick={(e) => toggleKnow(item.char, 'known', e)}
+							title="Mark as Known"
+						>
+							✓
+						</button>
+						<button
+							type="button"
+							class="mark-btn flag"
+							class:active={isWeak}
+							onclick={(e) => toggleKnow(item.char, 'flagged', e)}
+							title="Mark as Not Sticking (Grind)"
+						>
+							✗
+						</button>
+					</div>
+				</div>
+			{/each}
+			{#if visibleChartItems.length === 0}
+				<p class="empty-note">No kana in this filter. Switch filter or start your Next Lesson!</p>
+			{/if}
+		</section>
+	{/if}
 {:else}
 	<section class="quiz-card card">
 		{#if current}
 			{@const rec = getRecord(mastery, kanaKey(current.char))}
 			<div class="quiz-top">
 				<span class="badge badge-primary">
-					{grindFilter === 'endless'
-						? 'Endless Practice'
-						: grindFilter === 'weak'
-							? 'Weak Kana (2× to clear)'
-							: 'Unlearned Kana'}
+					{activeLessonLabel ||
+						(grindFilter === 'endless'
+							? 'Endless Practice'
+							: grindFilter === 'weak'
+								? 'Weak Kana (2× to clear)'
+								: 'Unlearned Kana')}
 				</span>
 				<span class="mono quiz-score">
 					{sessionCorrect}/{sessionTotal} reps
@@ -560,14 +621,14 @@
 			{/if}
 		{:else}
 			<div class="done-box">
-				<h2>Grind Complete!</h2>
+				<h2>Lesson Complete</h2>
 				<p>You nailed {sessionCorrect}/{sessionTotal} reps.</p>
 				<div class="done-actions">
-					<button type="button" class="btn btn-primary" onclick={() => startGrind(grindFilter)}>
-						Grind Another Round
+					<button type="button" class="btn btn-primary" onclick={startNextLesson}>
+						Next Lesson →
 					</button>
-					<button type="button" class="btn" onclick={() => (mode = 'chart')}>
-						Back to Kana Chart
+					<button type="button" class="btn" onclick={() => { mode = 'chart'; showManual = true; }}>
+						Choose Specific Kana
 					</button>
 					<a href={`${base}/tutor?stage=kana-phonology`} class="btn">
 						Socratic Exam →
@@ -606,10 +667,39 @@
 		margin-top: 0.25rem;
 	}
 
-	.lab-actions {
+	.next-lesson-card {
+		padding: 1.75rem 2rem;
+		margin-bottom: 1.25rem;
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
 		display: flex;
-		gap: 0.45rem;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1.5rem;
 		flex-wrap: wrap;
+	}
+
+	.nl-main h2 {
+		font-size: 1.4rem;
+		margin-top: 0.4rem;
+	}
+
+	.nl-summary {
+		font-size: 0.92rem;
+		color: var(--text-secondary);
+		margin-top: 0.25rem;
+	}
+
+	.nl-actions {
+		display: flex;
+		gap: 0.6rem;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.btn-xl {
+		padding: 0.78rem 1.5rem;
+		font-size: 0.98rem;
+		font-weight: 600;
 	}
 
 	.stats-strip {

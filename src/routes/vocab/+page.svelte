@@ -34,9 +34,11 @@
 	let listFilter = $state<ListFilter>('all');
 	let search = $state('');
 	let showKanji = $state(false);
+	let showManual = $state(false);
 	let mode = $state<Mode>('browse');
 	let grindMode = $state<GrindMode>('weak');
 	let quizFormat = $state<QuizFormat>('meaning');
+	let activeLessonLabel = $state('');
 
 	// Grind state
 	let queue = $state<TestQuestion[]>([]);
@@ -139,8 +141,78 @@
 		return candidates[0];
 	}
 
+	let nextVocabPlan = $derived.by(() => {
+		const allVocab = [...n5Vocab, ...n4Vocab];
+		const weakAll = allVocab
+			.filter((v) => isWeakOrFlagged(getRecord(mastery, vocabKey(v.id))))
+			.sort(
+				(a, b) =>
+					weaknessScore(getRecord(mastery, vocabKey(b.id))) -
+					weaknessScore(getRecord(mastery, vocabKey(a.id)))
+			);
+		const weakPick = weakAll.slice(0, 5);
+		const weakIds = new Set(weakPick.map((v) => v.id));
+
+		// Find earliest N5 (then N4) unit with unlearned words
+		const frontierCandidates: { level: Level; unit: number; items: VocabItem[] }[] = [];
+		for (const u of [1, 2, 3, 4, 5]) {
+			frontierCandidates.push({
+				level: 'n5',
+				unit: u,
+				items: n5Vocab.filter((v) => v.unit === u)
+			});
+		}
+		for (const u of [1, 2, 3, 4, 5]) {
+			frontierCandidates.push({
+				level: 'n4',
+				unit: u,
+				items: n4Vocab.filter((v) => v.unit === u)
+			});
+		}
+
+		const frontier =
+			frontierCandidates.find((c) =>
+				c.items.some((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known')
+			) ?? frontierCandidates[0];
+
+		const newPick = frontier.items
+			.filter((v) => !weakIds.has(v.id) && getRecord(mastery, vocabKey(v.id)).status !== 'known')
+			.slice(0, 10);
+
+		const items = [...weakPick, ...newPick];
+		const finalItems = items.length > 0 ? items : shuffle(n5Vocab).slice(0, 12);
+
+		const parts: string[] = [];
+		if (weakPick.length > 0) parts.push(`${weakPick.length} weak`);
+		if (newPick.length > 0)
+			parts.push(`${newPick.length} new (${frontier.level.toUpperCase()} Unit ${frontier.unit})`);
+
+		return {
+			level: frontier.level,
+			unit: frontier.unit,
+			items: finalItems,
+			summary: parts.length > 0 ? parts.join(' + ') : '12-word retention review',
+			weakCount: weakPick.length
+		};
+	});
+
+	function startNextLesson() {
+		const plan = nextVocabPlan;
+		selectedLevel = plan.level;
+		selectedUnit = plan.unit;
+		grindMode = plan.weakCount > 0 ? 'weak' : 'unmastered';
+		activeLessonLabel = `Next Lesson · ${plan.summary}`;
+		queue = shuffle(plan.items).map(makeQuestion);
+		sessionHits = {};
+		testTotal = 0;
+		testCorrect = 0;
+		mode = 'grind';
+		loadQuestion();
+	}
+
 	function startGrind(modeChoice: GrindMode) {
 		grindMode = modeChoice;
+		activeLessonLabel = '';
 		let pool: VocabItem[] = [];
 
 		if (modeChoice === 'weak') {
@@ -296,251 +368,220 @@
 	<div>
 		<h1>Vocabulary <span class="sub-jp">語彙</span></h1>
 		<p class="lab-desc">
-			{n5Vocab.length} N5 and {n4Vocab.length} N4 words. Track right/wrong counts, mark what you know, and drill weak words on repeat.
+			{n5Vocab.length} N5 and {n4Vocab.length} N4 words. Hit Next Lesson for automatic progression or choose a specific unit below.
 		</p>
 	</div>
-
-	<div class="lab-actions">
-		<button
-			type="button"
-			class="btn"
-			class:btn-primary={mode === 'browse'}
-			onclick={() => (mode = 'browse')}
-		>
-			Word List
+	{#if mode === 'grind'}
+		<button type="button" class="btn" onclick={() => (mode = 'browse')}>
+			← Back to Vocab
 		</button>
-		<button
-			type="button"
-			class="btn btn-primary"
-			onclick={() => startGrind('weak')}
-		>
-			Practice Weak ({counts.weak})
-		</button>
-		<button
-			type="button"
-			class="btn"
-			onclick={() => startGrind('unmastered')}
-		>
-			Practice Batch
-		</button>
-		<button
-			type="button"
-			class="btn"
-			onclick={() => startGrind('endless')}
-		>
-			Endless
-		</button>
-	</div>
-</div>
-
-<div class="stats-strip">
-	<div class="stat-pill known">
-		<span>Know ✓</span>
-		<strong>{counts.known}</strong>
-	</div>
-	<div class="stat-pill weak">
-		<span>Don't Know ✗</span>
-		<strong>{counts.weak}</strong>
-	</div>
-	<div class="stat-pill learning">
-		<span>In Progress</span>
-		<strong>{counts.learning}</strong>
-	</div>
-	<div class="stat-pill unseen">
-		<span>Unseen</span>
-		<strong>{counts.unseen}</strong>
-	</div>
-</div>
-
-<div class="controls-bar card">
-	<div class="ctrl-group">
-		<button
-			type="button"
-			class="chip"
-			class:active={selectedLevel === 'n5'}
-			onclick={() => {
-				selectedLevel = 'n5';
-				selectedUnit = 1;
-			}}
-		>
-			JLPT N5 ({n5Vocab.length})
-		</button>
-		<button
-			type="button"
-			class="chip"
-			class:active={selectedLevel === 'n4'}
-			onclick={() => {
-				selectedLevel = 'n4';
-				selectedUnit = 1;
-			}}
-		>
-			JLPT N4 ({n4Vocab.length})
-		</button>
-
-		<select
-			class="unit-select"
-			value={selectedUnit}
-			onchange={(e) => {
-				const v = (e.target as HTMLSelectElement).value;
-				selectedUnit = v === 'all' ? 'all' : Number(v);
-			}}
-			aria-label="Select Vocabulary Unit"
-		>
-			<option value="all">All Units</option>
-			{#each unitNumbers as u}
-				<option value={u}>Unit {u}</option>
-			{/each}
-		</select>
-
-		<button
-			type="button"
-			class="chip"
-			class:active={showKanji}
-			onclick={() => (showKanji = !showKanji)}
-			title="Toggle between kana-first and kanji display"
-		>
-			{showKanji ? 'Kanji: Shown' : 'Kana First'}
-		</button>
-	</div>
-
-	<div class="ctrl-group">
-		{#if mode === 'browse'}
-			<input
-				type="search"
-				class="search-input"
-				bind:value={search}
-				placeholder="Search kana, kanji, romaji, or English…"
-			/>
-		{:else}
-			<div class="dir-toggle" role="group" aria-label="Quiz Format">
-				<button
-					type="button"
-					class:active={quizFormat === 'meaning'}
-					onclick={() => {
-						quizFormat = 'meaning';
-						startGrind(grindMode);
-					}}
-				>
-					Meaning
-				</button>
-				<button
-					type="button"
-					class:active={quizFormat === 'reading'}
-					onclick={() => {
-						quizFormat = 'reading';
-						startGrind(grindMode);
-					}}
-				>
-					Reading
-				</button>
-				<button
-					type="button"
-					class:active={quizFormat === 'mixed'}
-					onclick={() => {
-						quizFormat = 'mixed';
-						startGrind(grindMode);
-					}}
-				>
-					Mixed
-				</button>
-			</div>
-		{/if}
-	</div>
+	{/if}
 </div>
 
 {#if mode === 'browse'}
-	<div class="filter-bar">
-		<div class="ctrl-group">
-			<button type="button" class="chip" class:active={listFilter === 'all'} onclick={() => (listFilter = 'all')}>
-				All ({unitVocab.length})
+	<section class="next-lesson-card card">
+		<div class="nl-main">
+			<span class="badge badge-primary">Recommended Next</span>
+			<h2>{nextVocabPlan.level.toUpperCase()} Unit {nextVocabPlan.unit} Lesson</h2>
+			<p class="nl-summary">
+				{nextVocabPlan.summary} · weak words repeat until they stick.
+			</p>
+		</div>
+		<div class="nl-actions">
+			<button type="button" class="btn btn-primary btn-xl" onclick={startNextLesson}>
+				Next Lesson →
 			</button>
-			<button type="button" class="chip" class:active={listFilter === 'weak'} onclick={() => (listFilter = 'weak')}>
-				Don't Know / Missed ({counts.weak})
-			</button>
-			<button type="button" class="chip" class:active={listFilter === 'known'} onclick={() => (listFilter = 'known')}>
-				Known ✓ ({counts.known})
-			</button>
-			<button type="button" class="chip" class:active={listFilter === 'unseen'} onclick={() => (listFilter = 'unseen')}>
-				Unseen / Learning ({counts.unseen + counts.learning})
+			<button type="button" class="btn" onclick={() => (showManual = !showManual)}>
+				{showManual ? 'Hide custom options' : 'Choose specific vocab'}
 			</button>
 		</div>
-	</div>
+	</section>
 
-	<div class="vocab-list">
-		{#each filteredVocab.slice(0, 100) as item (item.id)}
-			{@const rec = getRecord(mastery, vocabKey(item.id))}
-			{@const isKnown = rec.status === 'known'}
-			{@const isWeak = isWeakOrFlagged(rec)}
-			<article class="vocab-row card" class:is-known={isKnown} class:is-weak={isWeak}>
-				<div class="vocab-main">
-					<button
-						type="button"
-						class="audio-btn"
-						onclick={() => speakJapanese(item.kana || item.word)}
-						title="Listen"
-					>
-						🔊
-					</button>
-					<div>
-						<div class="vocab-word-line">
-							<strong class="vocab-word">{displayPrompt(item)}</strong>
-							{#if showKanji && item.kana && item.kana !== item.word}
-								<span class="vocab-kana">{item.kana}</span>
-							{:else if !showKanji && item.word !== item.kana}
-								<span class="vocab-kanji-muted">{item.word}</span>
-							{/if}
-							{#if rec.correct > 0 || rec.wrong > 0}
-								<span class="row-record mono">
-									<span class="ok-c">✓{rec.correct}</span>
-									<span class="bad-c">✗{rec.wrong}</span>
-								</span>
-							{/if}
+	{#if showManual}
+		<div class="stats-strip">
+			<div class="stat-pill known">
+				<span>Know ✓</span>
+				<strong>{counts.known}</strong>
+			</div>
+			<div class="stat-pill weak">
+				<span>Don't Know ✗</span>
+				<strong>{counts.weak}</strong>
+			</div>
+			<div class="stat-pill learning">
+				<span>In Progress</span>
+				<strong>{counts.learning}</strong>
+			</div>
+			<div class="stat-pill unseen">
+				<span>Unseen</span>
+				<strong>{counts.unseen}</strong>
+			</div>
+		</div>
+
+		<div class="controls-bar card">
+			<div class="ctrl-group">
+				<button
+					type="button"
+					class="chip"
+					class:active={selectedLevel === 'n5'}
+					onclick={() => {
+						selectedLevel = 'n5';
+						selectedUnit = 1;
+					}}
+				>
+					JLPT N5 ({n5Vocab.length})
+				</button>
+				<button
+					type="button"
+					class="chip"
+					class:active={selectedLevel === 'n4'}
+					onclick={() => {
+						selectedLevel = 'n4';
+						selectedUnit = 1;
+					}}
+				>
+					JLPT N4 ({n4Vocab.length})
+				</button>
+
+				<select
+					class="unit-select"
+					value={selectedUnit}
+					onchange={(e) => {
+						const v = (e.target as HTMLSelectElement).value;
+						selectedUnit = v === 'all' ? 'all' : Number(v);
+					}}
+					aria-label="Select Vocabulary Unit"
+				>
+					<option value="all">All Units</option>
+					{#each unitNumbers as u}
+						<option value={u}>Unit {u}</option>
+					{/each}
+				</select>
+
+				<button
+					type="button"
+					class="chip"
+					class:active={showKanji}
+					onclick={() => (showKanji = !showKanji)}
+					title="Toggle between kana-first and kanji display"
+				>
+					{showKanji ? 'Kanji: Shown' : 'Kana First'}
+				</button>
+			</div>
+
+			<div class="ctrl-group">
+				<button type="button" class="btn btn-sm btn-primary" onclick={() => startGrind('weak')}>
+					Practice Weak ({counts.weak})
+				</button>
+				<button type="button" class="btn btn-sm" onclick={() => startGrind('unmastered')}>
+					Batch (15)
+				</button>
+				<button type="button" class="btn btn-sm" onclick={() => startGrind('endless')}>
+					Endless
+				</button>
+				<input
+					type="search"
+					class="search-input"
+					bind:value={search}
+					placeholder="Search kana, kanji, romaji, or English…"
+				/>
+			</div>
+		</div>
+
+		<div class="filter-bar">
+			<div class="ctrl-group">
+				<button type="button" class="chip" class:active={listFilter === 'all'} onclick={() => (listFilter = 'all')}>
+					All ({unitVocab.length})
+				</button>
+				<button type="button" class="chip" class:active={listFilter === 'weak'} onclick={() => (listFilter = 'weak')}>
+					Don't Know / Missed ({counts.weak})
+				</button>
+				<button type="button" class="chip" class:active={listFilter === 'known'} onclick={() => (listFilter = 'known')}>
+					Known ✓ ({counts.known})
+				</button>
+				<button type="button" class="chip" class:active={listFilter === 'unseen'} onclick={() => (listFilter = 'unseen')}>
+					Unseen / Learning ({counts.unseen + counts.learning})
+				</button>
+			</div>
+		</div>
+
+		<div class="vocab-list">
+			{#each filteredVocab.slice(0, 100) as item (item.id)}
+				{@const rec = getRecord(mastery, vocabKey(item.id))}
+				{@const isKnown = rec.status === 'known'}
+				{@const isWeak = isWeakOrFlagged(rec)}
+				<article class="vocab-row card" class:is-known={isKnown} class:is-weak={isWeak}>
+					<div class="vocab-main">
+						<button
+							type="button"
+							class="audio-btn"
+							onclick={() => speakJapanese(item.kana || item.word)}
+							title="Listen"
+						>
+							🔊
+						</button>
+						<div>
+							<div class="vocab-word-line">
+								<strong class="vocab-word">{displayPrompt(item)}</strong>
+								{#if showKanji && item.kana && item.kana !== item.word}
+									<span class="vocab-kana">{item.kana}</span>
+								{:else if !showKanji && item.word !== item.kana}
+									<span class="vocab-kanji-muted">{item.word}</span>
+								{/if}
+								{#if rec.correct > 0 || rec.wrong > 0}
+									<span class="row-record mono">
+										<span class="ok-c">✓{rec.correct}</span>
+										<span class="bad-c">✗{rec.wrong}</span>
+									</span>
+								{/if}
+							</div>
+							<p class="vocab-meaning">{item.meaning}</p>
 						</div>
-						<p class="vocab-meaning">{item.meaning}</p>
 					</div>
-				</div>
 
-				<div class="row-actions">
-					<button
-						type="button"
-						class="mark-pill know"
-						class:active={isKnown}
-						onclick={() => toggleStatus(item.id, 'known')}
-					>
-						✓ Know
-					</button>
-					<button
-						type="button"
-						class="mark-pill flag"
-						class:active={isWeak}
-						onclick={() => toggleStatus(item.id, 'flagged')}
-					>
-						✗ Don't Know
-					</button>
-					<a href={tutorLink(item)} class="btn btn-ghost btn-sm">Exam →</a>
-				</div>
-			</article>
-		{/each}
-		{#if filteredVocab.length === 0}
-			<p class="more-note">No words match this filter.</p>
-		{:else if filteredVocab.length > 100}
-			<p class="more-note">
-				Showing first 100 of {filteredVocab.length} words. Filter by unit or search to narrow down.
-			</p>
-		{/if}
-	</div>
+					<div class="row-actions">
+						<button
+							type="button"
+							class="mark-pill know"
+							class:active={isKnown}
+							onclick={() => toggleStatus(item.id, 'known')}
+						>
+							✓ Know
+						</button>
+						<button
+							type="button"
+							class="mark-pill flag"
+							class:active={isWeak}
+							onclick={() => toggleStatus(item.id, 'flagged')}
+						>
+							✗ Don't Know
+						</button>
+						<a href={tutorLink(item)} class="btn btn-ghost btn-sm">Exam →</a>
+					</div>
+				</article>
+			{/each}
+			{#if filteredVocab.length === 0}
+				<p class="more-note">No words match this filter.</p>
+			{:else if filteredVocab.length > 100}
+				<p class="more-note">
+					Showing first 100 of {filteredVocab.length} words. Filter by unit or search to narrow down.
+				</p>
+			{/if}
+		</div>
+	{/if}
 {:else}
 	<section class="quiz-card card">
 		{#if current}
 			{@const rec = getRecord(mastery, vocabKey(current.item.id))}
 			<div class="quiz-top">
 				<span class="badge badge-primary">
-					{selectedLevel.toUpperCase()} ·
-					{grindMode === 'endless'
-						? 'Endless Practice'
-						: grindMode === 'weak'
-							? 'Weak Words (2× to clear)'
-							: 'Practice Batch'}
+					{activeLessonLabel ||
+						`${selectedLevel.toUpperCase()} · ${
+							grindMode === 'endless'
+								? 'Endless Practice'
+								: grindMode === 'weak'
+									? 'Weak Words (2× to clear)'
+									: 'Practice Batch'
+						}`}
 				</span>
 				<span class="mono quiz-score">
 					{testCorrect}/{testTotal} reps
@@ -628,14 +669,14 @@
 			{/if}
 		{:else}
 			<div class="done-box">
-				<h2>Vocab Grind Complete!</h2>
+				<h2>Lesson Complete</h2>
 				<p>Score: {testCorrect}/{testTotal} reps</p>
 				<div class="done-actions">
-					<button type="button" class="btn btn-primary" onclick={() => startGrind(grindMode)}>
-						Grind Another Round
+					<button type="button" class="btn btn-primary" onclick={startNextLesson}>
+						Next Lesson →
 					</button>
-					<button type="button" class="btn" onclick={() => (mode = 'browse')}>
-						Back to Word List
+					<button type="button" class="btn" onclick={() => { mode = 'browse'; showManual = true; }}>
+						Choose Specific Vocab
 					</button>
 					<a href={`${base}/tutor?stage=vocab-context`} class="btn">
 						Socratic Exam →
@@ -674,10 +715,39 @@
 		margin-top: 0.25rem;
 	}
 
-	.lab-actions {
+	.next-lesson-card {
+		padding: 1.75rem 2rem;
+		margin-bottom: 1.25rem;
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
 		display: flex;
-		gap: 0.45rem;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1.5rem;
 		flex-wrap: wrap;
+	}
+
+	.nl-main h2 {
+		font-size: 1.4rem;
+		margin-top: 0.4rem;
+	}
+
+	.nl-summary {
+		font-size: 0.92rem;
+		color: var(--text-secondary);
+		margin-top: 0.25rem;
+	}
+
+	.nl-actions {
+		display: flex;
+		gap: 0.6rem;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.btn-xl {
+		padding: 0.78rem 1.5rem;
+		font-size: 0.98rem;
+		font-weight: 600;
 	}
 
 	.stats-strip {
