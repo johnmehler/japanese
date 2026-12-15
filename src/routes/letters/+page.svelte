@@ -13,6 +13,7 @@
 	import {
 		countByStatus,
 		getRecord,
+		isDueForSrs,
 		isWeakOrFlagged,
 		loadMasteryMap,
 		loadMistakeLog,
@@ -123,6 +124,10 @@
 
 	let nextLessonPreview = $derived.by(() => {
 		const allKana = [...hiragana, ...hiraganaDakuten, ...hiraganaYoon, ...katakana];
+		const dueAll = allKana.filter((k) => {
+			const rec = getRecord(mastery, kanaKey(k.char));
+			return isDueForSrs(rec) && !isWeakOrFlagged(rec);
+		});
 		const weakAll = allKana
 			.filter((k) => isWeakOrFlagged(getRecord(mastery, kanaKey(k.char))))
 			.sort(
@@ -130,8 +135,10 @@
 					weaknessScore(getRecord(mastery, kanaKey(b.char))) -
 					weaknessScore(getRecord(mastery, kanaKey(a.char)))
 			);
+
 		const weakPick = weakAll.slice(0, 5);
-		const weakChars = new Set(weakPick.map((k) => k.char));
+		const duePick = dueAll.slice(0, 4);
+		const usedChars = new Set([...weakPick, ...duePick].map((k) => k.char));
 
 		const frontier =
 			orderedKanaSets.find((s) =>
@@ -139,14 +146,15 @@
 			) ?? orderedKanaSets[0];
 
 		const newPick = frontier.items
-			.filter((k) => !weakChars.has(k.char) && getRecord(mastery, kanaKey(k.char)).status !== 'known')
+			.filter((k) => !usedChars.has(k.char) && getRecord(mastery, kanaKey(k.char)).status !== 'known')
 			.slice(0, 8);
 
-		const items = [...weakPick, ...newPick];
+		const items = [...weakPick, ...duePick, ...newPick];
 		const finalItems = items.length > 0 ? items : shuffle(allKana).slice(0, 10);
 
 		const parts: string[] = [];
 		if (weakPick.length > 0) parts.push(`${weakPick.length} weak`);
+		if (duePick.length > 0) parts.push(`${duePick.length} due SM-2`);
 		if (newPick.length > 0) parts.push(`${newPick.length} new ${frontier.label}`);
 		const summary =
 			parts.length > 0 ? parts.join(' + ') : `10-card mixed retention review`;

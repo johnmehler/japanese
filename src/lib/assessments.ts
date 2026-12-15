@@ -4,7 +4,13 @@ import { n5Vocab, n4Vocab } from './data/vocab';
 import { getSortedMistakes, type MistakeEntry } from './masteryStore';
 import type { PathProgress } from './pathStore';
 
-export type AssessmentKind = 'quiz' | 'midterm' | 'final';
+export type AssessmentKind = 'quiz' | 'unit-test' | 'midterm' | 'final';
+
+export interface ExamQuestion extends PathItem {
+	audioOnly?: boolean; // Listening comprehension: play audio without showing Japanese text
+	passage?: string; // Reading comprehension: short N5 passage shown above question
+	questionLabel?: string; // Explicit English question for listening/reading items
+}
 
 export interface AssessmentDef {
 	id: string;
@@ -70,8 +76,8 @@ export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = [
 	{
 		id: 'midterm-foundations',
 		kind: 'midterm',
-		title: 'Midterm Exam: Foundations & Core N5',
-		jp: '中間試験',
+		title: 'N5 Midterm Exam: Kana, Particles & Core Vocab',
+		jp: 'N5 中間試験',
 		unlockAfterUnitOrder: 7,
 		coveredUnitOrders: [1, 2, 3, 4, 5, 6, 7],
 		questionCount: 18,
@@ -79,34 +85,161 @@ export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = [
 		hasSocraticSection: true,
 		socraticQuestionCount: 4,
 		description:
-			'Two-part cumulative exam: 18 written recall questions (kana + core N5 vocab) followed by a 4-question graded Socratic oral defense on copula and particles.'
+			'Two-part cumulative exam: 18 written & listening questions (kana + N5 vocab) followed by a 4-question graded Socratic oral defense on copula and particles.'
 	},
 	{
 		id: 'quiz-3-kanji-verbs',
 		kind: 'quiz',
-		title: 'Quiz 3: Early Kanji & Verb Engine',
+		title: 'Quiz 3: N5 Numbers, Verbs & Core Kanji',
 		jp: '小テスト③',
 		unlockAfterUnitOrder: 9,
 		coveredUnitOrders: [6, 7, 8, 9],
-		questionCount: 16,
+		questionCount: 18,
 		passPercent: 85,
 		hasSocraticSection: false,
 		socraticQuestionCount: 0,
-		description: 'Graded check on foundational kanji, core N5 verbs, and recent repeat mistakes.'
+		description: 'Graded check on N5 numbers/time, core N5 verbs, early N5 kanji, and repeat mistakes.'
 	},
 	{
-		id: 'final-comprehensive',
+		id: 'unit-test-2-n5-grammar',
+		kind: 'unit-test',
+		title: 'Unit Test 2: N5 て-Form, Adjectives, Connectors & Kanji',
+		jp: 'N5 単元テスト②',
+		unlockAfterUnitOrder: 11,
+		coveredUnitOrders: [8, 9, 10, 11],
+		questionCount: 20,
+		passPercent: 85,
+		hasSocraticSection: false,
+		socraticQuestionCount: 0,
+		description: 'Graded unit test covering N5 vocabulary, kanji, reading comprehension, and audio listening.'
+	},
+	{
+		id: 'final-n5-mock',
 		kind: 'final',
-		title: 'Final Exam: Comprehensive Japanese Fluency',
-		jp: '期末試験',
+		title: 'JLPT N5 Mock Final Exam',
+		jp: 'JLPT N5 模擬試験',
 		unlockAfterUnitOrder: 12,
 		coveredUnitOrders: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-		questionCount: 22,
+		questionCount: 24,
 		passPercent: 80,
 		hasSocraticSection: true,
 		socraticQuestionCount: 5,
 		description:
-			'Comprehensive final covering the entire 12-unit syllabus: 22 written questions plus a 5-question rigorous Socratic defense on conjugation, transitivity, relative clauses, conditionals, and keigo.'
+			'Full JLPT N5 simulation: 24 questions spanning N5 Vocab, Kanji, Short Reading Passages, and Audio-Only Listening, followed by a 5-question rigorous Socratic grammar defense.'
+	}
+];
+
+const N5_LISTENING_BANK: ExamQuestion[] = [
+	{
+		id: 'listen-1',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'What time does the speaker wake up?',
+		audioText: 'わたしは まいにち しちじに おきます。',
+		answer: '7:00 every day',
+		acceptedAnswers: ['7:00 every day'],
+		distractors: ['6:00 every day', '8:00 every day', '7:30 every day']
+	},
+	{
+		id: 'listen-2',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'How does the speaker go to school?',
+		audioText: 'でんしゃで がっこうへ いきます。',
+		answer: 'By train',
+		acceptedAnswers: ['By train'],
+		distractors: ['By bus', 'On foot', 'By car']
+	},
+	{
+		id: 'listen-3',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'Where did the speaker read a book?',
+		audioText: 'きのう としょかんで ほんを よみました。',
+		answer: 'At the library yesterday',
+		acceptedAnswers: ['At the library yesterday'],
+		distractors: ['At school today', 'At home yesterday', 'At a cafe tomorrow']
+	},
+	{
+		id: 'listen-4',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'What does the speaker want to drink?',
+		audioText: 'つめたい みずを のみたいです。',
+		answer: 'Cold water',
+		acceptedAnswers: ['Cold water'],
+		distractors: ['Hot tea', 'Coffee', 'Warm milk']
+	},
+	{
+		id: 'listen-5',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'What is the speaker doing tomorrow?',
+		audioText: 'あした ともだちと えいがを みます。',
+		answer: 'Watching a movie with a friend',
+		acceptedAnswers: ['Watching a movie with a friend'],
+		distractors: ['Eating dinner with family', 'Studying at the library', 'Buying a book at the station']
+	}
+];
+
+const N5_READING_BANK: ExamQuestion[] = [
+	{
+		id: 'read-1',
+		kind: 'choice',
+		category: 'grammar',
+		prompt: 'Reading Comprehension',
+		passage: 'たなかさんは にほんじんです。まいあさ ろくじに おきて、パンと コーヒーを たべます。それから でんしゃで かいしゃへ いきます。',
+		questionLabel: 'What does Tanaka-san do right after waking up at 6:00?',
+		audioText: 'たなかさんは まいあさ ろくじに おきて、パンと コーヒーを たべます。',
+		answer: 'Has bread and coffee',
+		acceptedAnswers: ['Has bread and coffee'],
+		distractors: ['Takes the train to school', 'Reads the newspaper', 'Drinks green tea and rice']
+	},
+	{
+		id: 'read-2',
+		kind: 'choice',
+		category: 'grammar',
+		prompt: 'Reading Comprehension',
+		passage: 'きのう あめが ふりましたから、こうえんへ いきませんでした。いえで にほんごの ほんを よみました。',
+		questionLabel: 'Why did the speaker NOT go to the park yesterday?',
+		audioText: 'きのう あめが ふりましたから、こうえんへ いきませんでした。',
+		answer: 'Because it rained',
+		acceptedAnswers: ['Because it rained'],
+		distractors: ['Because they were sick', 'Because it was too hot', 'Because they had work']
+	},
+	{
+		id: 'read-3',
+		kind: 'choice',
+		category: 'grammar',
+		prompt: 'Reading Comprehension',
+		passage: 'この みせの りんごは おおきくて やすいです。ひゃくえんです。でも、バナナは すこし たかいです。',
+		questionLabel: 'What is true about the apples at this shop?',
+		audioText: 'この みせの りんごは おおきくて やすいです。ひゃくえんです。',
+		answer: 'They are big, cheap, and 100 yen',
+		acceptedAnswers: ['They are big, cheap, and 100 yen'],
+		distractors: ['They are small and expensive', 'They cost 200 yen', 'They are more expensive than bananas']
+	},
+	{
+		id: 'read-4',
+		kind: 'choice',
+		category: 'grammar',
+		prompt: 'Reading Comprehension',
+		passage: 'ねる まえに、いつも おんがくを ききます。おんがくを きいた あとで、でんきを けして ねます。',
+		questionLabel: 'What is the correct order of actions?',
+		audioText: 'ねる まえに、いつも おんがくを ききます。おんがくを きいた あとで、でんきを けして ねます。',
+		answer: 'Listen to music → turn off the light → sleep',
+		acceptedAnswers: ['Listen to music → turn off the light → sleep'],
+		distractors: ['Turn off the light → listen to music → sleep', 'Sleep → listen to music → turn off the light', 'Study → turn off the light → listen to music']
 	}
 ];
 
@@ -210,22 +343,35 @@ function shuffle<T>(arr: T[]): T[] {
 export function generateExamQuestions(
 	def: AssessmentDef,
 	mistakeLog: Record<string, MistakeEntry>
-): PathItem[] {
-	const pool: PathItem[] = [];
+): ExamQuestion[] {
+	const pool: ExamQuestion[] = [];
 	const seen = new Set<string>();
 
-	// 1. Pull relevant chronic/repeat mistakes first so exams actively test weak spots
+	// 1. Add Listening & Reading comprehension items for Midterm, Unit Test 2, and Final N5 Mock
+	if (def.id === 'midterm-foundations') {
+		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 2));
+	} else if (def.id === 'unit-test-2-n5-grammar') {
+		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 2));
+		pool.push(...shuffle(N5_READING_BANK).slice(0, 2));
+	} else if (def.id === 'final-n5-mock') {
+		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 4));
+		pool.push(...shuffle(N5_READING_BANK).slice(0, 4));
+	}
+
+	// 2. Pull relevant chronic/repeat mistakes so exams actively test weak spots
 	const mistakes = getSortedMistakes(mistakeLog);
 	const allKana = [...getKana('both'), ...getKana('dakuten'), ...getKana('yoon')];
 	const allVocab = [...n5Vocab, ...n4Vocab];
-	const maxMistakeSlots = Math.floor(def.questionCount * 0.35);
+	const maxMistakeSlots = Math.floor(def.questionCount * 0.3);
+	let mistakeAdded = 0;
 
 	for (const m of mistakes) {
-		if (pool.length >= maxMistakeSlots) break;
+		if (mistakeAdded >= maxMistakeSlots || pool.length >= def.questionCount) break;
 		if (m.category === 'kana') {
 			const k = allKana.find((c) => c.char === m.label);
 			if (k && !seen.has(k.char)) {
 				seen.add(k.char);
+				mistakeAdded++;
 				pool.push({
 					id: `exam-kana:${k.char}`,
 					kind: 'type',
@@ -241,6 +387,7 @@ export function generateExamQuestions(
 			const v = allVocab.find((w) => (w.kana || w.word) === m.label || w.word === m.label);
 			if (v && !seen.has(v.kana || v.word)) {
 				seen.add(v.kana || v.word);
+				mistakeAdded++;
 				const distractors = shuffle(
 					allVocab.filter((x) => x.id !== v.id && x.meaning !== v.meaning)
 				)
@@ -260,7 +407,34 @@ export function generateExamQuestions(
 		}
 	}
 
-	// 2. Fill remaining questions from the covered syllabus units
+	// 3. For N5 exams (Unit 6+), weave in real JLPT N5 vocabulary from the 716-word database
+	if (def.unlockAfterUnitOrder >= 6) {
+		const n5Sample = shuffle(n5Vocab).slice(0, 6);
+		for (const v of n5Sample) {
+			if (pool.length >= def.questionCount - 4) break;
+			const p = v.kana || v.word;
+			if (!seen.has(p)) {
+				seen.add(p);
+				const distractors = shuffle(
+					n5Vocab.filter((x) => x.id !== v.id && x.meaning !== v.meaning)
+				)
+					.slice(0, 5)
+					.map((x) => x.meaning);
+				pool.push({
+					id: `exam-n5v:${v.id}`,
+					kind: 'choice',
+					category: 'vocab',
+					prompt: p,
+					answer: v.meaning,
+					acceptedAnswers: [v.meaning],
+					audioText: p,
+					distractors
+				});
+			}
+		}
+	}
+
+	// 4. Fill remaining questions from the covered syllabus units
 	const unitItems = shuffle(
 		FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).flatMap((u) => u.items)
 	);
@@ -274,6 +448,44 @@ export function generateExamQuestions(
 	}
 
 	return shuffle(pool);
+}
+
+/**
+ * Computes a brutally honest JLPT N5 Readiness percentage (0-100) from 4 weighted pillars:
+ * 25% Kana mastery + 35% N5 Vocab mastery (716 words) + 20% N5 Kanji (~80) + 20% Graded Checkpoints passed.
+ */
+export function computeN5Readiness(params: {
+	kanaKnown: number;
+	kanaTotal: number;
+	n5VocabKnown: number;
+	n5VocabTotal: number;
+	n5KanjiUnlocked: number;
+	n5KanjiTotal: number;
+	examsPassed: number;
+	totalExams: number;
+}): {
+	overall: number;
+	kanaPct: number;
+	vocabPct: number;
+	kanjiPct: number;
+	examPct: number;
+} {
+	const kanaPct = Math.min(100, Math.round((params.kanaKnown / Math.max(1, params.kanaTotal)) * 100));
+	const vocabPct = Math.min(
+		100,
+		Math.round((params.n5VocabKnown / Math.max(1, params.n5VocabTotal)) * 100)
+	);
+	const kanjiPct = Math.min(
+		100,
+		Math.round((params.n5KanjiUnlocked / Math.max(1, params.n5KanjiTotal)) * 100)
+	);
+	const examPct = Math.min(
+		100,
+		Math.round((params.examsPassed / Math.max(1, params.totalExams)) * 100)
+	);
+
+	const overall = Math.round(kanaPct * 0.25 + vocabPct * 0.35 + kanjiPct * 0.2 + examPct * 0.2);
+	return { overall, kanaPct, vocabPct, kanjiPct, examPct };
 }
 
 export function computeCourseAverage(transcript: TranscriptState): number | null {

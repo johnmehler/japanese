@@ -4,6 +4,7 @@
 	import {
 		SYLLABUS_ASSESSMENTS,
 		computeCourseAverage,
+		computeN5Readiness,
 		getAssessmentById,
 		isAssessmentUnlocked,
 		loadTranscript,
@@ -14,9 +15,11 @@
 	import {
 		createDefaultPathProgress,
 		getMasteredUnitCount,
+		getUnlockedKanjiSet,
 		loadPathProgress,
 		type PathProgress
 	} from '$lib/pathStore';
+	import { KANJI_LIST } from '$lib/data/kanji';
 	import {
 		clearMistake,
 		getSortedMistakes,
@@ -38,6 +41,8 @@
 	let auditError = $state<string | null>(null);
 
 	const totalKana = hiragana.length + katakana.length + hiraganaDakuten.length + hiraganaYoon.length;
+	const totalN5Vocab = n5Vocab.length;
+	const totalN5Kanji = KANJI_LIST.filter((k) => k.jlpt === 'N5').length;
 	const totalVocab = n5Vocab.length + n4Vocab.length;
 
 	onMount(() => {
@@ -71,17 +76,35 @@
 
 	let vocabStats = $derived.by(() => {
 		let known = 0;
+		let n5Known = 0;
 		let c = 0;
 		let w = 0;
 		for (const [k, rec] of Object.entries(mastery)) {
 			if (!k.startsWith('vocab:')) continue;
-			if (rec.status === 'known') known++;
+			if (rec.status === 'known') {
+				known++;
+				if (k.startsWith('vocab:n5-')) n5Known++;
+			}
 			c += rec.correct;
 			w += rec.wrong;
 		}
 		const acc = c + w > 0 ? Math.round((c / (c + w)) * 100) : null;
-		return { known, correct: c, wrong: w, accuracy: acc };
+		return { known, n5Known, correct: c, wrong: w, accuracy: acc };
 	});
+
+	let unlockedKanjiCount = $derived(getUnlockedKanjiSet(progress).size);
+	let n5Readiness = $derived(
+		computeN5Readiness({
+			kanaKnown: kanaStats.known,
+			kanaTotal: totalKana,
+			n5VocabKnown: vocabStats.n5Known,
+			n5VocabTotal: totalN5Vocab,
+			n5KanjiUnlocked: unlockedKanjiCount,
+			n5KanjiTotal: totalN5Kanji,
+			examsPassed,
+			totalExams: SYLLABUS_ASSESSMENTS.length
+		})
+	);
 
 	let allMistakes = $derived(getSortedMistakes(mistakeLog));
 	let chronicMistakes = $derived(allMistakes.filter((m) => m.missCount >= 2));
@@ -199,6 +222,25 @@
 		{auditing ? 'Auditing record…' : 'Run Brutal AI Audit'}
 	</button>
 </header>
+
+<section class="n5-meter card">
+	<div class="n5-meter-top">
+		<div>
+			<span class="m-label">JLPT N5 Readiness Score</span>
+			<h2>{n5Readiness.overall}% Ready for JLPT N5</h2>
+		</div>
+		<span class="mono n5-formula">25% Kana · 35% N5 Vocab · 20% N5 Kanji · 20% Exams</span>
+	</div>
+	<div class="n5-bar">
+		<div class="n5-fill" style={`width: ${n5Readiness.overall}%`}></div>
+	</div>
+	<div class="n5-pillars">
+		<span>Kana: <strong>{n5Readiness.kanaPct}%</strong> ({kanaStats.known}/{totalKana})</span>
+		<span>N5 Vocab: <strong>{n5Readiness.vocabPct}%</strong> ({vocabStats.n5Known}/{totalN5Vocab})</span>
+		<span>N5 Kanji: <strong>{n5Readiness.kanjiPct}%</strong> ({unlockedKanjiCount}/{totalN5Kanji})</span>
+		<span>Exams: <strong>{n5Readiness.examPct}%</strong> ({examsPassed}/{SYLLABUS_ASSESSMENTS.length})</span>
+	</div>
+</section>
 
 <section
 	class="standing-card card"
@@ -413,6 +455,54 @@
 		font-size: 0.92rem;
 		color: var(--text-secondary);
 		margin-top: 0.2rem;
+	}
+
+	.n5-meter {
+		padding: 1.35rem 1.55rem;
+		margin-bottom: 1.25rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.n5-meter-top {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-end;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
+
+	.n5-meter-top h2 {
+		font-size: 1.45rem;
+		margin-top: 0.15rem;
+	}
+
+	.n5-formula {
+		font-size: 0.74rem;
+		color: var(--text-muted);
+	}
+
+	.n5-bar {
+		height: 10px;
+		border-radius: 999px;
+		background: var(--surface-alt);
+		overflow: hidden;
+	}
+
+	.n5-fill {
+		height: 100%;
+		background: var(--primary);
+		transition: width 0.3s ease;
+	}
+
+	.n5-pillars {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		font-size: 0.84rem;
+		color: var(--text-secondary);
 	}
 
 	.standing-card {

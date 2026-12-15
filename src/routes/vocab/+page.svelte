@@ -5,6 +5,7 @@
 	import {
 		countByStatus,
 		getRecord,
+		isDueForSrs,
 		isWeakOrFlagged,
 		loadMasteryMap,
 		loadMistakeLog,
@@ -143,6 +144,10 @@
 
 	let nextVocabPlan = $derived.by(() => {
 		const allVocab = [...n5Vocab, ...n4Vocab];
+		const dueAll = allVocab.filter((v) => {
+			const rec = getRecord(mastery, vocabKey(v.id));
+			return isDueForSrs(rec) && !isWeakOrFlagged(rec);
+		});
 		const weakAll = allVocab
 			.filter((v) => isWeakOrFlagged(getRecord(mastery, vocabKey(v.id))))
 			.sort(
@@ -151,7 +156,8 @@
 					weaknessScore(getRecord(mastery, vocabKey(a.id)))
 			);
 		const weakPick = weakAll.slice(0, 5);
-		const weakIds = new Set(weakPick.map((v) => v.id));
+		const duePick = dueAll.slice(0, 5);
+		const usedIds = new Set([...weakPick, ...duePick].map((v) => v.id));
 
 		// Find earliest N5 (then N4) unit with unlearned words
 		const frontierCandidates: { level: Level; unit: number; items: VocabItem[] }[] = [];
@@ -176,14 +182,15 @@
 			) ?? frontierCandidates[0];
 
 		const newPick = frontier.items
-			.filter((v) => !weakIds.has(v.id) && getRecord(mastery, vocabKey(v.id)).status !== 'known')
+			.filter((v) => !usedIds.has(v.id) && getRecord(mastery, vocabKey(v.id)).status !== 'known')
 			.slice(0, 10);
 
-		const items = [...weakPick, ...newPick];
+		const items = [...weakPick, ...duePick, ...newPick];
 		const finalItems = items.length > 0 ? items : shuffle(n5Vocab).slice(0, 12);
 
 		const parts: string[] = [];
 		if (weakPick.length > 0) parts.push(`${weakPick.length} weak`);
+		if (duePick.length > 0) parts.push(`${duePick.length} due SM-2`);
 		if (newPick.length > 0)
 			parts.push(`${newPick.length} new (${frontier.level.toUpperCase()} Unit ${frontier.unit})`);
 

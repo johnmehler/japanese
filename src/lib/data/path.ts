@@ -279,105 +279,105 @@ export const FLUENCY_PATH: PathUnit[] = [
 	{
 		id: 'u8-first-kanji',
 		order: 8,
-		title: 'First 8 Pictograph Kanji (Kanji Substitution Begins)',
-		jp: 'はじめての漢字',
-		stageLabel: 'Phase 3 · Progressive Kanji',
-		estimatedMin: 7,
-		brief: 'Now that you can read kana sentences comfortably, unlock your first 8 foundational pictographs. Words like 日本, 本, and 水 will now appear in kanji in your reviews.',
-		keyPoint: 'Every kanji you unlock here automatically upgrades matching vocabulary cards in your spaced-repetition queue from kana to kanji.',
-		items: pickKanji(['人', '日', '月', '山', '川', '水', '木', '本']),
-		socraticGoal: 'Test recognizing these 8 pictographs in words you already know (日本, 本, 水, 火山) and distinguishing standalone Kunyomi vs compound Onyomi.',
-		socraticConcepts: ['Pictograph origins (山, 川, 木, 人)', 'Reading 日本, 本, 水 in kanji', 'Kunyomi standalone vs Onyomi in compounds'],
+		title: 'N5 Numbers, Time & First 16 Kanji',
+		jp: '数・時間と基本漢字①',
+		stageLabel: 'Phase 3 · JLPT N5 Kanji',
+		estimatedMin: 8,
+		brief: 'Master N5 numbers, clock/calendar expressions, and your first 16 foundational kanji. Matching words in your reviews automatically upgrade from kana to kanji.',
+		keyPoint: 'Every kanji unlocked here automatically substitutes into your vocabulary reviews (e.g., にほん → 日本, ほん → 本, みず → 水).',
+		items: pickKanji(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千', '万', '日', '月', '本']),
+		socraticGoal: 'Test reading clock/date/money expressions (四時よじ, 三時半, 百円, 日本) and recognizing why standalone kanji use Kunyomi vs compounds using Onyomi.',
+		socraticConcepts: ['Time/money readings (よじ, くじ, さんびゃく, えん)', 'Reading 日本, 本, 一日', 'Kunyomi vs Onyomi intuition'],
 		offlineQuestions: [
 			{
-				q: 'You already know にほん (Japan) and ほん (book) in hiragana. Now that you learned 日 and 本, how is 日本 written and why does 本 mean both "book" and "origin"?',
-				probe: 'Look at 本: it is 木 (tree) with a mark at the root.',
-				explain: '日本 (にほん) literally means "origin of the sun" — 本 marks the root/origin of a tree.',
-				accept: [/日本|root|origin|sun/i]
+				q: 'How is 「四時」 (4 o’clock) read in hiragana, and why is it NOT 「よんじ」?',
+				probe: '4 o’clock uses the shortened reading of 四.',
+				explain: 'よじ (4 o’clock), just like 九時 is くじ and 七時 is しちじ.',
+				accept: [/よじ|yoji/i]
 			}
 		]
 	},
 	{
 		id: 'u9-verbs-conjugation',
 		order: 9,
-		title: 'Verb Classes & Conjugation Engine',
-		jp: '動詞の活用',
-		stageLabel: 'Phase 3 · Grammar Engine',
+		title: 'N5 Verb Engine & Action Kanji',
+		jp: 'N5動詞活用と漢字②',
+		stageLabel: 'Phase 3 · JLPT N5 Grammar & Kanji',
 		estimatedMin: 8,
-		brief: 'Unlock the entire Japanese verb system by distinguishing Ichidan (る) vs Godan (う) verbs and deriving ます, ない, and た forms.',
-		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます, u → a for ない). Watch sneaky -eru/-iru Godan verbs like 帰る!',
-		items: pickKanji(['行', '来', '見', '食', '飲', '聞', '読', '書']),
-		socraticGoal: 'Test diagnosing Ichidan vs Godan (食べる vs 帰る vs 飲む) and deriving polite, plain negative, and past forms without memorization.',
-		socraticConcepts: ['Ichidan vs Godan rules', 'Sneaky Godan verbs (帰る, 走る, 入る)', 'ます / ない / た stems', 'Irregular する・来る'],
+		brief: 'Master N5 verb conjugation (Ichidan vs Godan, ます/ません/ました, plain ない/た, 〜ませんか/ましょう, 〜たい) plus 14 core N5 action & nature kanji.',
+		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます/たい, u → a for ない). Watch sneaky Godan verbs like かえる (return) and はいる (enter)!',
+		items: pickKanji(['行', '来', '見', '食', '飲', '聞', '読', '書', '話', '買', '入', '出', '立', '言']),
+		socraticGoal: 'Test N5 verb classes (たべる vs かえる), forming polite past/negative, 〜ましょう (let’s), and 〜たい (want to).',
+		socraticConcepts: ['Ichidan vs Godan', 'ます / ません / ました / ませんでした', '〜ませんか / 〜ましょう', '〜たい (want to do)'],
 		offlineQuestions: [
 			{
-				q: 'Both 食べる (eat) and 帰る (return home) end in -eru. One is Ichidan and one is Godan. What is the polite ます-form of 帰る?',
-				probe: 'In Godan verbs, る shifts to り before ます.',
-				explain: '帰ります (かえります). 帰る is a sneaky Godan verb.',
-				accept: [/帰ります|かえります|kaerimasu/i]
+				q: 'Both たべる (eat) and かえる (return home) end in -eru. What is the polite ます-form of かえる, and how do you say "I want to return home" using 〜たい?',
+				probe: 'かえる is a Godan verb: る shifts to り.',
+				explain: 'かえります and かえりたいです (both attach to the い-stem).',
+				accept: [/かえります|かえりたい|kaerimasu|kaeritai/i]
 			}
 		]
 	},
 	{
 		id: 'u10-te-form-adjectives',
 		order: 10,
-		title: 'The て-Form Engine & い/な Adjectives',
-		jp: 'て形・形容詞',
-		stageLabel: 'Phase 3 · Grammar Engine',
+		title: 'N5 て-Form Engine & い/な Adjectives',
+		jp: 'て形・形容詞と漢字③',
+		stageLabel: 'Phase 3 · JLPT N5 Grammar & Kanji',
 		estimatedMin: 8,
-		brief: 'Master the て-form sound changes (って/んで/いて) to chain actions, make requests, and express states (ている), plus い vs な adjectives.',
-		keyPoint: 'On change-of-state verbs (結婚する, 開く, 知る), ている means the resulting state ("is married"), not an ongoing action.',
-		items: pickKanji(['大', '小', '新', '古', '高', '安', '明', '早']),
-		socraticGoal: 'Test て-form derivation (飲む→飲んで, 書く→書いて, 行く→行って), resultative ている, and spotting な-adjective impostors (きれい, 有名).',
-		socraticConcepts: ['て-form sound rules + 行く exception', 'Progressive vs resultative ている', 'い-adj vs な-adj (きれいじゃない)'],
+		brief: 'Master the N5 て-form (てください, ている, てもいい, てはいけません) and い/な adjective past & negative forms, plus 14 N5 adjective & direction kanji.',
+		keyPoint: 'On change-of-state verbs (けっこんする, しる, あく), ている means a resulting state. Watch な-adjective impostors like きれい and ゆうめい!',
+		items: pickKanji(['大', '小', '新', '古', '高', '安', '長', '白', '多', '少', '上', '下', '中', '外']),
+		socraticGoal: 'Test て-form derivation (のむ→のんで, かく→かいて, いく→いって), てください/てもいい/てはいけません, and い vs な adjective negation/past.',
+		socraticConcepts: ['て-form sound changes + いく exception', 'てください / ている / てもいい / てはいけません', 'い-adj (高くない/高かった) vs な-adj (きれいじゃない)'],
 		offlineQuestions: [
 			{
-				q: 'Why is 「きれい」 ("pretty/clean") a な-adjective even though it ends in い? How do you say "it is not clean" in plain Japanese?',
-				probe: 'Its kanji is 綺麗 — the い is part of the stem, not an い-ending. How do な-adjectives negate?',
-				explain: 'きれいじゃない (or きれいではない). Never "きれくない"!',
-				accept: [/じゃない|ではない|janai|dewanai/i]
+				q: 'Why is きれい ("clean/pretty") a な-adjective even though it ends in い? How do you say "it was not clean" in polite Japanese?',
+				probe: 'Treat きれい like a noun/な-adjective: じゃありませんでした.',
+				explain: 'きれいじゃありませんでした (or きれいではありませんでした). Never きれくなかった!',
+				accept: [/じゃありませんでした|ではありませんでした|じゃなかった/i]
 			}
 		]
 	},
 	{
-		id: 'u11-radicals-transitivity',
+		id: 'u11-n5-connectors-kanji',
 		order: 11,
-		title: 'Kanji Radicals, On/Kun & Transitivity Pairs',
-		jp: '部首・音訓・自他動詞',
-		stageLabel: 'Phase 4 · N4 Bridge',
+		title: 'N5 Connectors, Ability & Everyday Kanji',
+		jp: 'N5文型・接続と漢字④',
+		stageLabel: 'Phase 4 · JLPT N5 Mastery',
 		estimatedMin: 8,
-		brief: 'Predict unfamiliar kanji from semantic radicals (氵, 言, 心), choose Onyomi vs Kunyomi, and master Japanese transitive/intransitive verb pairs.',
-		keyPoint: 'Multi-kanji compounds (熟語) usually take Onyomi; standalone/okurigana words take Kunyomi. Transitive takes を; intransitive takes が.',
-		items: pickKanji(['学', '生', '語', '駅', '車', '電', '家', '道']),
-		socraticGoal: 'Test compound reading prediction (水 vs 水曜日, 電車) and transitive/intransitive reasoning (ドアを開ける vs ドアが開く).',
-		socraticConcepts: ['Onyomi in compounds vs Kunyomi standalone', 'Semantic radicals (氵, 言, 心)', 'Transitive を vs Intransitive が pairs'],
+		brief: 'Master the remaining essential N5 grammar (から/けど, より/一番, 〜ことができる, 〜まえに/あとで, 〜たり〜たり) plus 16 everyday N5 kanji.',
+		keyPoint: 'Before 〜まえに use dictionary form (たべるまえに); before 〜あとで use た-form (たべたあとで).',
+		items: pickKanji(['人', '子', '女', '男', '父', '母', '友', '先', '生', '学', '校', '語', '駅', '車', '電', '国']),
+		socraticGoal: 'Test N5 connectors (から reason, けど contrast), comparisons (AよりBのほうが〜), 〜ことができる, and まえに vs あとで tense rules.',
+		socraticConcepts: ['から (because) & けど (but)', 'AよりBのほうが〜 / 一番', '〜ことができる (can do)', 'V-る まえに vs V-た あとで'],
 		offlineQuestions: [
 			{
-				q: 'Compare 「電気を消した」 and 「電気が消えた」. What is the difference in meaning, and which particle signals an intentional actor?',
-				probe: 'Look at を (direct object) vs が (subject undergoing a change).',
-				explain: '電気を消した = "(someone) turned off the light" (transitive + を). 電気が消えた = "the light went out" (intransitive + が).',
-				accept: [/を|transitive|someone|turned off|went out|actor|agent/i]
+				q: 'Translate "before eating" vs "after eating" using たべる, まえに, and あとで. Why does the verb tense change?',
+				probe: 'まえに always takes dictionary form; あとで always takes た-form.',
+				explain: 'たべるまえに (before eating) vs たべたあとで (after eating).',
+				accept: [/たべるまえに.*たべたあとで|たべたあとで.*たべるまえに/i]
 			}
 		]
 	},
 	{
-		id: 'u12-fluency-syntax',
+		id: 'u12-n5-synthesis',
 		order: 12,
-		title: 'Fluency Syntax: Relative Clauses, Conditionals & Voice',
-		jp: '複文・条件・敬語',
-		stageLabel: 'Phase 5 · Real-World Fluency',
+		title: 'JLPT N5 Reading, Listening & Final Prep',
+		jp: 'JLPT N5 総合対策',
+		stageLabel: 'Phase 4 · JLPT N5 Certification',
 		estimatedMin: 10,
-		brief: 'Synthesize everything into real Japanese: left-branching relative clauses, the 4 conditionals (と・ば・たら・なら), passive/causative voice, and Keigo.',
-		keyPoint: 'Japanese modifiers always come BEFORE the noun they modify, and inside a relative clause は shifts to が.',
-		items: pickKanji(['時', '分', '今', '前', '後', '天', '空', '心']),
-		socraticGoal: 'Test parsing relative clauses (昨日私が買った本), distinguishing と/ば/たら/なら, suffering passive (雨に降られた), and respectful vs humble Keigo.',
-		socraticConcepts: ['Relative clauses & は→が shift', 'Four conditionals (と/ば/たら/なら)', 'Passive & causative voice', 'Sonkeigo vs Kenjougo'],
+		brief: 'Synthesize all 716 N5 words, 80+ N5 kanji, and complete N5 grammar for real-world short passages and audio listening comprehension.',
+		keyPoint: 'Track omitted subjects from context and read/listen for verb endings first — negation and tense always live at the end of a Japanese sentence.',
+		items: pickKanji(['山', '川', '水', '火', '木', '金', '土', '天', '空', '雨', '花', '東', '西', '南', '北', '時', '分', '半', '年', '今', '前', '後', '週', '毎', '午', '円']),
+		socraticGoal: 'Run a comprehensive N5 synthesis check: short 2–3 sentence N5 passage comprehension, natural translation, and catching N5 trap distinctions (いる/ある, に/で, まえに/あとで, ている).',
+		socraticConcepts: ['Short N5 passage comprehension', 'Zero-pronoun subject tracking', 'Full N5 grammar synthesis'],
 		offlineQuestions: [
 			{
-				q: 'A friend says "I am going to Japan next month." You want to reply "If you go to Japan, Kyoto is great." Which conditional (と, ば, たら, なら) fits best and why?',
-				probe: 'Which conditional picks up a contextual topic/assumption ("given that...") and pairs naturally with advice?',
-				explain: 'なら (日本へ行くなら、京都がいいですよ). なら responds to a contextual assumption and works smoothly with advice.',
-				accept: [/なら|nara/i]
+				q: 'Read: 「きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。」 Where did they meet, and what did they do next?',
+				probe: 'えきで = at the station; あいました = met; それから = after that.',
+				explain: 'They met a friend at the station yesterday, and after that drank coffee together.',
+				accept: [/station.*coffee|coffee.*station/i]
 			}
 		]
 	}

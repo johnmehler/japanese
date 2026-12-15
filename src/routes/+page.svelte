@@ -720,7 +720,13 @@
 		<section class="exam-due-banner card">
 			<div>
 				<span class="badge badge-primary">
-					{dueAssessment.kind === 'quiz' ? 'QUIZ DUE' : dueAssessment.kind === 'midterm' ? 'MIDTERM EXAM DUE' : 'FINAL EXAM DUE'}
+					{dueAssessment.kind === 'quiz'
+						? 'QUIZ DUE'
+						: dueAssessment.kind === 'unit-test'
+							? 'UNIT TEST DUE'
+							: dueAssessment.kind === 'midterm'
+								? 'N5 MIDTERM DUE'
+								: 'JLPT N5 MOCK FINAL DUE'}
 				</span>
 				<h2>{dueAssessment.title}</h2>
 				<p>{dueAssessment.description}</p>
@@ -959,7 +965,13 @@
 							<div>
 								<div class="unit-meta">
 									<span class="badge" class:badge-primary={checkpoint.kind !== 'quiz'}>
-										{checkpoint.kind === 'quiz' ? 'GRADED QUIZ' : checkpoint.kind === 'midterm' ? 'MIDTERM EXAM' : 'FINAL EXAM'}
+										{checkpoint.kind === 'quiz'
+											? 'GRADED QUIZ'
+											: checkpoint.kind === 'unit-test'
+												? 'UNIT TEST'
+												: checkpoint.kind === 'midterm'
+													? 'N5 MIDTERM'
+													: 'JLPT N5 MOCK FINAL'}
 									</span>
 									{#if cpBest?.passed}
 										<span class="badge badge-success">Passed · {cpBest.finalPercent}%</span>

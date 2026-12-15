@@ -13,6 +13,7 @@
 		toLetterGrade,
 		type AssessmentAttempt,
 		type AssessmentDef,
+		type ExamQuestion,
 		type TranscriptState
 	} from '$lib/assessments';
 	import { resolveItemDisplay, type PathItem } from '$lib/data/path';
@@ -54,7 +55,7 @@
 
 	// Active exam state
 	let activeDef = $state<AssessmentDef>(SYLLABUS_ASSESSMENTS[0]);
-	let questions = $state<PathItem[]>([]);
+	let questions = $state<ExamQuestion[]>([]);
 	let qIndex = $state(0);
 	let choices = $state<string[]>([]);
 	let typedAnswer = $state('');
@@ -143,6 +144,9 @@
 		const item = questions[idx];
 		if (!item) return;
 		typedAnswer = '';
+		if (item.audioOnly) {
+			setTimeout(() => speakJapanese(item.audioText), 150);
+		}
 		if (item.kind === 'choice') {
 			const pool = (item.distractors ?? []).filter((d) => d !== item.answer);
 			choices = shuffle([item.answer, ...shuffle(pool).slice(0, 3)]);
@@ -445,7 +449,13 @@
 				<div class="exam-row-main">
 					<div class="exam-badges">
 						<span class="badge" class:badge-primary={def.kind !== 'quiz'}>
-							{def.kind === 'quiz' ? 'QUIZ' : def.kind === 'midterm' ? 'MIDTERM' : 'FINAL EXAM'}
+							{def.kind === 'quiz'
+								? 'QUIZ'
+								: def.kind === 'unit-test'
+									? 'UNIT TEST'
+									: def.kind === 'midterm'
+										? 'MIDTERM'
+										: 'MOCK FINAL'}
 						</span>
 						<span class="unlock-tag">After Unit {def.unlockAfterUnitOrder}</span>
 						<span class="unlock-tag">Pass: {def.passPercent}%</span>
@@ -544,14 +554,34 @@
 			</div>
 
 			<div class="written-body">
-				<div class="written-prompt">{disp.primary}</div>
-				<button
-					type="button"
-					class="btn btn-ghost btn-sm"
-					onclick={() => speakJapanese(currentQ?.audioText ?? '')}
-				>
-					🔊 Listen
-				</button>
+				{#if currentQ.audioOnly}
+					<span class="badge badge-primary">Listening Comprehension (Audio Only)</span>
+					<button
+						type="button"
+						class="btn btn-primary listen-play-btn"
+						onclick={() => speakJapanese(currentQ?.audioText ?? '')}
+					>
+						🔊 Play Audio Clip
+					</button>
+					{#if currentQ.questionLabel}
+						<p class="exam-q-label">{currentQ.questionLabel}</p>
+					{/if}
+				{:else if currentQ.passage}
+					<span class="badge badge-indigo">Reading Comprehension</span>
+					<div class="passage-box">{currentQ.passage}</div>
+					{#if currentQ.questionLabel}
+						<p class="exam-q-label">{currentQ.questionLabel}</p>
+					{/if}
+				{:else}
+					<div class="written-prompt">{disp.primary}</div>
+					<button
+						type="button"
+						class="btn btn-ghost btn-sm"
+						onclick={() => speakJapanese(currentQ?.audioText ?? '')}
+					>
+						🔊 Listen
+					</button>
+				{/if}
 			</div>
 
 			{#if currentQ.kind === 'type'}
@@ -958,6 +988,30 @@
 	.written-prompt {
 		font-size: clamp(3.2rem, 7vw, 5rem);
 		line-height: 1.15;
+	}
+
+	.listen-play-btn {
+		padding: 0.9rem 1.8rem;
+		font-size: 1.05rem;
+		margin: 0.5rem 0;
+	}
+
+	.passage-box {
+		text-align: left;
+		padding: 1.1rem 1.3rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border-strong);
+		font-size: 1.25rem;
+		line-height: 1.75;
+		width: 100%;
+		margin: 0.4rem 0;
+	}
+
+	.exam-q-label {
+		font-size: 1.08rem;
+		font-weight: 600;
+		margin-top: 0.35rem;
 	}
 
 	.type-form {
