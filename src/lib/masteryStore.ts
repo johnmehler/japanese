@@ -16,7 +16,19 @@ export interface MasteryRecord {
 
 export type MasteryMap = Record<string, MasteryRecord>;
 
+export interface MistakeEntry {
+	key: string;
+	label: string;
+	expected: string;
+	category: 'kana' | 'vocab' | 'kanji' | 'concept';
+	missCount: number;
+	lastWrongInput: string;
+	lastMissedAt: number;
+	audioText?: string;
+}
+
 const STORAGE_KEY = 'nihongo:mastery:v1';
+const MISTAKES_KEY = 'nihongo:mistakes:v1';
 
 export function emptyRecord(): MasteryRecord {
 	return {
@@ -142,6 +154,75 @@ export function weaknessScore(rec: MasteryRecord): number {
 	const missRate = total > 0 ? rec.wrong / total : 0;
 	const flagBoost = rec.status === 'flagged' ? 10 : 0;
 	return flagBoost + rec.wrong * 2 + missRate * 5 - rec.streak;
+}
+
+export function loadMistakeLog(): Record<string, MistakeEntry> {
+	if (typeof localStorage === 'undefined') return {};
+	try {
+		const raw = localStorage.getItem(MISTAKES_KEY);
+		return raw ? (JSON.parse(raw) as Record<string, MistakeEntry>) : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveMistakeLog(log: Record<string, MistakeEntry>): void {
+	if (typeof localStorage === 'undefined') return;
+	try {
+		localStorage.setItem(MISTAKES_KEY, JSON.stringify(log));
+	} catch {
+		// ignore quota errors
+	}
+}
+
+export function logMistake(
+	log: Record<string, MistakeEntry>,
+	entry: {
+		key: string;
+		label: string;
+		expected: string;
+		category: MistakeEntry['category'];
+		wrongInput: string;
+		audioText?: string;
+	}
+): Record<string, MistakeEntry> {
+	const prev = log[entry.key];
+	const next: Record<string, MistakeEntry> = {
+		...log,
+		[entry.key]: {
+			key: entry.key,
+			label: entry.label,
+			expected: entry.expected,
+			category: entry.category,
+			missCount: (prev?.missCount ?? 0) + 1,
+			lastWrongInput: entry.wrongInput.trim() || '(blank)',
+			lastMissedAt: Date.now(),
+			audioText: entry.audioText ?? prev?.audioText
+		}
+	};
+	saveMistakeLog(next);
+	return next;
+}
+
+export function clearMistake(
+	log: Record<string, MistakeEntry>,
+	key: string
+): Record<string, MistakeEntry> {
+	if (!log[key]) return log;
+	const next = { ...log };
+	delete next[key];
+	saveMistakeLog(next);
+	return next;
+}
+
+/**
+ * Returns running mistakes sorted by chronic repeat misses first (missCount desc),
+ * then most recently missed.
+ */
+export function getSortedMistakes(log: Record<string, MistakeEntry>): MistakeEntry[] {
+	return Object.values(log).sort(
+		(a, b) => b.missCount - a.missCount || b.lastMissedAt - a.lastMissedAt
+	);
 }
 
 export function countByStatus(map: MasteryMap, keys: string[]): {

@@ -15,6 +15,8 @@
 		getRecord,
 		isWeakOrFlagged,
 		loadMasteryMap,
+		loadMistakeLog,
+		logMistake,
 		recordAttempt,
 		setManualStatus,
 		weaknessScore,
@@ -197,6 +199,14 @@
 			sessionHits = { ...sessionHits, [current.char]: (sessionHits[current.char] ?? 0) + 1 };
 		} else {
 			sessionHits = { ...sessionHits, [current.char]: 0 };
+			logMistake(loadMistakeLog(), {
+				key: kanaKey(current.char),
+				label: current.char,
+				expected: current.romaji,
+				category: 'kana',
+				wrongInput: direction === 'forward' ? input : selectedChoice ?? '',
+				audioText: current.char
+			});
 		}
 		mastery = recordAttempt(mastery, kanaKey(current.char), ok);
 		speakJapanese(current.char);

@@ -16,13 +16,18 @@
 		type PathProgress
 	} from '$lib/pathStore';
 	import {
+		clearMistake,
 		getRecord,
+		getSortedMistakes,
 		isWeakOrFlagged,
 		loadMasteryMap,
+		loadMistakeLog,
+		logMistake,
 		recordAttempt,
 		setManualStatus,
 		weaknessScore,
-		type MasteryMap
+		type MasteryMap,
+		type MistakeEntry
 	} from '$lib/masteryStore';
 	import { getKana } from '$lib/data/kana';
 	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
@@ -40,6 +45,7 @@
 
 	let progress = $state<PathProgress>(createDefaultPathProgress());
 	let mastery = $state<MasteryMap>({});
+	let mistakeLog = $state<Record<string, MistakeEntry>>({});
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
@@ -84,6 +90,8 @@
 	let weakVocabCount = $derived(
 		Object.entries(mastery).filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r)).length
 	);
+	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
+	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
 
 	function itemMasteryKey(item: PathItem): string {
 		if (item.category === 'kana') return `kana:${item.prompt}`;
@@ -98,8 +106,13 @@
 	onMount(() => {
 		progress = loadPathProgress();
 		mastery = loadMasteryMap();
+		mistakeLog = loadMistakeLog();
 		mounted = true;
 	});
+
+	function dismissMistake(key: string) {
+		mistakeLog = clearMistake(mistakeLog, key);
+	}
 
 	function shuffle<T>(arr: T[]): T[] {
 		const copy = [...arr];
@@ -184,6 +197,7 @@
 					completedUnitIds: completedIds,
 					weakKana,
 					weakVocab,
+					chronicMistakes: runningMistakes.slice(0, 10),
 					knownKeys,
 					dueItemIds: dueItems.map((d) => d.id),
 					unlockedKanji: [...unlockedKanji]
@@ -324,6 +338,14 @@
 		speakJapanese(currentItem.audioText);
 
 		if (!ok) {
+			mistakeLog = logMistake(mistakeLog, {
+				key: itemMasteryKey(currentItem),
+				label: currentItem.prompt,
+				expected: currentItem.answer,
+				category: currentItem.category === 'grammar' ? 'concept' : currentItem.category,
+				wrongInput: currentItem.kind === 'type' ? typedAnswer : selectedChoice ?? '',
+				audioText: currentItem.audioText
+			});
 			if (!missedInSession.some((m) => m.prompt === currentItem?.prompt)) {
 				missedInSession = [
 					...missedInSession,
@@ -393,9 +415,28 @@
 	function parseUnitCheck(raw: string): {
 		clean: string;
 		result: { passed: boolean; mastery: MasteryLevel; summary: string } | null;
+		mistakes: { label: string; expected: string; wrongInput: string }[];
 	} {
 		let result: { passed: boolean; mastery: MasteryLevel; summary: string } | null = null;
-		const clean = raw
+		const mistakes: { label: string; expected: string; wrongInput: string }[] = [];
+
+		const withoutMistakes = raw.replace(/<mistake>([\s\S]*?)<\/mistake>/g, (_, jsonStr: string) => {
+			try {
+				const parsed = JSON.parse(jsonStr.trim());
+				if (typeof parsed.label === 'string' && typeof parsed.expected === 'string') {
+					mistakes.push({
+						label: parsed.label.trim(),
+						expected: parsed.expected.trim(),
+						wrongInput: typeof parsed.wrongInput === 'string' ? parsed.wrongInput.trim() : ''
+					});
+				}
+			} catch {
+				// ignore malformed mistake tag
+			}
+			return '';
+		});
+
+		const clean = withoutMistakes
 			.replace(/<unit_check>([\s\S]*?)<\/unit_check>/g, (_, jsonStr: string) => {
 				try {
 					const parsed = JSON.parse(jsonStr.trim());
@@ -415,7 +456,7 @@
 				return '';
 			})
 			.trim();
-		return { clean, result };
+		return { clean, result, mistakes };
 	}
 
 	function runOfflineSocratic(userText?: string) {
@@ -520,6 +561,7 @@
 					socraticBrief: activePlan?.socraticBrief,
 					weakKana: weakKana.map((w) => `${w.label} (${w.answer})`),
 					weakVocab: weakVocab.map((w) => `${w.label} (${w.answer})`),
+					chronicMistakes: runningMistakes.slice(0, 8),
 					isTestOut
 				})
 			});
@@ -536,11 +578,23 @@
 				const { value, done } = await reader.read();
 				if (done) break;
 				full += decoder.decode(value, { stream: true });
-				streamingText = full.replace(/<unit_check>[\s\S]*$/g, '').trim();
+				streamingText = full
+					.replace(/<(?:unit_check|mistake)>[\s\S]*$/g, '')
+					.replace(/<mistake>[\s\S]*?<\/mistake>/g, '')
+					.trim();
 				await scrollChat();
 			}
 
-			const { clean, result } = parseUnitCheck(full);
+			const { clean, result, mistakes } = parseUnitCheck(full);
+			for (const m of mistakes) {
+				mistakeLog = logMistake(mistakeLog, {
+					key: `concept:${m.label.toLowerCase()}`,
+					label: m.label,
+					expected: m.expected,
+					category: 'concept',
+					wrongInput: m.wrongInput
+				});
+			}
 			socraticMsgs = [
 				...socraticMsgs,
 				{
@@ -709,6 +763,70 @@
 			</button>
 		</div>
 	</section>
+
+	{#if runningMistakes.length > 0}
+		<section class="mistakes-section card">
+			<div class="mistakes-head">
+				<div>
+					<h2>Running Mistake Log</h2>
+					<p class="mistakes-sub">
+						{runningMistakes.length} tracked ·
+						<strong class:accent-num={repeatMistakeCount > 0}>{repeatMistakeCount} repeated (2×+)</strong>
+						— automatically fed into Next Lesson & Socratic Exams
+					</p>
+				</div>
+				<button
+					type="button"
+					class="btn btn-primary btn-sm"
+					onclick={startAdaptiveNextLesson}
+					disabled={planningLesson}
+				>
+					Drill These Now →
+				</button>
+			</div>
+
+			<div class="mistakes-list">
+				{#each runningMistakes.slice(0, 12) as m (m.key)}
+					<div class="mistake-row" class:chronic={m.missCount >= 2}>
+						<div class="mistake-left">
+							<span class="miss-count mono" class:is-chronic={m.missCount >= 2}>
+								{m.missCount}×
+							</span>
+							{#if m.audioText}
+								<button
+									type="button"
+									class="mini-audio"
+									onclick={() => speakJapanese(m.audioText ?? '')}
+									title="Listen"
+								>
+									🔊
+								</button>
+							{/if}
+							<div class="mistake-info">
+								<div class="mistake-main-line">
+									<strong>{m.label}</strong>
+									<span class="mistake-arrow">→</span>
+									<span class="mistake-expected">{m.expected}</span>
+								</div>
+								<span class="mistake-detail">
+									Last wrong: <code class="inline-code">{m.lastWrongInput}</code> · {m.category}
+								</span>
+							</div>
+						</div>
+
+						<button
+							type="button"
+							class="btn btn-ghost btn-xs"
+							onclick={() => dismissMistake(m.key)}
+							title="Remove from mistake log"
+						>
+							✓ Clear
+						</button>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/if}
 
 	<section class="path-section">
 		<div class="path-header">
@@ -1334,6 +1452,117 @@
 	.btn-sm {
 		padding: 0.36rem 0.72rem;
 		font-size: 0.8rem;
+	}
+
+	.mistakes-section {
+		padding: 1.35rem 1.5rem;
+		margin-bottom: 1.75rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+
+	.mistakes-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+
+	.mistakes-head h2 {
+		font-size: 1.15rem;
+	}
+
+	.mistakes-sub {
+		font-size: 0.84rem;
+		color: var(--text-secondary);
+		margin-top: 0.15rem;
+	}
+
+	.mistakes-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+
+	.mistake-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.65rem 0.85rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+	}
+
+	.mistake-row.chronic {
+		border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+		background: color-mix(in srgb, var(--primary-soft) 55%, var(--surface));
+	}
+
+	.mistake-left {
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+	}
+
+	.miss-count {
+		min-width: 2.1rem;
+		text-align: center;
+		padding: 0.18rem 0.4rem;
+		border-radius: 6px;
+		font-size: 0.78rem;
+		font-weight: 700;
+		background: var(--surface);
+		border: 1px solid var(--border-strong);
+		color: var(--text-secondary);
+	}
+
+	.miss-count.is-chronic {
+		background: var(--primary);
+		border-color: var(--primary);
+		color: #fff;
+	}
+
+	.mini-audio {
+		border: 1px solid var(--border);
+		background: var(--surface);
+		border-radius: 999px;
+		width: 1.85rem;
+		height: 1.85rem;
+		font-size: 0.8rem;
+		flex-shrink: 0;
+	}
+
+	.mistake-info {
+		display: flex;
+		flex-direction: column;
+		line-height: 1.3;
+	}
+
+	.mistake-main-line {
+		display: flex;
+		align-items: baseline;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		font-size: 0.96rem;
+	}
+
+	.mistake-arrow {
+		color: var(--text-muted);
+	}
+
+	.mistake-expected {
+		color: var(--primary);
+		font-weight: 600;
+	}
+
+	.mistake-detail {
+		font-size: 0.76rem;
+		color: var(--text-muted);
+		margin-top: 0.1rem;
 	}
 
 	.path-header {

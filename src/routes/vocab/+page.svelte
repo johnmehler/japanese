@@ -7,6 +7,8 @@
 		getRecord,
 		isWeakOrFlagged,
 		loadMasteryMap,
+		loadMistakeLog,
+		logMistake,
 		recordAttempt,
 		setManualStatus,
 		weaknessScore,
@@ -211,6 +213,14 @@
 			};
 		} else {
 			sessionHits = { ...sessionHits, [current.item.id]: 0 };
+			logMistake(loadMistakeLog(), {
+				key: vocabKey(current.item.id),
+				label: current.item.kana || current.item.word,
+				expected: current.type === 'reading' ? current.item.kana : current.item.meaning,
+				category: 'vocab',
+				wrongInput: current.type === 'reading' ? input : selectedChoice ?? '',
+				audioText: current.item.kana || current.item.word
+			});
 		}
 		mastery = recordAttempt(mastery, vocabKey(current.item.id), ok);
 		speakJapanese(current.item.kana || current.item.word);

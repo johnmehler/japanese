@@ -24,6 +24,7 @@ interface NextLessonRequest {
 	completedUnitIds: string[];
 	weakKana: WeakSummary[];
 	weakVocab: WeakSummary[];
+	chronicMistakes?: { label: string; expected: string; missCount: number; lastWrongInput: string }[];
 	knownKeys: string[];
 	dueItemIds: string[];
 	unlockedKanji: string[];
@@ -171,12 +172,21 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join(', ')
 			: 'None';
 
-	const prompt = `You are a methodical Japanese teacher planning the learner's very next 5–8 minute lesson.
+	const chronicText =
+		Array.isArray(body.chronicMistakes) && body.chronicMistakes.length > 0
+			? body.chronicMistakes
+					.slice(0, 8)
+					.map((m) => `${m.label} (${m.expected}, missed ${m.missCount}x)`)
+					.join(', ')
+			: 'None';
+
+	const prompt = `You are an extremely rigorous, no-nonsense 1-on-1 Japanese tutor planning the learner's very next 5–8 minute lesson for maximum fluency speed. Zero fluff or encouragement.
 
 Learner Profile:
 - Next unit on pathway: Unit ${unit.order} — ${unit.title} (${unit.jp})
 - Unit goal: ${unit.socraticGoal}
 - Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
+- Repeat / chronic mistakes (top priority to eliminate): ${chronicText}
 - Weak / not-sticking kana: ${weakKanaText}
 - Weak / missed vocab: ${weakVocabText}
 - Already marked Known: ${body.knownKeys.length} items
@@ -185,8 +195,8 @@ Learner Profile:
 Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 {
   "title": "Short crisp lesson title (4-8 words)",
-  "teacherNote": "1-2 concise, direct sentences telling the learner what we're focusing on and why based on what they missed recently vs. the next unit.",
-  "socraticBrief": "1-2 sentences instructing the Socratic Examiner what specific weak items and unit concepts to test at the end of this lesson (never quiz unlearned vocab meanings in Units 1-5)."
+  "teacherNote": "1-2 blunt, direct sentences stating exactly what repeat mistakes we're eliminating first and what new unit material comes next. No cheerleading.",
+  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and unit concepts to hammer (never quiz unlearned vocab meanings in Units 1-5)."
 }`;
 
 	try {
