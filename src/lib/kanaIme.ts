@@ -297,6 +297,18 @@ export function applyKanaImeAtCursor(
 	const before = value.slice(0, cursorPos);
 	const after = value.slice(cursorPos);
 
+	// Convert a lone 'n' immediately followed by space or punctuation (e.g. "ほn " -> "ほん ")
+	const trailingNBoundary = before.match(/([nN])([\s.,!?。、・])$/);
+	if (trailingNBoundary) {
+		const boundaryChar = trailingNBoundary[2];
+		const nKana = toTargetScript('ん', mode);
+		const nextBefore = before.slice(0, -2) + nKana + boundaryChar;
+		return {
+			value: nextBefore + after,
+			cursor: nextBefore.length
+		};
+	}
+
 	// Match only the trailing romaji/punctuation run right before the cursor
 	const match = before.match(/[a-zA-Z'-]+$/);
 	if (!match) {

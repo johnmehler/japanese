@@ -35,8 +35,8 @@ export const POST: RequestHandler = async ({ request }) => {
 	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
 	const scriptRule =
 		def.unlockAfterUnitOrder <= 7 && unlockedKanji.length === 0
-			? 'SCRIPT RULE: Write ALL Japanese in pure hiragana/katakana ONLY. No kanji.'
-			: `SCRIPT RULE: Unlocked kanji: ${unlockedKanji.join('・') || 'none'}. Use hiragana or furigana in parentheses for any unlearned kanji.`;
+			? 'YOUR OUTPUT SCRIPT RULE: Write ALL Japanese in YOUR prompts in hiragana/katakana ONLY (no kanji). Do not fail the student for romaji or minor IME typos if their Japanese answer is clearly right.'
+			: `YOUR OUTPUT SCRIPT RULE: Unlocked kanji: ${unlockedKanji.join('・') || 'none'}. Use hiragana or furigana in parentheses for unlearned kanji in YOUR prompts. Do not penalize minor IME typos.`;
 
 	const totalQs = def.socraticQuestionCount || 4;
 
@@ -55,7 +55,7 @@ ${scriptRule}
 2. Zero flattery, zero softening, zero hints. This is a graded exam — do NOT coach the student to the answer.
 3. Ask ONE numbered question at a time ("Question 1 of ${totalQs}: ...", "Question 2 of ${totalQs}: ..."). End immediately after the question.
 4. After the student answers a question, briefly note "Correct." or "Incorrect." (1 sentence max on why if wrong — no lecturing) and IMMEDIATELY ask the next numbered question.
-5. On every incorrect or sloppy answer, append a single-line mistake tag at the end:
+5. Grade **substance, not pedantry**: be strict on real Japanese errors (particles, verb forms, readings, meanings), accept clear plain-English conceptual explanations without demanding textbook jargon, and ignore minor keyboard/IME artifacts. On every genuine Japanese mistake, append a single-line mistake tag at the end:
 <mistake>{"label":"short item/concept","expected":"correct rule/answer","wrongInput":"student answer"}</mistake>
 6. Test synthesis, production, and edge cases across the covered units (and probe anything they missed in Section I).
 7. Immediately after the student answers **Question ${totalQs} of ${totalQs}**, grade their overall Section II performance strictly on a 0–100 scale (be demanding: 90+ requires sharp precision, <70 if multiple errors), state a concise 2-sentence Examiner Critique, and append this EXACT single-line XML tag at the VERY END:
