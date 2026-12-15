@@ -16,6 +16,8 @@
 		type MasteryMap
 	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
+	import KanaInput from '$lib/components/KanaInput.svelte';
+	import type { InputMode } from '$lib/kanaIme';
 
 	type Level = 'n5' | 'n4';
 	type Mode = 'browse' | 'grind';
@@ -50,7 +52,8 @@
 	let selectedChoice = $state<string | null>(null);
 	let testTotal = $state(0);
 	let testCorrect = $state(0);
-	let inputEl = $state<HTMLInputElement | null>(null);
+	let inputMode = $state<InputMode>('hiragana');
+	let inputEl = $state<KanaInput | null>(null);
 
 	onMount(() => {
 		mastery = loadMasteryMap();
@@ -633,11 +636,11 @@
 						submitReading();
 					}}
 				>
-					<input
+					<KanaInput
 						bind:this={inputEl}
 						bind:value={input}
-						placeholder="Type kana or romaji reading…"
-						autocomplete="off"
+						bind:mode={inputMode}
+						placeholder="Type reading (use あ for hiragana, ア for katakana, EN for romaji)…"
 						disabled={feedback !== 'none'}
 					/>
 					<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !input.trim()}>
@@ -1047,6 +1050,7 @@
 	.type-form {
 		display: flex;
 		gap: 0.6rem;
+		align-items: flex-end;
 	}
 
 	.type-form input {

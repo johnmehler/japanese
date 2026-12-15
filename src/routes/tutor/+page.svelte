@@ -22,6 +22,8 @@
 		type TutorMessage
 	} from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
+	import KanaInput from '$lib/components/KanaInput.svelte';
+	import type { InputMode } from '$lib/kanaIme';
 
 	let tutorState = $state<SocraticState>(createDefaultState());
 	let input = $state('');
@@ -35,7 +37,8 @@
 	let resumeDraft = $state('');
 	let copiedAscii = $state(false);
 	let chatContainer = $state<HTMLDivElement | null>(null);
-	let textareaEl = $state<HTMLTextAreaElement | null>(null);
+	let imeMode = $state<InputMode>('en');
+	let textareaEl = $state<KanaInput | null>(null);
 
 	let activeStage = $derived(getStageById(tutorState.activeStageId));
 	let messages = $derived(tutorState.sessions[activeStage.id] ?? []);
@@ -626,14 +629,16 @@
 				sendUserMessage();
 			}}
 		>
-			<textarea
+			<KanaInput
 				bind:this={textareaEl}
 				bind:value={input}
-				onkeydown={handleComposerKey}
+				bind:mode={imeMode}
+				multiline
+				rows={2}
+				onsubmit={() => sendUserMessage()}
 				placeholder="Reason through your answer in English or Japanese (Enter to send, Shift+Enter for newline)…"
-				rows="2"
 				disabled={isStreaming}
-			></textarea>
+			/>
 			<button type="submit" class="btn btn-primary send-btn" disabled={isStreaming || !input.trim()}>
 				Send
 			</button>

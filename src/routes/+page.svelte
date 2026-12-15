@@ -41,6 +41,8 @@
 	import type { AdaptiveLessonPlan } from './api/next-lesson/+server';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
+	import KanaInput from '$lib/components/KanaInput.svelte';
+	import type { InputMode } from '$lib/kanaIme';
 
 	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic' | 'complete';
 
@@ -72,7 +74,9 @@
 	let missedInSession = $state<{ prompt: string; answer: string }[]>([]);
 	let phaseTotal = $state(0);
 	let phaseDone = $state(0);
-	let inputEl = $state<HTMLInputElement | null>(null);
+	let drillImeMode = $state<InputMode>('en');
+	let socraticImeMode = $state<InputMode>('en');
+	let inputEl = $state<KanaInput | null>(null);
 
 	// Socratic Check state
 	let socraticMsgs = $state<ChatMsg[]>([]);
@@ -84,7 +88,7 @@
 	let offlineTries = $state(0);
 	let checkPassed = $state<{ mastery: MasteryLevel; summary: string } | null>(null);
 	let chatScrollEl = $state<HTMLDivElement | null>(null);
-	let socraticInputEl = $state<HTMLTextAreaElement | null>(null);
+	let socraticInputEl = $state<KanaInput | null>(null);
 
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
 	let dueItems = $derived(getDueReviewItems(progress));
@@ -1136,12 +1140,11 @@
 							submitTyped();
 						}}
 					>
-						<input
+						<KanaInput
 							bind:this={inputEl}
 							bind:value={typedAnswer}
+							bind:mode={drillImeMode}
 							placeholder={currentItem.hint ?? 'Type your answer…'}
-							autocomplete="off"
-							autocapitalize="none"
 							disabled={feedback !== 'none'}
 						/>
 						<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !typedAnswer.trim()}>
@@ -1259,19 +1262,16 @@
 						sendSocraticReply();
 					}}
 				>
-					<textarea
+					<KanaInput
 						bind:this={socraticInputEl}
 						bind:value={socraticInput}
-						onkeydown={(e) => {
-							if (e.key === 'Enter' && !e.shiftKey) {
-								e.preventDefault();
-								sendSocraticReply();
-							}
-						}}
+						bind:mode={socraticImeMode}
+						multiline
+						rows={2}
+						onsubmit={sendSocraticReply}
 						placeholder="Answer in English or Japanese (Enter to send)…"
-						rows="2"
 						disabled={isStreaming}
-					></textarea>
+					/>
 					<div class="composer-btns">
 						<button
 							type="button"
@@ -2035,6 +2035,7 @@
 	.type-form {
 		display: flex;
 		gap: 0.55rem;
+		align-items: flex-end;
 	}
 
 	.type-form input {

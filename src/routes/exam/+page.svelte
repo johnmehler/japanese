@@ -32,6 +32,8 @@
 		type MistakeEntry
 	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
+	import KanaInput from '$lib/components/KanaInput.svelte';
+	import type { InputMode } from '$lib/kanaIme';
 
 	type ExamPhase = 'overview' | 'written' | 'socratic' | 'report';
 
@@ -62,7 +64,9 @@
 	let writtenResults = $state<WrittenResult[]>([]);
 	let elapsedSec = $state(0);
 	let timerHandle: ReturnType<typeof setInterval> | null = null;
-	let inputEl = $state<HTMLInputElement | null>(null);
+	let writtenImeMode = $state<InputMode>('en');
+	let socraticImeMode = $state<InputMode>('en');
+	let inputEl = $state<KanaInput | null>(null);
 
 	// Socratic Section II state
 	let socraticMsgs = $state<ChatMsg[]>([]);
@@ -70,7 +74,7 @@
 	let isStreaming = $state(false);
 	let streamingText = $state('');
 	let chatScrollEl = $state<HTMLDivElement | null>(null);
-	let socraticInputEl = $state<HTMLTextAreaElement | null>(null);
+	let socraticInputEl = $state<KanaInput | null>(null);
 
 	// Final graded report
 	let finalAttempt = $state<AssessmentAttempt | null>(null);
@@ -592,12 +596,11 @@
 						if (typedAnswer.trim()) submitWrittenAnswer(typedAnswer);
 					}}
 				>
-					<input
+					<KanaInput
 						bind:this={inputEl}
 						bind:value={typedAnswer}
+						bind:mode={writtenImeMode}
 						placeholder="Type your answer + Enter…"
-						autocomplete="off"
-						autocapitalize="none"
 					/>
 					<button type="submit" class="btn btn-primary" disabled={!typedAnswer.trim()}>
 						Submit
@@ -663,19 +666,16 @@
 				sendSocraticAnswer();
 			}}
 		>
-			<textarea
+			<KanaInput
 				bind:this={socraticInputEl}
 				bind:value={socraticInput}
-				onkeydown={(e) => {
-					if (e.key === 'Enter' && !e.shiftKey) {
-						e.preventDefault();
-						sendSocraticAnswer();
-					}
-				}}
+				bind:mode={socraticImeMode}
+				multiline
+				rows={2}
+				onsubmit={sendSocraticAnswer}
 				placeholder="Enter your exam answer (Enter to submit)…"
-				rows="2"
 				disabled={isStreaming}
-			></textarea>
+			/>
 			<button type="submit" class="btn btn-primary" disabled={isStreaming || !socraticInput.trim()}>
 				Submit Answer
 			</button>
@@ -1017,6 +1017,7 @@
 	.type-form {
 		display: flex;
 		gap: 0.6rem;
+		align-items: flex-end;
 	}
 
 	.type-form input {
