@@ -31,6 +31,13 @@
 	} from '$lib/masteryStore';
 	import { getKana } from '$lib/data/kana';
 	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+	import {
+		SYLLABUS_ASSESSMENTS,
+		getNextDueAssessment,
+		isAssessmentUnlocked,
+		loadTranscript,
+		type TranscriptState
+	} from '$lib/assessments';
 	import type { AdaptiveLessonPlan } from './api/next-lesson/+server';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
@@ -46,6 +53,7 @@
 	let progress = $state<PathProgress>(createDefaultPathProgress());
 	let mastery = $state<MasteryMap>({});
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
+	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
@@ -92,6 +100,7 @@
 	);
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
+	let dueAssessment = $derived(getNextDueAssessment(progress, transcript));
 
 	function itemMasteryKey(item: PathItem): string {
 		if (item.category === 'kana') return `kana:${item.prompt}`;
@@ -107,6 +116,7 @@
 		progress = loadPathProgress();
 		mastery = loadMasteryMap();
 		mistakeLog = loadMistakeLog();
+		transcript = loadTranscript();
 		mounted = true;
 	});
 
@@ -706,6 +716,21 @@
 		</a>
 	</div>
 
+	{#if dueAssessment}
+		<section class="exam-due-banner card">
+			<div>
+				<span class="badge badge-primary">
+					{dueAssessment.kind === 'quiz' ? 'QUIZ DUE' : dueAssessment.kind === 'midterm' ? 'MIDTERM EXAM DUE' : 'FINAL EXAM DUE'}
+				</span>
+				<h2>{dueAssessment.title}</h2>
+				<p>{dueAssessment.description}</p>
+			</div>
+			<a href={`${base}/exam?id=${dueAssessment.id}`} class="btn btn-primary btn-xl">
+				Start {dueAssessment.kind === 'quiz' ? 'Quiz' : 'Exam'} →
+			</a>
+		</section>
+	{/if}
+
 	<section class="next-card card">
 		<div class="next-top">
 			<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
@@ -917,6 +942,48 @@
 						{/if}
 					</div>
 				</article>
+				{@const checkpoint = SYLLABUS_ASSESSMENTS.find((a) => a.unlockAfterUnitOrder === unit.order)}
+				{#if checkpoint}
+					{@const cpUnlocked = isAssessmentUnlocked(checkpoint, progress)}
+					{@const cpBest = transcript.bestByAssessment[checkpoint.id]}
+					<article
+						class="checkpoint-row card"
+						class:cp-due={cpUnlocked && !cpBest?.passed}
+						class:cp-passed={cpBest?.passed}
+						class:locked={!cpUnlocked && !cpBest}
+					>
+						<div class="unit-left">
+							<span class="cp-icon mono">
+								{#if cpBest?.passed}{cpBest.letterGrade}{:else if checkpoint.kind === 'quiz'}Q{:else}★{/if}
+							</span>
+							<div>
+								<div class="unit-meta">
+									<span class="badge" class:badge-primary={checkpoint.kind !== 'quiz'}>
+										{checkpoint.kind === 'quiz' ? 'GRADED QUIZ' : checkpoint.kind === 'midterm' ? 'MIDTERM EXAM' : 'FINAL EXAM'}
+									</span>
+									{#if cpBest?.passed}
+										<span class="badge badge-success">Passed · {cpBest.finalPercent}%</span>
+									{:else if cpUnlocked}
+										<span class="badge badge-primary">Due Now</span>
+									{:else}
+										<span class="unit-stage">Pass {checkpoint.passPercent}% required</span>
+									{/if}
+								</div>
+								<h3 class="unit-title">
+									<span>{checkpoint.title}</span>
+									<span class="unit-jp">{checkpoint.jp}</span>
+								</h3>
+							</div>
+						</div>
+						<a
+							href={`${base}/exam?id=${checkpoint.id}`}
+							class="btn btn-sm"
+							class:btn-primary={cpUnlocked && !cpBest?.passed}
+						>
+							{#if cpBest?.passed}Retake{:else if cpUnlocked}Take {checkpoint.kind === 'quiz' ? 'Quiz' : 'Exam'} →{:else}Preview{/if}
+						</a>
+					</article>
+				{/if}
 			{/each}
 		</div>
 	</section>
@@ -1333,6 +1400,79 @@
 
 	.accent-num {
 		color: var(--primary);
+	}
+
+	.exam-due-banner {
+		padding: 1.35rem 1.6rem;
+		margin-bottom: 1.25rem;
+		border: 1.5px solid var(--primary);
+		background: color-mix(in srgb, var(--primary-soft) 55%, var(--surface));
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1.25rem;
+		flex-wrap: wrap;
+	}
+
+	.exam-due-banner h2 {
+		font-size: 1.3rem;
+		margin-top: 0.35rem;
+	}
+
+	.exam-due-banner p {
+		font-size: 0.88rem;
+		color: var(--text-secondary);
+		max-width: 58ch;
+		margin-top: 0.2rem;
+	}
+
+	.checkpoint-row {
+		padding: 0.95rem 1.15rem;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		border-style: dashed;
+		border-color: var(--border-strong);
+		background: var(--surface-alt);
+	}
+
+	.checkpoint-row.cp-due {
+		border-style: solid;
+		border-color: var(--primary);
+		background: color-mix(in srgb, var(--primary-soft) 45%, var(--surface));
+	}
+
+	.checkpoint-row.cp-passed {
+		border-style: solid;
+		border-color: var(--success);
+	}
+
+	.cp-icon {
+		width: 1.9rem;
+		height: 1.9rem;
+		border-radius: 6px;
+		background: var(--surface);
+		border: 1px solid var(--border-strong);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.78rem;
+		font-weight: 700;
+		flex-shrink: 0;
+		margin-top: 0.15rem;
+	}
+
+	.checkpoint-row.cp-passed .cp-icon {
+		background: var(--success);
+		border-color: var(--success);
+		color: #fff;
+	}
+
+	.checkpoint-row.cp-due .cp-icon {
+		background: var(--primary);
+		border-color: var(--primary);
+		color: #fff;
 	}
 
 	.next-card {

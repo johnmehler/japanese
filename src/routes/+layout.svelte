@@ -9,7 +9,8 @@
 		{ href: '/', label: 'Path' },
 		{ href: '/letters', label: 'Kana' },
 		{ href: '/vocab', label: 'Vocab' },
-		{ href: '/tutor', label: 'Exam' }
+		{ href: '/tutor', label: 'Tutor' },
+		{ href: '/exam', label: 'Exams' }
 	];
 
 	function isActive(href: string, pathname: string): boolean {

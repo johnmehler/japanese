@@ -1,0 +1,88 @@
+import { json } from '@sveltejs/kit';
+import type { RequestHandler } from './$types';
+import { getAssessmentById } from '$lib/assessments';
+import { FLUENCY_PATH } from '$lib/data/path';
+import { streamTutorResponse } from '$lib/server/aiModel';
+
+interface ExamPayload {
+	assessmentId: string;
+	messages: { role: 'user' | 'assistant'; content: string }[];
+	writtenMissed: { prompt: string; answer: string; wrongInput: string }[];
+	unlockedKanji: string[];
+}
+
+export const POST: RequestHandler = async ({ request }) => {
+	let body: ExamPayload;
+	try {
+		body = (await request.json()) as ExamPayload;
+	} catch {
+		return json({ error: 'Invalid JSON request.' }, { status: 400 });
+	}
+
+	const def = getAssessmentById(body.assessmentId);
+	const coveredUnits = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order))
+		.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`)
+		.join('\n');
+
+	const missedText =
+		Array.isArray(body.writtenMissed) && body.writtenMissed.length > 0
+			? body.writtenMissed
+					.slice(0, 8)
+					.map((m) => `${m.prompt} → ${m.answer} (wrote "${m.wrongInput}")`)
+					.join('; ')
+			: 'None (perfect written section)';
+
+	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
+	const scriptRule =
+		def.unlockAfterUnitOrder <= 7 && unlockedKanji.length === 0
+			? 'SCRIPT RULE: Write ALL Japanese in pure hiragana/katakana ONLY. No kanji.'
+			: `SCRIPT RULE: Unlocked kanji: ${unlockedKanji.join('・') || 'none'}. Use hiragana or furigana in parentheses for any unlearned kanji.`;
+
+	const totalQs = def.socraticQuestionCount || 4;
+
+	const system = `You are a strict university Japanese examiner administering Section II (Oral/Socratic Defense) of:
+**${def.title} (${def.jp})**
+Total exam questions in this section: **${totalQs}**
+
+Syllabus covered:
+${coveredUnits}
+
+Items missed on Section I (Written): ${missedText}
+${scriptRule}
+
+## Strict Formal Examination Rules
+1. Communicate strictly in **English** (Japanese only for target words/sentences).
+2. Zero flattery, zero softening, zero hints. This is a graded exam — do NOT coach the student to the answer.
+3. Ask ONE numbered question at a time ("Question 1 of ${totalQs}: ...", "Question 2 of ${totalQs}: ..."). End immediately after the question.
+4. After the student answers a question, briefly note "Correct." or "Incorrect." (1 sentence max on why if wrong — no lecturing) and IMMEDIATELY ask the next numbered question.
+5. On every incorrect or sloppy answer, append a single-line mistake tag at the end:
+<mistake>{"label":"short item/concept","expected":"correct rule/answer","wrongInput":"student answer"}</mistake>
+6. Test synthesis, production, and edge cases across the covered units (and probe anything they missed in Section I).
+7. Immediately after the student answers **Question ${totalQs} of ${totalQs}**, grade their overall Section II performance strictly on a 0–100 scale (be demanding: 90+ requires sharp precision, <70 if multiple errors), state a concise 2-sentence Examiner Critique, and append this EXACT single-line XML tag at the VERY END:
+<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>`;
+
+	const messages = Array.isArray(body.messages)
+		? body.messages
+				.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+				.map((m) => ({ role: m.role, content: m.content }))
+		: [];
+
+	if (messages.length === 0) {
+		messages.push({
+			role: 'user',
+			content: `Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.`
+		});
+	}
+
+	try {
+		return await streamTutorResponse({
+			system,
+			messages,
+			temperature: 0.35,
+			maxOutputTokens: 360
+		});
+	} catch (err) {
+		const message = err instanceof Error ? err.message : 'Examiner unavailable.';
+		return json({ error: message }, { status: 503 });
+	}
+};
