@@ -1,0 +1,227 @@
+import { generateText } from 'ai';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { json } from '@sveltejs/kit';
+import { env } from '$env/dynamic/private';
+import type { RequestHandler } from './$types';
+import { FLUENCY_PATH, type PathItem } from '$lib/data/path';
+import { getKana } from '$lib/data/kana';
+import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+
+const DIRECT_GOOGLE_MODEL = 'gemini-3.8-flash';
+const GATEWAY_FALLBACK_MODEL = 'google/gemini-2.5-flash-lite';
+
+interface WeakSummary {
+	key: string;
+	label: string;
+	answer: string;
+	correct: number;
+	wrong: number;
+	status: string;
+}
+
+interface NextLessonRequest {
+	currentUnitIndex: number;
+	completedUnitIds: string[];
+	weakKana: WeakSummary[];
+	weakVocab: WeakSummary[];
+	knownKeys: string[];
+	dueItemIds: string[];
+	unlockedKanji: string[];
+}
+
+export interface AdaptiveLessonPlan {
+	title: string;
+	jp: string;
+	teacherNote: string;
+	unitId: string;
+	reviewItems: PathItem[];
+	newItems: PathItem[];
+	socraticBrief: string;
+	generatedBy: 'ai-teacher' | 'local-planner';
+}
+
+function buildKanaPathItem(char: string): PathItem | null {
+	const all = [...getKana('both'), ...getKana('dakuten'), ...getKana('yoon')];
+	const found = all.find((k) => k.char === char);
+	if (!found) return null;
+	const extraAccept: Record<string, string[]> = {
+		shi: ['si'],
+		chi: ['ti'],
+		tsu: ['tu'],
+		fu: ['hu'],
+		wo: ['o'],
+		ji: ['zi', 'di'],
+		zu: ['du']
+	};
+	return {
+		id: `weak-kana:${found.char}`,
+		kind: 'type',
+		category: 'kana',
+		prompt: found.char,
+		answer: found.romaji,
+		acceptedAnswers: [found.romaji, ...(extraAccept[found.romaji] ?? [])],
+		audioText: found.char,
+		hint: `Type the romaji for ${found.char}`
+	};
+}
+
+function buildVocabPathItem(vocabId: string): PathItem | null {
+	const all = [...n5Vocab, ...n4Vocab];
+	const found = all.find((v) => v.id === vocabId);
+	if (!found) return null;
+	const distractors = all
+		.filter((v) => v.id !== found.id && v.meaning !== found.meaning)
+		.sort(() => Math.random() - 0.5)
+		.slice(0, 6)
+		.map((v) => v.meaning);
+	return {
+		id: `weak-vocab:${found.id}`,
+		kind: 'choice',
+		category: 'vocab',
+		prompt: found.kana || found.word,
+		kanjiPrompt: found.word !== found.kana ? found.word : undefined,
+		answer: found.meaning,
+		acceptedAnswers: [found.meaning],
+		audioText: found.kana || found.word,
+		distractors
+	};
+}
+
+function buildLocalFallbackPlan(body: NextLessonRequest): AdaptiveLessonPlan {
+	const unit = FLUENCY_PATH[body.currentUnitIndex] ?? FLUENCY_PATH[0];
+	const knownSet = new Set(body.knownKeys ?? []);
+
+	const reviewItems: PathItem[] = [];
+	const seenPrompts = new Set<string>();
+
+	for (const wk of (body.weakKana ?? []).slice(0, 5)) {
+		const ch = wk.key.replace(/^kana:/, '');
+		const item = buildKanaPathItem(ch);
+		if (item && !seenPrompts.has(item.prompt)) {
+			seenPrompts.add(item.prompt);
+			reviewItems.push(item);
+		}
+	}
+
+	for (const wv of (body.weakVocab ?? []).slice(0, 5)) {
+		const id = wv.key.replace(/^vocab:/, '');
+		const item = buildVocabPathItem(id);
+		if (item && !seenPrompts.has(item.prompt)) {
+			seenPrompts.add(item.prompt);
+			reviewItems.push(item);
+		}
+	}
+
+	// Filter out unit items the user already manually marked Known ✓
+	const unmasteredUnitItems = unit.items.filter((it) => {
+		const mKey = it.category === 'kana' ? `kana:${it.prompt}` : `${it.category}:${it.id}`;
+		return !knownSet.has(mKey) && !seenPrompts.has(it.prompt);
+	});
+	const newItems = unmasteredUnitItems.length > 0 ? unmasteredUnitItems : unit.items;
+
+	const weakSummaryParts: string[] = [];
+	if (body.weakKana.length > 0) {
+		weakSummaryParts.push(`${Math.min(5, body.weakKana.length)} stubborn kana`);
+	}
+	if (body.weakVocab.length > 0) {
+		weakSummaryParts.push(`${Math.min(5, body.weakVocab.length)} missed vocab words`);
+	}
+
+	const teacherNote =
+		weakSummaryParts.length > 0
+			? `We'll start by drilling ${weakSummaryParts.join(' and ')} that haven't stuck yet, then move into Unit ${unit.order}: ${unit.title}.`
+			: `You're clear on recent reviews — let's move straight into Unit ${unit.order}: ${unit.title}.`;
+
+	return {
+		title: `Unit ${unit.order}: ${unit.title}`,
+		jp: unit.jp,
+		teacherNote,
+		unitId: unit.id,
+		reviewItems,
+		newItems,
+		socraticBrief: unit.socraticGoal,
+		generatedBy: 'local-planner'
+	};
+}
+
+export const POST: RequestHandler = async ({ request }) => {
+	let body: NextLessonRequest;
+	try {
+		body = (await request.json()) as NextLessonRequest;
+	} catch {
+		return json({ error: 'Invalid JSON request.' }, { status: 400 });
+	}
+
+	const fallback = buildLocalFallbackPlan(body);
+	const unit = FLUENCY_PATH[body.currentUnitIndex] ?? FLUENCY_PATH[0];
+
+	const weakKanaText =
+		body.weakKana.length > 0
+			? body.weakKana
+					.slice(0, 10)
+					.map((w) => `${w.label} (${w.answer}, ✓${w.correct}/✗${w.wrong})`)
+					.join(', ')
+			: 'None';
+
+	const weakVocabText =
+		body.weakVocab.length > 0
+			? body.weakVocab
+					.slice(0, 10)
+					.map((w) => `${w.label} (${w.answer}, ✓${w.correct}/✗${w.wrong})`)
+					.join(', ')
+			: 'None';
+
+	const prompt = `You are a methodical Japanese teacher planning the learner's very next 5–8 minute lesson.
+
+Learner Profile:
+- Next unit on pathway: Unit ${unit.order} — ${unit.title} (${unit.jp})
+- Unit goal: ${unit.socraticGoal}
+- Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
+- Weak / not-sticking kana: ${weakKanaText}
+- Weak / missed vocab: ${weakVocabText}
+- Already marked Known: ${body.knownKeys.length} items
+- Unlocked kanji: ${body.unlockedKanji.length > 0 ? body.unlockedKanji.join('・') : 'None yet (stay kana-only)'}
+
+Return ONLY valid JSON with these exact 3 fields (no markdown fences):
+{
+  "title": "Short crisp lesson title (4-8 words)",
+  "teacherNote": "1-2 concise, direct sentences telling the learner what we're focusing on and why based on what they missed recently vs. the next unit.",
+  "socraticBrief": "1-2 sentences instructing the Socratic Examiner what specific weak items and unit concepts to test at the end of this lesson (never quiz unlearned vocab meanings in Units 1-5)."
+}`;
+
+	try {
+		const googleKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
+		const model = googleKey
+			? createGoogleGenerativeAI({ apiKey: googleKey })(env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL)
+			: GATEWAY_FALLBACK_MODEL;
+
+		const { text } = await generateText({
+			model,
+			prompt,
+			temperature: 0.3,
+			maxOutputTokens: 220,
+			providerOptions: googleKey
+				? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
+				: { google: { thinkingConfig: { thinkingBudget: 0 } } }
+		});
+
+		const cleaned = text.replace(/```json|```/g, '').trim();
+		const parsed = JSON.parse(cleaned) as {
+			title?: string;
+			teacherNote?: string;
+			socraticBrief?: string;
+		};
+
+		const plan: AdaptiveLessonPlan = {
+			...fallback,
+			title: parsed.title?.trim() || fallback.title,
+			teacherNote: parsed.teacherNote?.trim() || fallback.teacherNote,
+			socraticBrief: parsed.socraticBrief?.trim() || fallback.socraticBrief,
+			generatedBy: 'ai-teacher'
+		};
+
+		return json(plan);
+	} catch {
+		return json(fallback);
+	}
+};

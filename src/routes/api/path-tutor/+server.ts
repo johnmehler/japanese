@@ -9,6 +9,9 @@ interface PathTutorPayload {
 	missedItems: { prompt: string; answer: string }[];
 	completedUnitIds: string[];
 	unlockedKanji?: string[];
+	socraticBrief?: string;
+	weakKana?: string[];
+	weakVocab?: string[];
 	isTestOut?: boolean;
 }
 
@@ -49,12 +52,28 @@ export const POST: RequestHandler = async ({ request }) => {
 			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
 			: 'SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Never quiz the learner on unlearned words.';
 
+	const teacherFocus = body.socraticBrief?.trim()
+		? `Teacher's Adaptive Brief for this lesson: ${body.socraticBrief.trim()}`
+		: '';
+	const weakProfile = [
+		Array.isArray(body.weakKana) && body.weakKana.length > 0
+			? `Recently struggling kana: ${body.weakKana.slice(0, 8).join(', ')}`
+			: '',
+		Array.isArray(body.weakVocab) && body.weakVocab.length > 0
+			? `Recently struggling vocab: ${body.weakVocab.slice(0, 8).join(', ')}`
+			: ''
+	]
+		.filter(Boolean)
+		.join('\n');
+
 	const system = `You are the Jane Street Socratic Tutor running a focused Mastery Check for:
 **Unit ${unit.order}: ${unit.title} (${unit.jp})**
 Goal: ${unit.socraticGoal}
 Key concepts: ${unit.socraticConcepts.join(' | ')}
 Items just drilled in SRS: ${sampleItems}
 Items the learner struggled with in today's drill: ${missedList}
+${teacherFocus}
+${weakProfile}
 ${kanjiPolicy}
 ${scopePolicy}
 ${priorUnits ? `Recently mastered units (weave in 1 quick interleaved review check if helpful): ${priorUnits}` : ''}

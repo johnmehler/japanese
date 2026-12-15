@@ -21,8 +21,12 @@
 		loadMasteryMap,
 		recordAttempt,
 		setManualStatus,
+		weaknessScore,
 		type MasteryMap
 	} from '$lib/masteryStore';
+	import { getKana } from '$lib/data/kana';
+	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+	import type { AdaptiveLessonPlan } from './api/next-lesson/+server';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
 
@@ -42,6 +46,8 @@
 
 	// Active session state
 	let sessionUnit = $state<PathUnit>(FLUENCY_PATH[0]);
+	let activePlan = $state<AdaptiveLessonPlan | null>(null);
+	let planningLesson = $state(false);
 	let isTestOut = $state(false);
 	let drillQueue = $state<PathItem[]>([]);
 	let currentItem = $state<PathItem | null>(null);
@@ -115,8 +121,126 @@
 		screen = 'home';
 	}
 
-	// Start the unified 3-phase guided session
+	function gatherWeakProfile() {
+		const allKana = [...getKana('both'), ...getKana('dakuten'), ...getKana('yoon')];
+		const kanaLookup = new Map(allKana.map((k) => [k.char, k.romaji]));
+		const allVocab = [...n5Vocab, ...n4Vocab];
+		const vocabLookup = new Map(allVocab.map((v) => [v.id, v]));
+
+		const weakKana = Object.entries(mastery)
+			.filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r))
+			.sort(([, a], [, b]) => weaknessScore(b) - weaknessScore(a))
+			.slice(0, 10)
+			.map(([k, r]) => {
+				const ch = k.slice(5);
+				return {
+					key: k,
+					label: ch,
+					answer: kanaLookup.get(ch) ?? '',
+					correct: r.correct,
+					wrong: r.wrong,
+					status: r.status
+				};
+			});
+
+		const weakVocab = Object.entries(mastery)
+			.filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r))
+			.sort(([, a], [, b]) => weaknessScore(b) - weaknessScore(a))
+			.slice(0, 10)
+			.map(([k, r]) => {
+				const id = k.slice(6);
+				const v = vocabLookup.get(id);
+				return {
+					key: k,
+					label: v ? v.kana || v.word : id,
+					answer: v?.meaning ?? '',
+					correct: r.correct,
+					wrong: r.wrong,
+					status: r.status
+				};
+			});
+
+		const knownKeys = Object.entries(mastery)
+			.filter(([, r]) => r.status === 'known')
+			.map(([k]) => k);
+
+		return { weakKana, weakVocab, knownKeys };
+	}
+
+	async function startAdaptiveNextLesson() {
+		if (planningLesson) return;
+		planningLesson = true;
+		try {
+			const { weakKana, weakVocab, knownKeys } = gatherWeakProfile();
+			const completedIds = FLUENCY_PATH.filter(
+				(u) => (progress.unitMastery[u.id] ?? 0) >= 4
+			).map((u) => u.id);
+
+			const res = await fetch(`${base}/api/next-lesson`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					currentUnitIndex: progress.currentUnitIndex,
+					completedUnitIds: completedIds,
+					weakKana,
+					weakVocab,
+					knownKeys,
+					dueItemIds: dueItems.map((d) => d.id),
+					unlockedKanji: [...unlockedKanji]
+				})
+			});
+
+			if (res.ok) {
+				const plan = (await res.json()) as AdaptiveLessonPlan;
+				activePlan = plan;
+				const unit = FLUENCY_PATH.find((u) => u.id === plan.unitId) ?? currentUnit;
+				launchSessionWithPlan(unit, plan);
+				return;
+			}
+		} catch {
+			// Fall back to direct unit start
+		} finally {
+			planningLesson = false;
+		}
+		activePlan = null;
+		startGuidedSession(currentUnit, false);
+	}
+
+	function launchSessionWithPlan(unit: PathUnit, plan: AdaptiveLessonPlan) {
+		sessionUnit = unit;
+		isTestOut = false;
+		missedInSession = [];
+		checkPassed = null;
+		socraticMsgs = [];
+		offlineSocratic = false;
+		offlineIdx = 0;
+		offlineTries = 0;
+
+		// Combine teacher's weak-item reviews + due SM-2 reviews (deduplicated)
+		const seen = new Set<string>();
+		const combinedReviews: PathItem[] = [];
+		for (const item of [...plan.reviewItems, ...getDueReviewItems(progress, 8)]) {
+			if (!seen.has(item.prompt)) {
+				seen.add(item.prompt);
+				combinedReviews.push(item);
+			}
+		}
+
+		if (combinedReviews.length > 0) {
+			drillQueue = shuffle(combinedReviews.slice(0, 12));
+			phaseTotal = drillQueue.length;
+			phaseDone = 0;
+			screen = 'reviews';
+			loadNextDrillItem();
+		} else {
+			screen = 'preview';
+			preloadJapaneseAudio(plan.newItems.map((i) => i.audioText));
+		}
+	}
+
+	// Start the unified 3-phase guided session for a specific unit
 	function startGuidedSession(unit: PathUnit = currentUnit, testOut = false) {
+		activePlan = null;
 		sessionUnit = unit;
 		isTestOut = testOut;
 		missedInSession = [];
@@ -145,8 +269,10 @@
 	}
 
 	function startNewMaterialDrill() {
-		drillQueue = shuffle(sessionUnit.items);
-		phaseTotal = sessionUnit.items.length;
+		const itemsToDrill =
+			activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items;
+		drillQueue = shuffle(itemsToDrill);
+		phaseTotal = itemsToDrill.length;
 		phaseDone = 0;
 		screen = 'drill';
 		loadNextDrillItem();
@@ -381,6 +507,7 @@
 				(u) => (progress.unitMastery[u.id] ?? 0) >= 4
 			).map((u) => u.id);
 
+			const { weakKana, weakVocab } = gatherWeakProfile();
 			const res = await fetch(`${base}/api/path-tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -390,6 +517,9 @@
 					missedItems: missedInSession,
 					completedUnitIds: completedIds,
 					unlockedKanji: [...unlockedKanji],
+					socraticBrief: activePlan?.socraticBrief,
+					weakKana: weakKana.map((w) => `${w.label} (${w.answer})`),
+					weakVocab: weakVocab.map((w) => `${w.label} (${w.answer})`),
 					isTestOut
 				})
 			});
@@ -564,14 +694,16 @@
 			<button
 				type="button"
 				class="btn btn-primary btn-xl"
-				onclick={() => startGuidedSession(currentUnit, false)}
+				onclick={startAdaptiveNextLesson}
+				disabled={planningLesson}
 			>
-				Start Session →
+				{planningLesson ? 'Preparing your lesson…' : 'Next Lesson →'}
 			</button>
 			<button
 				type="button"
 				class="btn"
 				onclick={() => startGuidedSession(currentUnit, true)}
+				disabled={planningLesson}
 			>
 				Already know this? Test out
 			</button>
@@ -698,17 +830,25 @@
 		<span class="mono session-unit-tag">{sessionUnit.jp}</span>
 	</div>
 
+	{#if activePlan?.teacherNote}
+		<div class="teacher-note card">
+			<span class="teacher-tag">Teacher</span>
+			<p>{activePlan.teacherNote}</p>
+		</div>
+	{/if}
+
 	{#if screen === 'preview'}
+		{@const previewItems = activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items}
 		<section class="preview-card card">
 			<span class="badge badge-primary">Step 2 of 3 · Preview New Material</span>
-			<h1 class="jp-serif">Unit {sessionUnit.order}: {sessionUnit.title}</h1>
+			<h1 class="jp-serif">{activePlan?.title ?? `Unit ${sessionUnit.order}: ${sessionUnit.title}`}</h1>
 			<p class="key-point">{sessionUnit.keyPoint}</p>
 			<p class="preview-instruction">
 				Click any card below to hear it. When you’ve glanced through them, start the quick active-recall drill.
 			</p>
 
 			<div class="preview-grid">
-				{#each sessionUnit.items as item}
+				{#each previewItems as item}
 					{@const disp = resolveItemDisplay(item, unlockedKanji, progress.showKanjiPeek)}
 					<button
 						type="button"
@@ -730,7 +870,7 @@
 
 			<div class="preview-footer">
 				<button type="button" class="btn btn-primary btn-xl" onclick={startNewMaterialDrill}>
-					Start Active Recall Drill ({sessionUnit.items.length} items) →
+					Start Active Recall Drill ({previewItems.length} items) →
 				</button>
 				<button type="button" class="btn btn-ghost" onclick={enterSocraticPhase}>
 					Skip straight to Socratic Check
@@ -906,9 +1046,10 @@
 							<button
 								type="button"
 								class="btn btn-primary"
-								onclick={() => startGuidedSession(FLUENCY_PATH[progress.currentUnitIndex], false)}
+								onclick={startAdaptiveNextLesson}
+								disabled={planningLesson}
 							>
-								Start Unit {FLUENCY_PATH[progress.currentUnitIndex].order} →
+								{planningLesson ? 'Preparing…' : 'Next Lesson →'}
 							</button>
 						{/if}
 					</div>
@@ -1313,6 +1454,26 @@
 	}
 
 	/* Active session shell */
+	.teacher-note {
+		padding: 0.85rem 1.15rem;
+		margin-bottom: 1rem;
+		display: flex;
+		align-items: baseline;
+		gap: 0.75rem;
+		border-left: 3px solid var(--primary);
+		background: var(--surface);
+		font-size: 0.94rem;
+	}
+
+	.teacher-tag {
+		font-size: 0.72rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--primary);
+		flex-shrink: 0;
+	}
+
 	.session-topbar {
 		display: flex;
 		align-items: center;
