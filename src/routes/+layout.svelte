@@ -5,11 +5,10 @@
 
 	let { children } = $props();
 
-	const secondaryLinks = [
-		{ href: '/tutor', label: 'Free Tutor' },
-		{ href: '/letters', label: 'Kana' },
-		{ href: '/vocab', label: 'Vocab' },
-		{ href: '/kanji', label: 'Kanji' }
+	const modeLinks = [
+		{ href: '/letters', label: '1. Kana' },
+		{ href: '/vocab', label: '2. Vocab' },
+		{ href: '/tutor', label: '3. Socratic Exam' }
 	];
 
 	function isActive(href: string, pathname: string): boolean {
@@ -36,9 +35,8 @@
 				</a>
 			</div>
 
-			<nav class="secondary-nav" aria-label="Free Practice">
-				<span class="nav-label">Free Practice:</span>
-				{#each secondaryLinks as item}
+			<nav class="secondary-nav" aria-label="Study Modes">
+				{#each modeLinks as item}
 					<a
 						href={`${base}${item.href}`}
 						class="nav-link"
@@ -149,16 +147,10 @@
 		flex-wrap: wrap;
 	}
 
-	.nav-label {
-		font-size: 0.72rem;
-		color: var(--text-muted);
-		margin-right: 0.25rem;
-	}
-
 	.nav-link {
-		padding: 0.34rem 0.62rem;
+		padding: 0.42rem 0.78rem;
 		border-radius: var(--radius-sm);
-		font-size: 0.8rem;
+		font-size: 0.88rem;
 		font-weight: 500;
 		color: var(--text-secondary);
 		border: 1px solid transparent;
@@ -185,9 +177,6 @@
 	}
 
 	@media (max-width: 640px) {
-		.nav-label {
-			display: none;
-		}
 		.topbar-inner {
 			padding: 0.6rem 0.9rem;
 		}

@@ -1,32 +1,44 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import { n4Vocab, n5Vocab, isReadingCorrect, type VocabItem } from '$lib/data/vocab';
+	import {
+		countByStatus,
+		getRecord,
+		isWeakOrFlagged,
+		loadMasteryMap,
+		recordAttempt,
+		setManualStatus,
+		weaknessScore,
+		type MasteryMap
+	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
 
 	type Level = 'n5' | 'n4';
-	type Mode = 'browse' | 'test';
-	type StudyMode = 'all' | 'missed';
-	type TestType = 'reading' | 'meaning';
+	type Mode = 'browse' | 'grind';
+	type GrindMode = 'weak' | 'unmastered' | 'endless';
+	type ListFilter = 'all' | 'weak' | 'known' | 'unseen';
+	type QuizFormat = 'meaning' | 'reading' | 'mixed';
 
 	interface TestQuestion {
 		item: VocabItem;
-		type: TestType;
+		type: 'meaning' | 'reading';
 		choices?: string[];
 	}
 
-	interface VocabProgress {
-		points: number;
-		isMissed: boolean;
-	}
-
+	let mastery = $state<MasteryMap>({});
 	let selectedLevel = $state<Level>('n5');
 	let selectedUnit = $state<number | 'all'>(1);
+	let listFilter = $state<ListFilter>('all');
 	let search = $state('');
+	let showKanji = $state(false);
 	let mode = $state<Mode>('browse');
-	let studyMode = $state<StudyMode>('all');
+	let grindMode = $state<GrindMode>('weak');
+	let quizFormat = $state<QuizFormat>('meaning');
 
-	// Test state
+	// Grind state
 	let queue = $state<TestQuestion[]>([]);
+	let sessionHits = $state<Record<string, number>>({});
 	let current = $state<TestQuestion | null>(null);
 	let input = $state('');
 	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
@@ -35,13 +47,32 @@
 	let testCorrect = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
 
+	onMount(() => {
+		mastery = loadMasteryMap();
+	});
+
+	function vocabKey(id: string): string {
+		return `vocab:${id}`;
+	}
+
 	let levelVocab = $derived(selectedLevel === 'n4' ? n4Vocab : n5Vocab);
 	let maxUnit = $derived(Math.max(1, ...levelVocab.map((v) => v.unit)));
 	let unitNumbers = $derived(Array.from({ length: maxUnit }, (_, i) => i + 1));
 
+	let unitVocab = $derived(
+		selectedUnit === 'all' ? levelVocab : levelVocab.filter((v) => v.unit === selectedUnit)
+	);
+
+	let counts = $derived(countByStatus(mastery, unitVocab.map((v) => vocabKey(v.id))));
+
 	let filteredVocab = $derived(
-		levelVocab.filter((v) => {
-			if (selectedUnit !== 'all' && v.unit !== selectedUnit) return false;
+		unitVocab.filter((v) => {
+			const rec = getRecord(mastery, vocabKey(v.id));
+			if (listFilter === 'weak' && !isWeakOrFlagged(rec)) return false;
+			if (listFilter === 'known' && rec.status !== 'known') return false;
+			if (listFilter === 'unseen' && rec.status !== 'unseen' && rec.status !== 'learning')
+				return false;
+
 			if (!search.trim()) return true;
 			const q = search.trim().toLowerCase();
 			return (
@@ -53,38 +84,6 @@
 		})
 	);
 
-	function progressKey(level: Level): string {
-		return `vocab:levels:${level}`;
-	}
-
-	function loadProgress(level: Level): Record<string, VocabProgress> {
-		if (typeof localStorage === 'undefined') return {};
-		try {
-			const raw = localStorage.getItem(progressKey(level));
-			return raw ? JSON.parse(raw) : {};
-		} catch {
-			return {};
-		}
-	}
-
-	function saveProgress(level: Level, progress: Record<string, VocabProgress>) {
-		if (typeof localStorage === 'undefined') return;
-		localStorage.setItem(progressKey(level), JSON.stringify(progress));
-	}
-
-	function recordResult(id: string, correct: boolean) {
-		const progress = loadProgress(selectedLevel);
-		const prev = progress[id] ?? { points: 0, isMissed: false };
-		if (studyMode === 'all') {
-			if (correct) prev.points = Math.min(6, prev.points + 1);
-			else prev.isMissed = true;
-		} else if (correct) {
-			prev.isMissed = false;
-		}
-		progress[id] = prev;
-		saveProgress(selectedLevel, progress);
-	}
-
 	function shuffle<T>(arr: T[]): T[] {
 		const copy = [...arr];
 		for (let i = copy.length - 1; i > 0; i--) {
@@ -94,34 +93,84 @@
 		return copy;
 	}
 
-	function startTest(modeChoice: StudyMode) {
-		studyMode = modeChoice;
-		const progress = loadProgress(selectedLevel);
-		const base =
-			selectedUnit === 'all' ? levelVocab : levelVocab.filter((v) => v.unit === selectedUnit);
-		const pool =
-			modeChoice === 'missed'
-				? base.filter((v) => progress[v.id]?.isMissed)
-				: base;
-		const chosen = shuffle(pool.length > 0 ? pool : base).slice(0, 20);
+	function displayPrompt(item: VocabItem): string {
+		return showKanji ? item.word : item.kana || item.word;
+	}
 
-		const questions: TestQuestion[] = chosen.map((item) => {
-			const type: TestType = Math.random() < 0.5 ? 'meaning' : 'reading';
-			if (type === 'meaning') {
-				const distractors = shuffle(
-					levelVocab.filter((v) => v.id !== item.id).map((v) => v.meaning)
-				)
-					.filter((m, idx, arr) => m !== item.meaning && arr.indexOf(m) === idx)
-					.slice(0, 3);
-				return { item, type, choices: shuffle([item.meaning, ...distractors]) };
-			}
-			return { item, type };
+	function toggleStatus(id: string, status: 'known' | 'flagged') {
+		mastery = setManualStatus(mastery, vocabKey(id), status);
+	}
+
+	function makeQuestion(item: VocabItem): TestQuestion {
+		const type: 'meaning' | 'reading' =
+			quizFormat === 'mixed'
+				? Math.random() < 0.65
+					? 'meaning'
+					: 'reading'
+				: quizFormat;
+		if (type === 'meaning') {
+			const distractors = shuffle(
+				levelVocab.filter((v) => v.id !== item.id).map((v) => v.meaning)
+			)
+				.filter((m, idx, arr) => m !== item.meaning && arr.indexOf(m) === idx)
+				.slice(0, 3);
+			return { item, type, choices: shuffle([item.meaning, ...distractors]) };
+		}
+		return { item, type };
+	}
+
+	function pickWeightedNext(pool: VocabItem[], avoidId?: string): VocabItem {
+		const candidates = pool.length > 1 ? pool.filter((v) => v.id !== avoidId) : pool;
+		const weights = candidates.map((v) => {
+			const rec = getRecord(mastery, vocabKey(v.id));
+			if (rec.status === 'flagged') return 7;
+			if (isWeakOrFlagged(rec)) return 5;
+			if (rec.status === 'unseen' || rec.status === 'learning') return 3;
+			return 1;
 		});
+		const totalW = weights.reduce((a, b) => a + b, 0);
+		let r = Math.random() * totalW;
+		for (let i = 0; i < candidates.length; i++) {
+			r -= weights[i];
+			if (r <= 0) return candidates[i];
+		}
+		return candidates[0];
+	}
 
-		queue = questions;
+	function startGrind(modeChoice: GrindMode) {
+		grindMode = modeChoice;
+		let pool: VocabItem[] = [];
+
+		if (modeChoice === 'weak') {
+			pool = unitVocab
+				.filter((v) => isWeakOrFlagged(getRecord(mastery, vocabKey(v.id))))
+				.sort(
+					(a, b) =>
+						weaknessScore(getRecord(mastery, vocabKey(b.id))) -
+						weaknessScore(getRecord(mastery, vocabKey(a.id)))
+				);
+			if (pool.length === 0) {
+				pool = unitVocab.filter((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known');
+			}
+		} else if (modeChoice === 'unmastered') {
+			pool = unitVocab.filter((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known');
+		} else {
+			pool = unitVocab;
+		}
+
+		if (pool.length === 0) pool = unitVocab;
+
+		if (modeChoice === 'endless') {
+			queue = [makeQuestion(pickWeightedNext(pool))];
+		} else {
+			const batch = shuffle(pool).slice(0, 15);
+			queue = batch.map(makeQuestion);
+		}
+
+		sessionHits = {};
 		testTotal = 0;
 		testCorrect = 0;
-		mode = 'test';
+		mode = 'grind';
 		loadQuestion();
 	}
 
@@ -141,8 +190,7 @@
 
 	function submitReading() {
 		if (!current || feedback !== 'none' || !input.trim()) return;
-		const ok = isReadingCorrect(input, current.item.kana, current.item.romaji);
-		finishAnswer(ok);
+		finishAnswer(isReadingCorrect(input, current.item.kana, current.item.romaji));
 	}
 
 	function pickMeaning(choice: string) {
@@ -155,37 +203,92 @@
 		if (!current) return;
 		feedback = ok ? 'correct' : 'wrong';
 		testTotal += 1;
-		if (ok) testCorrect += 1;
-		recordResult(current.item.id, ok);
+		if (ok) {
+			testCorrect += 1;
+			sessionHits = {
+				...sessionHits,
+				[current.item.id]: (sessionHits[current.item.id] ?? 0) + 1
+			};
+		} else {
+			sessionHits = { ...sessionHits, [current.item.id]: 0 };
+		}
+		mastery = recordAttempt(mastery, vocabKey(current.item.id), ok);
 		speakJapanese(current.item.kana || current.item.word);
 		if (ok) {
-			setTimeout(() => advance(), 550);
+			setTimeout(() => advance(), 460);
 		}
 	}
 
 	function advance() {
 		if (!current) return;
-		const rest = queue.slice(1);
-		if (feedback === 'wrong') {
-			rest.splice(Math.min(3, rest.length), 0, current);
+		const finished = current;
+
+		if (grindMode === 'endless') {
+			const next = makeQuestion(pickWeightedNext(unitVocab, finished.item.id));
+			queue = feedback === 'wrong' ? [next, makeQuestion(finished.item)] : [next];
+			loadQuestion();
+			return;
 		}
+
+		const rest = queue.slice(1);
+		const requiredHits = grindMode === 'weak' ? 2 : 1;
+		const hits = sessionHits[finished.item.id] ?? 0;
+
+		if (feedback === 'wrong') {
+			rest.splice(Math.min(2, rest.length), 0, makeQuestion(finished.item));
+		} else if (hits < requiredHits) {
+			rest.splice(Math.min(3, rest.length), 0, makeQuestion(finished.item));
+		}
+
 		queue = rest;
 		loadQuestion();
 	}
 
+	function markCurrentKnownAndSkip() {
+		if (!current) return;
+		mastery = setManualStatus(mastery, vocabKey(current.item.id), 'known');
+		queue = queue.slice(1);
+		if (grindMode === 'endless' && queue.length === 0) {
+			queue = [makeQuestion(pickWeightedNext(unitVocab, current.item.id))];
+		}
+		loadQuestion();
+	}
+
+	function flagCurrentWeak() {
+		if (!current) return;
+		mastery = setManualStatus(mastery, vocabKey(current.item.id), 'flagged');
+	}
+
+	function handleKey(e: KeyboardEvent) {
+		if (mode !== 'grind' || !current) return;
+		if (e.key === 'Enter' && feedback === 'wrong') {
+			e.preventDefault();
+			advance();
+		}
+		if (current.type === 'meaning' && current.choices && feedback === 'none') {
+			const idx = Number(e.key) - 1;
+			if (idx >= 0 && idx < current.choices.length) {
+				e.preventDefault();
+				pickMeaning(current.choices[idx]);
+			}
+		}
+	}
+
 	function tutorLink(item: VocabItem): string {
-		const prompt = `Drill me Socratically on the word ${item.word} (${item.kana} — "${item.meaning}"): make me use it in a natural Japanese sentence with the right particles and contrast it with a near-synonym or common mistake.`;
+		const prompt = `Test me Socratically on ${item.kana} (${item.meaning}) — make me use it in a short Japanese sentence with the right particles.`;
 		return `${base}/tutor?stage=vocab-context&prompt=${encodeURIComponent(prompt)}`;
 	}
 </script>
 
+<svelte:window onkeydown={handleKey} />
+
 <div class="lab-header">
 	<div>
-		<span class="badge badge-indigo">Stage 5 Companion Lab</span>
-		<h1 class="jp-serif">JLPT Vocabulary SRS <span class="sub-jp">語彙</span></h1>
+		<span class="badge badge-primary">2 · Vocab Grinder (Core Priority)</span>
+		<h1>JLPT Vocabulary Grinding <span class="sub-jp">語彙</span></h1>
 		<p class="lab-desc">
-			{n5Vocab.length} JLPT N5 + {n4Vocab.length} JLPT N4 words with unit progression, audio
-			pronunciation, and one-click Socratic nuance drills.
+			{n5Vocab.length} N5 + {n4Vocab.length} N4 words. Track every word you get right or wrong,
+			mark what you know vs. don't know, and grind stubborn words on repeat.
 		</p>
 	</div>
 
@@ -196,24 +299,48 @@
 			class:btn-primary={mode === 'browse'}
 			onclick={() => (mode = 'browse')}
 		>
-			Word List
+			Word List & Mark
+		</button>
+		<button
+			type="button"
+			class="btn btn-primary"
+			onclick={() => startGrind('weak')}
+		>
+			Grind Don't Know ({counts.weak}) →
 		</button>
 		<button
 			type="button"
 			class="btn"
-			class:btn-primary={mode === 'test' && studyMode === 'all'}
-			onclick={() => startTest('all')}
+			onclick={() => startGrind('unmastered')}
 		>
-			Quiz Unit
+			Grind Batch (15)
 		</button>
 		<button
 			type="button"
 			class="btn"
-			class:btn-primary={mode === 'test' && studyMode === 'missed'}
-			onclick={() => startTest('missed')}
+			onclick={() => startGrind('endless')}
 		>
-			Review Missed
+			Endless Grind
 		</button>
+	</div>
+</div>
+
+<div class="stats-strip">
+	<div class="stat-pill known">
+		<span>Know ✓</span>
+		<strong>{counts.known}</strong>
+	</div>
+	<div class="stat-pill weak">
+		<span>Don't Know ✗</span>
+		<strong>{counts.weak}</strong>
+	</div>
+	<div class="stat-pill learning">
+		<span>In Progress</span>
+		<strong>{counts.learning}</strong>
+	</div>
+	<div class="stat-pill unseen">
+		<span>Unseen</span>
+		<strong>{counts.unseen}</strong>
 	</div>
 </div>
 
@@ -256,22 +383,87 @@
 				<option value={u}>Unit {u}</option>
 			{/each}
 		</select>
+
+		<button
+			type="button"
+			class="chip"
+			class:active={showKanji}
+			onclick={() => (showKanji = !showKanji)}
+			title="Toggle between kana-first and kanji display"
+		>
+			{showKanji ? 'Kanji: Shown' : 'Kana First'}
+		</button>
 	</div>
 
-	{#if mode === 'browse'}
-		<input
-			type="search"
-			class="search-input"
-			bind:value={search}
-			placeholder="Search kanji, kana, romaji, or English…"
-		/>
-	{/if}
+	<div class="ctrl-group">
+		{#if mode === 'browse'}
+			<input
+				type="search"
+				class="search-input"
+				bind:value={search}
+				placeholder="Search kana, kanji, romaji, or English…"
+			/>
+		{:else}
+			<div class="dir-toggle" role="group" aria-label="Quiz Format">
+				<button
+					type="button"
+					class:active={quizFormat === 'meaning'}
+					onclick={() => {
+						quizFormat = 'meaning';
+						startGrind(grindMode);
+					}}
+				>
+					Meaning
+				</button>
+				<button
+					type="button"
+					class:active={quizFormat === 'reading'}
+					onclick={() => {
+						quizFormat = 'reading';
+						startGrind(grindMode);
+					}}
+				>
+					Reading
+				</button>
+				<button
+					type="button"
+					class:active={quizFormat === 'mixed'}
+					onclick={() => {
+						quizFormat = 'mixed';
+						startGrind(grindMode);
+					}}
+				>
+					Mixed
+				</button>
+			</div>
+		{/if}
+	</div>
 </div>
 
 {#if mode === 'browse'}
+	<div class="filter-bar">
+		<div class="ctrl-group">
+			<button type="button" class="chip" class:active={listFilter === 'all'} onclick={() => (listFilter = 'all')}>
+				All ({unitVocab.length})
+			</button>
+			<button type="button" class="chip" class:active={listFilter === 'weak'} onclick={() => (listFilter = 'weak')}>
+				Don't Know / Missed ({counts.weak})
+			</button>
+			<button type="button" class="chip" class:active={listFilter === 'known'} onclick={() => (listFilter = 'known')}>
+				Known ✓ ({counts.known})
+			</button>
+			<button type="button" class="chip" class:active={listFilter === 'unseen'} onclick={() => (listFilter = 'unseen')}>
+				Unseen / Learning ({counts.unseen + counts.learning})
+			</button>
+		</div>
+	</div>
+
 	<div class="vocab-list">
-		{#each filteredVocab.slice(0, 80) as item (item.id)}
-			<article class="vocab-row card">
+		{#each filteredVocab.slice(0, 100) as item (item.id)}
+			{@const rec = getRecord(mastery, vocabKey(item.id))}
+			{@const isKnown = rec.status === 'known'}
+			{@const isWeak = isWeakOrFlagged(rec)}
+			<article class="vocab-row card" class:is-known={isKnown} class:is-weak={isWeak}>
 				<div class="vocab-main">
 					<button
 						type="button"
@@ -283,40 +475,89 @@
 					</button>
 					<div>
 						<div class="vocab-word-line">
-							<strong class="vocab-word jp-serif">{item.word}</strong>
-							{#if item.kana && item.kana !== item.word}
+							<strong class="vocab-word">{displayPrompt(item)}</strong>
+							{#if showKanji && item.kana && item.kana !== item.word}
 								<span class="vocab-kana">{item.kana}</span>
+							{:else if !showKanji && item.word !== item.kana}
+								<span class="vocab-kanji-muted">{item.word}</span>
 							{/if}
-							<span class="vocab-romaji mono">{item.romaji}</span>
+							{#if rec.correct > 0 || rec.wrong > 0}
+								<span class="row-record mono">
+									<span class="ok-c">✓{rec.correct}</span>
+									<span class="bad-c">✗{rec.wrong}</span>
+								</span>
+							{/if}
 						</div>
 						<p class="vocab-meaning">{item.meaning}</p>
 					</div>
 				</div>
 
-				<a href={tutorLink(item)} class="btn btn-sm">Socratic Drill →</a>
+				<div class="row-actions">
+					<button
+						type="button"
+						class="mark-pill know"
+						class:active={isKnown}
+						onclick={() => toggleStatus(item.id, 'known')}
+					>
+						✓ Know
+					</button>
+					<button
+						type="button"
+						class="mark-pill flag"
+						class:active={isWeak}
+						onclick={() => toggleStatus(item.id, 'flagged')}
+					>
+						✗ Don't Know
+					</button>
+					<a href={tutorLink(item)} class="btn btn-ghost btn-sm">Exam →</a>
+				</div>
 			</article>
 		{/each}
-		{#if filteredVocab.length > 80}
+		{#if filteredVocab.length === 0}
+			<p class="more-note">No words match this filter.</p>
+		{:else if filteredVocab.length > 100}
 			<p class="more-note">
-				Showing first 80 of {filteredVocab.length} words. Filter by unit or search to narrow down.
+				Showing first 100 of {filteredVocab.length} words. Filter by unit or search to narrow down.
 			</p>
 		{/if}
 	</div>
 {:else}
 	<section class="quiz-card card">
 		{#if current}
+			{@const rec = getRecord(mastery, vocabKey(current.item.id))}
 			<div class="quiz-top">
 				<span class="badge badge-primary">
-					{selectedLevel.toUpperCase()} · {current.type === 'reading' ? 'Type Reading' : 'Pick Meaning'}
+					{selectedLevel.toUpperCase()} ·
+					{grindMode === 'endless'
+						? 'ENDLESS GRIND'
+						: grindMode === 'weak'
+							? "DON'T KNOW GRIND (2× to clear)"
+							: 'BATCH GRIND'}
 				</span>
 				<span class="mono quiz-score">
-					{testCorrect}/{testTotal} · {queue.length} left
+					{testCorrect}/{testTotal} reps
+					{#if grindMode !== 'endless'}· {queue.length} left{/if}
 				</span>
 			</div>
 
+			<div class="card-record-bar">
+				<span class="mono">
+					History: <strong class="ok-c">✓{rec.correct}</strong> /
+					<strong class="bad-c">✗{rec.wrong}</strong>
+				</span>
+				<div class="card-mark-btns">
+					<button type="button" class="btn btn-xs" onclick={markCurrentKnownAndSkip}>
+						✓ I know this
+					</button>
+					<button type="button" class="btn btn-xs" onclick={flagCurrentWeak}>
+						✗ Flag Don't Know
+					</button>
+				</div>
+			</div>
+
 			<div class="quiz-prompt">
-				<div class="big-word jp-serif">{current.item.word}</div>
-				{#if current.type === 'meaning' && current.item.kana !== current.item.word}
+				<div class="big-word">{displayPrompt(current.item)}</div>
+				{#if showKanji && current.type === 'meaning' && current.item.kana !== current.item.word}
 					<p class="sub-reading">{current.item.kana}</p>
 				{/if}
 				<button
@@ -349,7 +590,7 @@
 				</form>
 			{:else if current.choices}
 				<div class="choice-grid">
-					{#each current.choices as ch}
+					{#each current.choices as ch, i}
 						<button
 							type="button"
 							class="choice-btn"
@@ -358,7 +599,8 @@
 							onclick={() => pickMeaning(ch)}
 							disabled={feedback !== 'none'}
 						>
-							{ch}
+							<span class="choice-idx mono">{i + 1}</span>
+							<span>{ch}</span>
 						</button>
 					{/each}
 				</div>
@@ -367,21 +609,29 @@
 			{#if feedback === 'wrong'}
 				<div class="wrong-box">
 					<div>
-						<strong class="jp-serif">{current.item.word}</strong> ({current.item.kana} ·
-						<span class="mono">{current.item.romaji}</span>) — {current.item.meaning}
+						<strong>{current.item.kana}</strong>
+						{#if current.item.word !== current.item.kana}({current.item.word}){/if}
+						— <strong>{current.item.meaning}</strong>
 					</div>
-					<button type="button" class="btn btn-primary btn-sm" onclick={advance}>Next →</button>
+					<button type="button" class="btn btn-primary btn-sm" onclick={advance}>
+						Next (Enter) →
+					</button>
 				</div>
 			{/if}
 		{:else}
 			<div class="done-box">
-				<h2 class="jp-serif">Vocabulary Quiz Complete!</h2>
-				<p>Score: {testCorrect}/{testTotal}</p>
+				<h2>Vocab Grind Complete!</h2>
+				<p>Score: {testCorrect}/{testTotal} reps</p>
 				<div class="done-actions">
-					<button type="button" class="btn btn-primary" onclick={() => startTest(studyMode)}>
-						Quiz Again
+					<button type="button" class="btn btn-primary" onclick={() => startGrind(grindMode)}>
+						Grind Another Round
 					</button>
-					<a href={`${base}/tutor?stage=vocab-context`} class="btn">Practice in Socratic Tutor →</a>
+					<button type="button" class="btn" onclick={() => (mode = 'browse')}>
+						Back to Word List
+					</button>
+					<a href={`${base}/tutor?stage=vocab-context`} class="btn">
+						Socratic Exam →
+					</a>
 				</div>
 			</div>
 		{/if}
@@ -399,8 +649,8 @@
 	}
 
 	.lab-header h1 {
-		font-size: 1.6rem;
-		margin-top: 0.35rem;
+		font-size: 1.65rem;
+		margin-top: 0.3rem;
 	}
 
 	.sub-jp {
@@ -410,7 +660,7 @@
 	}
 
 	.lab-desc {
-		font-size: 0.88rem;
+		font-size: 0.92rem;
 		color: var(--text-secondary);
 		max-width: 60ch;
 		margin-top: 0.25rem;
@@ -422,6 +672,32 @@
 		flex-wrap: wrap;
 	}
 
+	.stats-strip {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 0.65rem;
+		margin-bottom: 1rem;
+	}
+
+	.stat-pill {
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		padding: 0.65rem 0.9rem;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		font-size: 0.85rem;
+	}
+
+	.stat-pill.known strong {
+		color: var(--success);
+	}
+
+	.stat-pill.weak strong {
+		color: var(--primary);
+	}
+
 	.controls-bar {
 		padding: 0.75rem 1rem;
 		display: flex;
@@ -429,7 +705,11 @@
 		align-items: center;
 		gap: 0.75rem;
 		flex-wrap: wrap;
-		margin-bottom: 1.1rem;
+		margin-bottom: 0.9rem;
+	}
+
+	.filter-bar {
+		margin-bottom: 0.85rem;
 	}
 
 	.ctrl-group {
@@ -440,12 +720,12 @@
 	}
 
 	.chip {
-		padding: 0.32rem 0.7rem;
+		padding: 0.34rem 0.72rem;
 		border-radius: 999px;
 		border: 1px solid var(--border);
 		background: var(--surface-alt);
 		color: var(--text-secondary);
-		font-size: 0.8rem;
+		font-size: 0.82rem;
 		font-weight: 500;
 	}
 
@@ -455,14 +735,36 @@
 		color: #fff;
 	}
 
+	.dir-toggle {
+		display: inline-flex;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+		background: var(--surface-alt);
+	}
+
+	.dir-toggle button {
+		padding: 0.36rem 0.72rem;
+		border: none;
+		background: transparent;
+		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--text-secondary);
+	}
+
+	.dir-toggle button.active {
+		background: var(--surface);
+		color: var(--primary);
+	}
+
 	.unit-select,
 	.search-input {
-		padding: 0.38rem 0.7rem;
+		padding: 0.4rem 0.75rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: 0.84rem;
+		font-size: 0.86rem;
 	}
 
 	.search-input {
@@ -470,38 +772,53 @@
 	}
 
 	.btn-sm {
-		padding: 0.36rem 0.7rem;
-		font-size: 0.78rem;
+		padding: 0.38rem 0.72rem;
+		font-size: 0.8rem;
+	}
+
+	.btn-xs {
+		padding: 0.26rem 0.55rem;
+		font-size: 0.76rem;
 	}
 
 	.vocab-list {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 0.55rem;
 	}
 
 	.vocab-row {
-		padding: 0.75rem 1rem;
+		padding: 0.8rem 1rem;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.85rem;
 		flex-wrap: wrap;
+		border-left: 3px solid transparent;
+	}
+
+	.vocab-row.is-known {
+		border-left-color: var(--success);
+	}
+
+	.vocab-row.is-weak {
+		border-left-color: var(--primary);
+		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
 	}
 
 	.vocab-main {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
+		gap: 0.8rem;
 	}
 
 	.audio-btn {
-		width: 2.1rem;
-		height: 2.1rem;
+		width: 2.2rem;
+		height: 2.2rem;
 		border-radius: 999px;
 		border: 1px solid var(--border);
 		background: var(--surface-alt);
-		font-size: 0.9rem;
+		font-size: 0.95rem;
 		flex-shrink: 0;
 	}
 
@@ -512,54 +829,114 @@
 	.vocab-word-line {
 		display: flex;
 		align-items: baseline;
-		gap: 0.55rem;
+		gap: 0.6rem;
 		flex-wrap: wrap;
 	}
 
 	.vocab-word {
-		font-size: 1.15rem;
+		font-size: 1.28rem;
 	}
 
 	.vocab-kana {
 		color: var(--primary);
-		font-size: 0.88rem;
+		font-size: 0.92rem;
 	}
 
-	.vocab-romaji {
+	.vocab-kanji-muted {
 		color: var(--text-muted);
+		font-size: 0.84rem;
+	}
+
+	.row-record {
 		font-size: 0.76rem;
+		display: inline-flex;
+		gap: 0.35rem;
+	}
+
+	.ok-c {
+		color: var(--success);
+	}
+
+	.bad-c {
+		color: var(--primary);
 	}
 
 	.vocab-meaning {
-		font-size: 0.86rem;
+		font-size: 0.9rem;
 		color: var(--text-secondary);
 		margin-top: 0.1rem;
 	}
 
+	.row-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.38rem;
+		flex-wrap: wrap;
+	}
+
+	.mark-pill {
+		padding: 0.34rem 0.65rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--surface-alt);
+		color: var(--text-secondary);
+		font-size: 0.78rem;
+		font-weight: 600;
+	}
+
+	.mark-pill.know:hover,
+	.mark-pill.know.active {
+		background: var(--success);
+		border-color: var(--success);
+		color: #fff;
+	}
+
+	.mark-pill.flag:hover,
+	.mark-pill.flag.active {
+		background: var(--primary);
+		border-color: var(--primary);
+		color: #fff;
+	}
+
 	.more-note {
 		text-align: center;
-		font-size: 0.8rem;
+		font-size: 0.84rem;
 		color: var(--text-muted);
-		padding: 0.75rem;
+		padding: 1rem;
 	}
 
 	.quiz-card {
-		max-width: 580px;
+		max-width: 700px;
 		margin: 0 auto;
-		padding: 1.5rem;
+		padding: 1.75rem 2rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1.2rem;
 	}
 
-	.quiz-top {
+	.quiz-top,
+	.card-record-bar {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+	}
+
+	.card-record-bar {
+		padding: 0.5rem 0.75rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		font-size: 0.82rem;
+	}
+
+	.card-mark-btns {
+		display: flex;
+		gap: 0.35rem;
 	}
 
 	.quiz-score {
-		font-size: 0.82rem;
+		font-size: 0.84rem;
 		color: var(--text-secondary);
 	}
 
@@ -569,48 +946,50 @@
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 0.45rem;
 	}
 
 	.big-word {
-		font-size: 3.2rem;
+		font-size: 3.5rem;
 		line-height: 1.2;
 	}
 
 	.sub-reading {
 		color: var(--primary);
-		font-size: 1rem;
+		font-size: 1.05rem;
 	}
 
 	.type-form {
 		display: flex;
-		gap: 0.55rem;
+		gap: 0.6rem;
 	}
 
 	.type-form input {
 		flex: 1;
-		padding: 0.72rem 0.9rem;
+		padding: 0.8rem 1rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: 1rem;
+		font-size: 1.15rem;
 		text-align: center;
 	}
 
 	.choice-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 0.65rem;
+		gap: 0.7rem;
 	}
 
 	.choice-btn {
-		padding: 0.9rem;
+		position: relative;
+		padding: 1.05rem 1.1rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--surface-alt);
 		color: var(--text);
-		font-size: 0.9rem;
+		font-size: 0.96rem;
+		font-weight: 500;
 	}
 
 	.choice-btn:hover:not(:disabled) {
@@ -629,16 +1008,25 @@
 		color: var(--primary);
 	}
 
+	.choice-idx {
+		position: absolute;
+		top: 0.38rem;
+		left: 0.55rem;
+		font-size: 0.72rem;
+		color: var(--text-muted);
+	}
+
 	.wrong-box {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
 		gap: 0.75rem;
-		padding: 0.85rem 1rem;
+		padding: 0.9rem 1.1rem;
 		border-radius: var(--radius-sm);
 		background: var(--primary-soft);
 		border: 1px solid var(--primary);
-		font-size: 0.86rem;
+		font-size: 0.92rem;
+		flex-wrap: wrap;
 	}
 
 	.done-box {
@@ -646,12 +1034,20 @@
 		padding: 1.5rem 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
+		gap: 0.9rem;
 		align-items: center;
 	}
 
 	.done-actions {
 		display: flex;
 		gap: 0.55rem;
+		flex-wrap: wrap;
+		justify-content: center;
+	}
+
+	@media (max-width: 640px) {
+		.stats-strip {
+			grid-template-columns: repeat(2, 1fr);
+		}
 	}
 </style>

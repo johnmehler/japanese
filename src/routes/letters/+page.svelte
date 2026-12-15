@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import {
 		getKana,
@@ -9,21 +10,33 @@
 		type KanaChar,
 		type KanaSet
 	} from '$lib/data/kana';
-	import { SRSDeck } from '$lib/srs';
+	import {
+		countByStatus,
+		getRecord,
+		isWeakOrFlagged,
+		loadMasteryMap,
+		recordAttempt,
+		setManualStatus,
+		weaknessScore,
+		type MasteryMap
+	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
 
-	type Mode = 'chart' | 'quiz';
+	type Mode = 'chart' | 'grind';
 	type Direction = 'forward' | 'reverse';
+	type GrindFilter = 'weak' | 'unmastered' | 'endless' | 'all';
+	type ChartFilter = 'all' | 'weak' | 'known' | 'unseen';
 
+	let mastery = $state<MasteryMap>({});
 	let mode = $state<Mode>('chart');
-	let chartTab = $state<'hiragana' | 'katakana' | 'dakuten' | 'yoon'>('hiragana');
 	let selectedSet = $state<KanaSet>('hiragana');
+	let chartFilter = $state<ChartFilter>('all');
 	let direction = $state<Direction>('forward');
-	let missedOnly = $state(false);
+	let grindFilter = $state<GrindFilter>('weak');
 
-	// Quiz state
-	let deck = $state<SRSDeck | null>(null);
+	// Grind state
 	let queue = $state<KanaChar[]>([]);
+	let sessionHits = $state<Record<string, number>>({});
 	let current = $state<KanaChar | null>(null);
 	let input = $state('');
 	let choices = $state<KanaChar[]>([]);
@@ -33,14 +46,36 @@
 	let sessionCorrect = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
 
-	let chartItems = $derived(
-		chartTab === 'hiragana'
+	onMount(() => {
+		mastery = loadMasteryMap();
+	});
+
+	function kanaKey(char: string): string {
+		return `kana:${char}`;
+	}
+
+	let setItems = $derived(
+		selectedSet === 'hiragana'
 			? hiragana
-			: chartTab === 'katakana'
+			: selectedSet === 'katakana'
 				? katakana
-				: chartTab === 'dakuten'
+				: selectedSet === 'dakuten'
 					? hiraganaDakuten
-					: hiraganaYoon
+					: selectedSet === 'yoon'
+						? hiraganaYoon
+						: [...hiragana, ...katakana]
+	);
+
+	let counts = $derived(countByStatus(mastery, setItems.map((k) => kanaKey(k.char))));
+
+	let visibleChartItems = $derived(
+		setItems.filter((item) => {
+			const rec = getRecord(mastery, kanaKey(item.char));
+			if (chartFilter === 'weak') return isWeakOrFlagged(rec);
+			if (chartFilter === 'known') return rec.status === 'known';
+			if (chartFilter === 'unseen') return rec.status === 'unseen' || rec.status === 'learning';
+			return true;
+		})
 	);
 
 	function shuffle<T>(arr: T[]): T[] {
@@ -52,61 +87,59 @@
 		return copy;
 	}
 
-	function getMissMap(): Record<string, number> {
-		if (typeof localStorage === 'undefined') return {};
-		try {
-			const raw = localStorage.getItem('letters:stats');
-			if (!raw) return {};
-			const parsed = JSON.parse(raw) as Record<string, { wrong?: number }>;
-			const out: Record<string, number> = {};
-			for (const [k, v] of Object.entries(parsed)) {
-				if (v?.wrong) out[k] = v.wrong;
+	function toggleKnow(char: string, status: 'known' | 'flagged', e?: Event) {
+		e?.stopPropagation();
+		mastery = setManualStatus(mastery, kanaKey(char), status);
+	}
+
+	function pickWeightedNext(pool: KanaChar[], avoidChar?: string): KanaChar {
+		const candidates = pool.length > 1 ? pool.filter((k) => k.char !== avoidChar) : pool;
+		const weights = candidates.map((k) => {
+			const rec = getRecord(mastery, kanaKey(k.char));
+			if (rec.status === 'flagged') return 6;
+			if (isWeakOrFlagged(rec)) return 5;
+			if (rec.status === 'unseen' || rec.status === 'learning') return 3;
+			return 1;
+		});
+		const totalW = weights.reduce((a, b) => a + b, 0);
+		let r = Math.random() * totalW;
+		for (let i = 0; i < candidates.length; i++) {
+			r -= weights[i];
+			if (r <= 0) return candidates[i];
+		}
+		return candidates[0];
+	}
+
+	function startGrind(filter: GrindFilter) {
+		grindFilter = filter;
+		const all = getKana(selectedSet);
+		let pool: KanaChar[] = [];
+
+		if (filter === 'weak') {
+			pool = all
+				.filter((k) => isWeakOrFlagged(getRecord(mastery, kanaKey(k.char))))
+				.sort(
+					(a, b) =>
+						weaknessScore(getRecord(mastery, kanaKey(b.char))) -
+						weaknessScore(getRecord(mastery, kanaKey(a.char)))
+				);
+			if (pool.length === 0) {
+				pool = all.filter((k) => getRecord(mastery, kanaKey(k.char)).status !== 'known');
 			}
-			return out;
-		} catch {
-			return {};
-		}
-	}
-
-	function recordStat(char: string, correct: boolean) {
-		if (typeof localStorage === 'undefined') return;
-		try {
-			const raw = localStorage.getItem('letters:stats');
-			const stats = raw ? JSON.parse(raw) : {};
-			const prev = stats[char] ?? { total: 0, correct: 0, wrong: 0 };
-			stats[char] = {
-				total: prev.total + 1,
-				correct: prev.correct + (correct ? 1 : 0),
-				wrong: prev.wrong + (correct ? 0 : 1)
-			};
-			localStorage.setItem('letters:stats', JSON.stringify(stats));
-		} catch {
-			// ignore
-		}
-	}
-
-	function startQuiz(set: KanaSet, dir: Direction, onlyMissed = false) {
-		selectedSet = set;
-		direction = dir;
-		missedOnly = onlyMissed;
-		deck = new SRSDeck(`letters:${set}`);
-		const all = getKana(set);
-
-		let pool = all;
-		if (onlyMissed) {
-			const misses = getMissMap();
-			const missed = all.filter((k) => (misses[k.char] ?? 0) > 0);
-			pool = missed.length > 0 ? missed : all;
+		} else if (filter === 'unmastered') {
+			pool = all.filter((k) => getRecord(mastery, kanaKey(k.char)).status !== 'known');
 		} else {
-			const dueSet = new Set(deck.getDueCards(all.map((k) => k.char)));
-			const due = all.filter((k) => dueSet.has(k.char));
-			pool = due.length > 0 ? due : all;
+			pool = all;
 		}
 
-		queue = shuffle(pool);
+		if (pool.length === 0) pool = all;
+
+		// In weak-kana grind, repeat each weak kana until 2 clean hits in a row
+		queue = filter === 'endless' ? [pickWeightedNext(pool)] : shuffle(pool);
+		sessionHits = {};
 		sessionTotal = 0;
 		sessionCorrect = 0;
-		mode = 'quiz';
+		mode = 'grind';
 		loadCard();
 	}
 
@@ -122,7 +155,9 @@
 
 		if (direction === 'reverse') {
 			const all = getKana(selectedSet);
-			const distractors = shuffle(all.filter((k) => k.char !== current?.char && k.romaji !== current?.romaji)).slice(0, 3);
+			const distractors = shuffle(
+				all.filter((k) => k.char !== current?.char && k.romaji !== current?.romaji)
+			).slice(0, 3);
 			choices = shuffle([current, ...distractors]);
 		} else {
 			setTimeout(() => inputEl?.focus(), 20);
@@ -144,8 +179,7 @@
 
 	function submitForward() {
 		if (!current || feedback !== 'none' || !input.trim()) return;
-		const ok = acceptRomaji(input, current.romaji);
-		finishAnswer(ok);
+		finishAnswer(acceptRomaji(input, current.romaji));
 	}
 
 	function pickReverse(choice: KanaChar) {
@@ -158,29 +192,69 @@
 		if (!current) return;
 		feedback = ok ? 'correct' : 'wrong';
 		sessionTotal += 1;
-		if (ok) sessionCorrect += 1;
-		recordStat(current.char, ok);
-		deck?.review(current.char, ok ? 5 : 1);
+		if (ok) {
+			sessionCorrect += 1;
+			sessionHits = { ...sessionHits, [current.char]: (sessionHits[current.char] ?? 0) + 1 };
+		} else {
+			sessionHits = { ...sessionHits, [current.char]: 0 };
+		}
+		mastery = recordAttempt(mastery, kanaKey(current.char), ok);
 		speakJapanese(current.char);
 
 		if (ok) {
-			setTimeout(() => advance(), 480);
+			setTimeout(() => advance(), 420);
 		}
 	}
 
 	function advance() {
 		if (!current) return;
-		const rest = queue.slice(1);
-		if (feedback === 'wrong') {
-			rest.splice(Math.min(3, rest.length), 0, current);
+		const finished = current;
+
+		if (grindFilter === 'endless') {
+			const all = getKana(selectedSet);
+			const next =
+				feedback === 'wrong'
+					? finished
+					: pickWeightedNext(all, finished.char);
+			queue = feedback === 'wrong' ? [pickWeightedNext(all, finished.char), finished] : [next];
+			loadCard();
+			return;
 		}
+
+		const rest = queue.slice(1);
+		const requiredHits = grindFilter === 'weak' ? 2 : 1;
+		const hits = sessionHits[finished.char] ?? 0;
+
+		if (feedback === 'wrong') {
+			// Missed kana comes right back 2 cards later AND again further down
+			rest.splice(Math.min(2, rest.length), 0, finished);
+		} else if (hits < requiredHits) {
+			// Needs 2 clean hits in weak-grind mode to stick
+			rest.splice(Math.min(3, rest.length), 0, finished);
+		}
+
 		queue = rest;
 		loadCard();
 	}
 
+	function markCurrentKnownAndSkip() {
+		if (!current) return;
+		mastery = setManualStatus(mastery, kanaKey(current.char), 'known');
+		queue = queue.slice(1);
+		if (grindFilter === 'endless' && queue.length === 0) {
+			queue = [pickWeightedNext(getKana(selectedSet), current.char)];
+		}
+		loadCard();
+	}
+
+	function flagCurrentWeak() {
+		if (!current) return;
+		mastery = setManualStatus(mastery, kanaKey(current.char), 'flagged');
+	}
+
 	function handleQuizKey(e: KeyboardEvent) {
-		if (mode !== 'quiz') return;
-		if (e.key === 'Enter' && feedback !== 'none') {
+		if (mode !== 'grind') return;
+		if (e.key === 'Enter' && feedback === 'wrong') {
 			e.preventDefault();
 			advance();
 		}
@@ -198,11 +272,11 @@
 
 <div class="lab-header">
 	<div>
-		<span class="badge badge-indigo">Stage 1 Companion Lab</span>
-		<h1 class="jp-serif">Kana Mastery Lab <span class="sub-jp">仮名</span></h1>
+		<span class="badge badge-primary">1 · Kana Grinder</span>
+		<h1>Kana Mastery & Repetition <span class="sub-jp">仮名</span></h1>
 		<p class="lab-desc">
-			Click any character to hear native pronunciation, or drill Hiragana, Katakana, Dakuten, and
-			Yōon with SM-2 spaced repetition.
+			Mark what you already know vs. what isn't sticking, then grind only the stubborn kana until
+			they lock in.
 		</p>
 	</div>
 
@@ -213,100 +287,218 @@
 			class:btn-primary={mode === 'chart'}
 			onclick={() => (mode = 'chart')}
 		>
-			Audio Chart
+			Chart & Mark ({setItems.length})
+		</button>
+		<button
+			type="button"
+			class="btn btn-primary"
+			onclick={() => startGrind('weak')}
+		>
+			Grind Not-Sticking ({counts.weak}) →
 		</button>
 		<button
 			type="button"
 			class="btn"
-			class:btn-primary={mode === 'quiz' && direction === 'forward' && !missedOnly}
-			onclick={() => startQuiz(chartTab, 'forward')}
+			onclick={() => startGrind('unmastered')}
 		>
-			SRS Type Quiz
+			Grind Unlearned ({counts.weak + counts.learning + counts.unseen})
 		</button>
 		<button
 			type="button"
 			class="btn"
-			class:btn-primary={mode === 'quiz' && direction === 'reverse'}
-			onclick={() => startQuiz(chartTab, 'reverse')}
+			onclick={() => startGrind('endless')}
 		>
-			Reverse Choice
+			Endless Grind
 		</button>
-		<button
-			type="button"
-			class="btn"
-			class:btn-primary={mode === 'quiz' && missedOnly}
-			onclick={() => startQuiz(chartTab, 'forward', true)}
-		>
-			Missed Only
-		</button>
+	</div>
+</div>
+
+<div class="stats-strip">
+	<div class="stat-pill known">
+		<span>Know ✓</span>
+		<strong>{counts.known}</strong>
+	</div>
+	<div class="stat-pill weak">
+		<span>Not Sticking ✗</span>
+		<strong>{counts.weak}</strong>
+	</div>
+	<div class="stat-pill learning">
+		<span>In Progress</span>
+		<strong>{counts.learning}</strong>
+	</div>
+	<div class="stat-pill unseen">
+		<span>Unseen</span>
+		<strong>{counts.unseen}</strong>
 	</div>
 </div>
 
 <div class="set-tabs card">
 	<div class="tabs-left">
 		{#each [
-			{ id: 'hiragana', label: 'Hiragana (あ–ん)' },
-			{ id: 'katakana', label: 'Katakana (ア–ン)' },
-			{ id: 'dakuten', label: 'Dakuten (が・ぱ)' },
-			{ id: 'yoon', label: 'Yōon Glides (きゃ)' }
+			{ id: 'hiragana', label: 'Hiragana (46)' },
+			{ id: 'katakana', label: 'Katakana (46)' },
+			{ id: 'dakuten', label: 'Dakuten (25)' },
+			{ id: 'yoon', label: 'Yōon (33)' },
+			{ id: 'both', label: 'All Hira + Kata' }
 		] as tab}
 			<button
 				type="button"
 				class="chip"
-				class:active={chartTab === tab.id}
+				class:active={selectedSet === tab.id}
 				onclick={() => {
-					chartTab = tab.id as typeof chartTab;
-					if (mode === 'quiz') startQuiz(chartTab, direction, missedOnly);
+					selectedSet = tab.id as KanaSet;
+					if (mode === 'grind') startGrind(grindFilter);
 				}}
 			>
 				{tab.label}
 			</button>
 		{/each}
 	</div>
-	<a href={`${base}/tutor?stage=kana-phonology`} class="btn btn-sm">
-		Test Phonology in Socratic Tutor →
-	</a>
+
+	<div class="tabs-right">
+		<div class="dir-toggle" role="group" aria-label="Quiz Direction">
+			<button
+				type="button"
+				class:active={direction === 'forward'}
+				onclick={() => {
+					direction = 'forward';
+					if (mode === 'grind') loadCard();
+				}}
+			>
+				Type Romaji
+			</button>
+			<button
+				type="button"
+				class:active={direction === 'reverse'}
+				onclick={() => {
+					direction = 'reverse';
+					if (mode === 'grind') loadCard();
+				}}
+			>
+				Pick Kana
+			</button>
+		</div>
+	</div>
 </div>
 
 {#if mode === 'chart'}
-	<section class="kana-grid card">
-		{#each chartItems as item}
-			<button
-				type="button"
-				class="kana-tile"
-				onclick={() => speakJapanese(item.char)}
-				title={`Listen to ${item.char} (${item.romaji})`}
-			>
-				<span class="kana-char jp-serif">{item.char}</span>
-				<span class="kana-romaji mono">{item.romaji}</span>
+	<div class="chart-filter-bar">
+		<div class="filter-pills">
+			<button type="button" class="chip" class:active={chartFilter === 'all'} onclick={() => (chartFilter = 'all')}>
+				All ({setItems.length})
 			</button>
+			<button type="button" class="chip" class:active={chartFilter === 'weak'} onclick={() => (chartFilter = 'weak')}>
+				Not Sticking ({counts.weak})
+			</button>
+			<button type="button" class="chip" class:active={chartFilter === 'known'} onclick={() => (chartFilter = 'known')}>
+				Known ✓ ({counts.known})
+			</button>
+			<button type="button" class="chip" class:active={chartFilter === 'unseen'} onclick={() => (chartFilter = 'unseen')}>
+				Unseen / Learning ({counts.unseen + counts.learning})
+			</button>
+		</div>
+		<span class="chart-hint">Click a kana to hear it · Use ✓ / ✗ to mark what sticks</span>
+	</div>
+
+	<section class="kana-grid card">
+		{#each visibleChartItems as item (item.char)}
+			{@const rec = getRecord(mastery, kanaKey(item.char))}
+			{@const isKnown = rec.status === 'known'}
+			{@const isWeak = isWeakOrFlagged(rec)}
+			<div
+				class="kana-tile"
+				class:is-known={isKnown}
+				class:is-weak={isWeak}
+			>
+				<button
+					type="button"
+					class="tile-sound-area"
+					onclick={() => speakJapanese(item.char)}
+					title={`Listen to ${item.char} (${item.romaji})`}
+				>
+					<span class="kana-char">{item.char}</span>
+					<span class="kana-romaji mono">{item.romaji}</span>
+					{#if rec.correct > 0 || rec.wrong > 0}
+						<span class="tile-record mono">
+							<span class="ok-c">✓{rec.correct}</span>
+							<span class="bad-c">✗{rec.wrong}</span>
+						</span>
+					{/if}
+				</button>
+
+				<div class="tile-mark-row">
+					<button
+						type="button"
+						class="mark-btn know"
+						class:active={isKnown}
+						onclick={(e) => toggleKnow(item.char, 'known', e)}
+						title="Mark as Known"
+					>
+						✓
+					</button>
+					<button
+						type="button"
+						class="mark-btn flag"
+						class:active={isWeak}
+						onclick={(e) => toggleKnow(item.char, 'flagged', e)}
+						title="Mark as Not Sticking (Grind)"
+					>
+						✗
+					</button>
+				</div>
+			</div>
 		{/each}
+		{#if visibleChartItems.length === 0}
+			<p class="empty-note">No kana in this filter. Switch filter or start grinding!</p>
+		{/if}
 	</section>
 {:else}
 	<section class="quiz-card card">
 		{#if current}
+			{@const rec = getRecord(mastery, kanaKey(current.char))}
 			<div class="quiz-top">
 				<span class="badge badge-primary">
-					{selectedSet.toUpperCase()} · {direction === 'forward' ? 'Type Romaji' : 'Pick Kana'}
-					{missedOnly ? ' · Missed' : ''}
+					{grindFilter === 'endless'
+						? 'ENDLESS GRIND'
+						: grindFilter === 'weak'
+							? 'NOT-STICKING GRIND (2× to clear)'
+							: 'UNLEARNED GRIND'}
 				</span>
 				<span class="mono quiz-score">
-					{sessionCorrect}/{sessionTotal} · {queue.length} left
+					{sessionCorrect}/{sessionTotal} reps
+					{#if grindFilter !== 'endless'}· {queue.length} left{/if}
 				</span>
+			</div>
+
+			<div class="card-record-bar">
+				<span class="mono rec-stats">
+					History: <strong class="ok-c">✓{rec.correct}</strong> /
+					<strong class="bad-c">✗{rec.wrong}</strong>
+					{#if rec.status === 'flagged'}· <span class="bad-c">Flagged</span>{/if}
+				</span>
+				<div class="card-mark-btns">
+					<button type="button" class="btn btn-xs" onclick={markCurrentKnownAndSkip}>
+						✓ I know this
+					</button>
+					<button type="button" class="btn btn-xs" onclick={flagCurrentWeak}>
+						✗ Flag to grind
+					</button>
+				</div>
 			</div>
 
 			<div class="quiz-display">
 				{#if direction === 'forward'}
-					<div class="big-char jp-serif">{current.char}</div>
-					<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(current?.char ?? '')}>
-						🔊 Hear Sound
-					</button>
+					<div class="big-char">{current.char}</div>
 				{:else}
 					<div class="big-romaji mono">{current.romaji}</div>
-					<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(current?.char ?? '')}>
-						🔊 Hear Sound
-					</button>
 				{/if}
+				<button
+					type="button"
+					class="btn btn-ghost btn-sm"
+					onclick={() => speakJapanese(current?.char ?? '')}
+				>
+					🔊 Hear Sound
+				</button>
 			</div>
 
 			{#if direction === 'forward'}
@@ -320,7 +512,7 @@
 					<input
 						bind:this={inputEl}
 						bind:value={input}
-						placeholder="Type romaji and press Enter…"
+						placeholder="Type romaji + Enter…"
 						autocomplete="off"
 						autocapitalize="none"
 						disabled={feedback !== 'none'}
@@ -334,7 +526,7 @@
 					{#each choices as ch, i}
 						<button
 							type="button"
-							class="choice-btn jp-serif"
+							class="choice-btn"
 							class:correct={feedback !== 'none' && ch.char === current.char}
 							class:wrong={feedback === 'wrong' && selectedChoice === ch.char}
 							onclick={() => pickReverse(ch)}
@@ -350,22 +542,28 @@
 			{#if feedback === 'wrong'}
 				<div class="wrong-box">
 					<span>
-						Answer: <strong class="jp-serif">{current.char}</strong> = <strong class="mono">{current.romaji}</strong>
+						Answer: <strong>{current.char}</strong> = <strong class="mono">{current.romaji}</strong>
+						(re-queued for another rep)
 					</span>
 					<button type="button" class="btn btn-primary btn-sm" onclick={advance}>
-						Continue (Enter) →
+						Next (Enter) →
 					</button>
 				</div>
 			{/if}
 		{:else}
 			<div class="done-box">
-				<h2 class="jp-serif">Kana Session Complete!</h2>
-				<p>Score: {sessionCorrect}/{sessionTotal}</p>
+				<h2>Grind Complete!</h2>
+				<p>You nailed {sessionCorrect}/{sessionTotal} reps.</p>
 				<div class="done-actions">
-					<button type="button" class="btn btn-primary" onclick={() => startQuiz(selectedSet, direction, missedOnly)}>
-						Practice Again
+					<button type="button" class="btn btn-primary" onclick={() => startGrind(grindFilter)}>
+						Grind Another Round
 					</button>
-					<a href={`${base}/tutor?stage=kana-phonology`} class="btn">Socratic Phonology Check →</a>
+					<button type="button" class="btn" onclick={() => (mode = 'chart')}>
+						Back to Kana Chart
+					</button>
+					<a href={`${base}/tutor?stage=kana-phonology`} class="btn">
+						Socratic Exam →
+					</a>
 				</div>
 			</div>
 		{/if}
@@ -383,8 +581,8 @@
 	}
 
 	.lab-header h1 {
-		font-size: 1.6rem;
-		margin-top: 0.35rem;
+		font-size: 1.65rem;
+		margin-top: 0.3rem;
 	}
 
 	.sub-jp {
@@ -394,9 +592,9 @@
 	}
 
 	.lab-desc {
-		font-size: 0.88rem;
+		font-size: 0.92rem;
 		color: var(--text-secondary);
-		max-width: 60ch;
+		max-width: 58ch;
 		margin-top: 0.25rem;
 	}
 
@@ -406,6 +604,32 @@
 		flex-wrap: wrap;
 	}
 
+	.stats-strip {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 0.65rem;
+		margin-bottom: 1rem;
+	}
+
+	.stat-pill {
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		padding: 0.65rem 0.9rem;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		font-size: 0.85rem;
+	}
+
+	.stat-pill.known strong {
+		color: var(--success);
+	}
+
+	.stat-pill.weak strong {
+		color: var(--primary);
+	}
+
 	.set-tabs {
 		padding: 0.75rem 1rem;
 		display: flex;
@@ -413,22 +637,25 @@
 		align-items: center;
 		gap: 0.75rem;
 		flex-wrap: wrap;
-		margin-bottom: 1.1rem;
+		margin-bottom: 1rem;
 	}
 
-	.tabs-left {
+	.tabs-left,
+	.tabs-right,
+	.filter-pills {
 		display: flex;
 		gap: 0.35rem;
 		flex-wrap: wrap;
+		align-items: center;
 	}
 
 	.chip {
-		padding: 0.32rem 0.7rem;
+		padding: 0.35rem 0.75rem;
 		border-radius: 999px;
 		border: 1px solid var(--border);
 		background: var(--surface-alt);
 		color: var(--text-secondary);
-		font-size: 0.8rem;
+		font-size: 0.82rem;
 		font-weight: 500;
 	}
 
@@ -438,70 +665,192 @@
 		color: #fff;
 	}
 
-	.btn-sm {
-		padding: 0.36rem 0.7rem;
+	.dir-toggle {
+		display: inline-flex;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+		background: var(--surface-alt);
+	}
+
+	.dir-toggle button {
+		padding: 0.36rem 0.72rem;
+		border: none;
+		background: transparent;
 		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--text-secondary);
+	}
+
+	.dir-toggle button.active {
+		background: var(--surface);
+		color: var(--primary);
+	}
+
+	.chart-filter-bar {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.75rem;
+	}
+
+	.chart-hint {
+		font-size: 0.8rem;
+		color: var(--text-muted);
 	}
 
 	.kana-grid {
-		padding: 1.15rem;
+		padding: 1.1rem;
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-		gap: 0.6rem;
+		grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+		gap: 0.65rem;
 	}
 
 	.kana-tile {
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		padding: 0.8rem 0.4rem;
 		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
+		border: 1.5px solid var(--border);
 		background: var(--surface-alt);
-		color: var(--text);
-		gap: 0.2rem;
-		transition: border-color 0.15s, transform 0.1s;
+		overflow: hidden;
+		transition: border-color 0.15s;
 	}
 
-	.kana-tile:hover {
+	.kana-tile.is-known {
+		border-color: var(--success);
+		background: color-mix(in srgb, var(--success-soft) 55%, var(--surface));
+	}
+
+	.kana-tile.is-weak {
 		border-color: var(--primary);
-		transform: translateY(-1px);
+		background: color-mix(in srgb, var(--primary-soft) 65%, var(--surface));
+	}
+
+	.tile-sound-area {
+		border: none;
+		background: transparent;
+		color: var(--text);
+		padding: 0.7rem 0.35rem 0.45rem;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.15rem;
 	}
 
 	.kana-char {
-		font-size: 1.75rem;
+		font-size: 2rem;
 		line-height: 1.15;
+		font-weight: 500;
 	}
 
 	.kana-romaji {
-		font-size: 0.76rem;
+		font-size: 0.82rem;
 		color: var(--text-secondary);
 	}
 
-	.quiz-card {
-		max-width: 560px;
-		margin: 0 auto;
-		padding: 1.5rem;
+	.tile-record {
+		font-size: 0.68rem;
 		display: flex;
-		flex-direction: column;
-		gap: 1.2rem;
+		gap: 0.35rem;
+		margin-top: 0.1rem;
 	}
 
-	.quiz-top {
+	.ok-c {
+		color: var(--success);
+	}
+
+	.bad-c {
+		color: var(--primary);
+	}
+
+	.tile-mark-row {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		border-top: 1px solid var(--border);
+	}
+
+	.mark-btn {
+		border: none;
+		background: transparent;
+		padding: 0.28rem 0;
+		font-size: 0.78rem;
+		font-weight: 700;
+		color: var(--text-muted);
+	}
+
+	.mark-btn:first-child {
+		border-right: 1px solid var(--border);
+	}
+
+	.mark-btn.know:hover,
+	.mark-btn.know.active {
+		background: var(--success);
+		color: #fff;
+	}
+
+	.mark-btn.flag:hover,
+	.mark-btn.flag.active {
+		background: var(--primary);
+		color: #fff;
+	}
+
+	.empty-note {
+		grid-column: 1 / -1;
+		text-align: center;
+		color: var(--text-muted);
+		padding: 1.5rem;
+	}
+
+	.quiz-card {
+		max-width: 680px;
+		margin: 0 auto;
+		padding: 1.75rem 2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 1.15rem;
+	}
+
+	.quiz-top,
+	.card-record-bar {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+	}
+
+	.card-record-bar {
+		padding: 0.5rem 0.75rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		font-size: 0.8rem;
+	}
+
+	.card-mark-btns {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.btn-xs {
+		padding: 0.26rem 0.55rem;
+		font-size: 0.76rem;
+	}
+
+	.btn-sm {
+		padding: 0.4rem 0.75rem;
+		font-size: 0.84rem;
 	}
 
 	.quiz-score {
-		font-size: 0.82rem;
+		font-size: 0.84rem;
 		color: var(--text-secondary);
 	}
 
 	.quiz-display {
 		text-align: center;
-		padding: 1.2rem 0;
+		padding: 1rem 0;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -509,29 +858,29 @@
 	}
 
 	.big-char {
-		font-size: 5rem;
+		font-size: 5.5rem;
 		line-height: 1.1;
 	}
 
 	.big-romaji {
-		font-size: 3.2rem;
+		font-size: 3.4rem;
 		font-weight: 700;
 		line-height: 1.15;
 	}
 
 	.type-form {
 		display: flex;
-		gap: 0.55rem;
+		gap: 0.6rem;
 	}
 
 	.type-form input {
 		flex: 1;
-		padding: 0.72rem 0.9rem;
+		padding: 0.8rem 1rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: 1rem;
+		font-size: 1.2rem;
 		text-align: center;
 		outline: none;
 	}
@@ -543,17 +892,17 @@
 	.choice-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 0.65rem;
+		gap: 0.7rem;
 	}
 
 	.choice-btn {
 		position: relative;
-		padding: 1.1rem;
+		padding: 1.2rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--surface-alt);
 		color: var(--text);
-		font-size: 1.8rem;
+		font-size: 2rem;
 	}
 
 	.choice-btn:hover:not(:disabled) {
@@ -576,7 +925,7 @@
 		position: absolute;
 		top: 0.45rem;
 		left: 0.6rem;
-		font-size: 0.72rem;
+		font-size: 0.74rem;
 		color: var(--text-muted);
 	}
 
@@ -585,11 +934,12 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 0.75rem;
-		padding: 0.85rem 1rem;
+		padding: 0.9rem 1.1rem;
 		border-radius: var(--radius-sm);
 		background: var(--primary-soft);
 		border: 1px solid var(--primary);
-		font-size: 0.9rem;
+		font-size: 0.94rem;
+		flex-wrap: wrap;
 	}
 
 	.done-box {
@@ -597,12 +947,20 @@
 		padding: 1.5rem 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
+		gap: 0.9rem;
 		align-items: center;
 	}
 
 	.done-actions {
 		display: flex;
 		gap: 0.55rem;
+		flex-wrap: wrap;
+		justify-content: center;
+	}
+
+	@media (max-width: 640px) {
+		.stats-strip {
+			grid-template-columns: repeat(2, 1fr);
+		}
 	}
 </style>

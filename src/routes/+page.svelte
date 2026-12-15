@@ -15,6 +15,14 @@
 		savePathProgress,
 		type PathProgress
 	} from '$lib/pathStore';
+	import {
+		getRecord,
+		isWeakOrFlagged,
+		loadMasteryMap,
+		recordAttempt,
+		setManualStatus,
+		type MasteryMap
+	} from '$lib/masteryStore';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
 
@@ -27,6 +35,7 @@
 	}
 
 	let progress = $state<PathProgress>(createDefaultPathProgress());
+	let mastery = $state<MasteryMap>({});
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
@@ -64,6 +73,18 @@
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
 
+	let weakKanaCount = $derived(
+		Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r)).length
+	);
+	let weakVocabCount = $derived(
+		Object.entries(mastery).filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r)).length
+	);
+
+	function itemMasteryKey(item: PathItem): string {
+		if (item.category === 'kana') return `kana:${item.prompt}`;
+		return `${item.category}:${item.id}`;
+	}
+
 	function toggleKanjiPeek() {
 		progress = { ...progress, showKanjiPeek: !progress.showKanjiPeek };
 		savePathProgress(progress);
@@ -71,6 +92,7 @@
 
 	onMount(() => {
 		progress = loadPathProgress();
+		mastery = loadMasteryMap();
 		mounted = true;
 	});
 
@@ -173,6 +195,7 @@
 		if (!currentItem) return;
 		feedback = ok ? 'correct' : 'wrong';
 		progress = recordSrsReview(progress, currentItem.id, ok);
+		mastery = recordAttempt(mastery, itemMasteryKey(currentItem), ok);
 		speakJapanese(currentItem.audioText);
 
 		if (!ok) {
@@ -186,6 +209,20 @@
 			phaseDone += 1;
 			setTimeout(() => advanceDrill(), 480);
 		}
+	}
+
+	function markPathItemKnown() {
+		if (!currentItem) return;
+		mastery = setManualStatus(mastery, itemMasteryKey(currentItem), 'known');
+		progress = recordSrsReview(progress, currentItem.id, true);
+		phaseDone += 1;
+		drillQueue = drillQueue.slice(1);
+		loadNextDrillItem();
+	}
+
+	function flagPathItemWeak() {
+		if (!currentItem) return;
+		mastery = setManualStatus(mastery, itemMasteryKey(currentItem), 'flagged');
 	}
 
 	function advanceDrill() {
@@ -467,6 +504,39 @@
 		</div>
 	</section>
 {:else if screen === 'home'}
+	<div class="modes-grid">
+		<a href={`${base}/letters`} class="mode-card card">
+			<div class="mode-top">
+				<span class="mode-num mono">01</span>
+				{#if weakKanaCount > 0}
+					<span class="badge badge-primary">{weakKanaCount} not sticking</span>
+				{/if}
+			</div>
+			<strong>Kana Grind</strong>
+			<span>Track right/wrong, mark known vs. weak, and drill stubborn kana on repeat.</span>
+		</a>
+
+		<a href={`${base}/vocab`} class="mode-card card mode-vocab">
+			<div class="mode-top">
+				<span class="mode-num mono">02</span>
+				<span class="badge badge-primary">
+					{weakVocabCount > 0 ? `${weakVocabCount} to grind` : 'Core Priority'}
+				</span>
+			</div>
+			<strong>Vocab Grind</strong>
+			<span>1,300+ N5/N4 words with Know/Don't Know tracking & endless repetition.</span>
+		</a>
+
+		<a href={`${base}/tutor`} class="mode-card card">
+			<div class="mode-top">
+				<span class="mode-num mono">03</span>
+				<span class="badge">Jane Street Method</span>
+			</div>
+			<strong>Socratic Exam</strong>
+			<span>Active one-question-at-a-time reasoning exam on any grammar or vocab stage.</span>
+		</a>
+	</div>
+
 	<div class="telemetry-bar">
 		<div class="tele-item">
 			<span class="tele-label">Progress</span>
@@ -721,6 +791,20 @@
 				</div>
 
 				{@const disp = resolveItemDisplay(currentItem, unlockedKanji, progress.showKanjiPeek)}
+				{@const rec = getRecord(mastery, itemMasteryKey(currentItem))}
+				<div class="drill-mark-row">
+					<span class="mono drill-hist">
+						✓{rec.correct} / ✗{rec.wrong}
+					</span>
+					<div class="drill-mark-actions">
+						<button type="button" class="btn btn-xs" onclick={markPathItemKnown}>
+							✓ I know this
+						</button>
+						<button type="button" class="btn btn-xs" onclick={flagPathItemWeak}>
+							✗ Flag to grind
+						</button>
+					</div>
+				</div>
 				<div class="drill-body">
 					{#if disp.furigana && (progress.showKanjiPeek || feedback !== 'none')}
 						<span class="drill-furi">{disp.furigana}</span>
@@ -961,6 +1045,75 @@
 		font-size: 0.82rem;
 		color: var(--text-secondary);
 		line-height: 1.45;
+	}
+
+	.modes-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 0.85rem;
+		margin-bottom: 1.25rem;
+	}
+
+	.mode-card {
+		padding: 1.1rem 1.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		transition: border-color 0.15s, transform 0.12s;
+	}
+
+	.mode-card:hover {
+		border-color: var(--primary);
+		transform: translateY(-2px);
+	}
+
+	.mode-card.mode-vocab {
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+	}
+
+	.mode-top {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 0.1rem;
+	}
+
+	.mode-num {
+		font-size: 0.76rem;
+		font-weight: 700;
+		color: var(--primary);
+	}
+
+	.mode-card strong {
+		font-size: 1.05rem;
+	}
+
+	.mode-card span:last-child {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+		line-height: 1.45;
+	}
+
+	.drill-mark-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.45rem 0.7rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		font-size: 0.78rem;
+		color: var(--text-secondary);
+	}
+
+	.drill-mark-actions {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.btn-xs {
+		padding: 0.25rem 0.55rem;
+		font-size: 0.76rem;
 	}
 
 	.telemetry-bar {
@@ -1656,10 +1809,82 @@
 	}
 
 	@media (max-width: 720px) {
+		.modes-grid {
+			grid-template-columns: 1fr;
+		}
 		.onboard-grid {
 			grid-template-columns: 1fr;
 		}
-		.telemetry-bar {
+		.modes-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 0.85rem;
+		margin-bottom: 1.25rem;
+	}
+
+	.mode-card {
+		padding: 1.1rem 1.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		transition: border-color 0.15s, transform 0.12s;
+	}
+
+	.mode-card:hover {
+		border-color: var(--primary);
+		transform: translateY(-2px);
+	}
+
+	.mode-card.mode-vocab {
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+	}
+
+	.mode-top {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 0.1rem;
+	}
+
+	.mode-num {
+		font-size: 0.76rem;
+		font-weight: 700;
+		color: var(--primary);
+	}
+
+	.mode-card strong {
+		font-size: 1.05rem;
+	}
+
+	.mode-card span:last-child {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+		line-height: 1.45;
+	}
+
+	.drill-mark-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.45rem 0.7rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		font-size: 0.78rem;
+		color: var(--text-secondary);
+	}
+
+	.drill-mark-actions {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.btn-xs {
+		padding: 0.25rem 0.55rem;
+		font-size: 0.76rem;
+	}
+
+	.telemetry-bar {
 			grid-template-columns: repeat(2, 1fr);
 		}
 		.pipe-arrow {
