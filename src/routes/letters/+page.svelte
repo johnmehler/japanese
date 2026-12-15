@@ -272,11 +272,9 @@
 
 <div class="lab-header">
 	<div>
-		<span class="badge badge-primary">1 · Kana Grinder</span>
-		<h1>Kana Mastery & Repetition <span class="sub-jp">仮名</span></h1>
+		<h1>Kana <span class="sub-jp">仮名</span></h1>
 		<p class="lab-desc">
-			Mark what you already know vs. what isn't sticking, then grind only the stubborn kana until
-			they lock in.
+			Mark what you already know vs. what needs more reps, then drill only the ones that aren't sticking.
 		</p>
 	</div>
 
@@ -287,28 +285,28 @@
 			class:btn-primary={mode === 'chart'}
 			onclick={() => (mode = 'chart')}
 		>
-			Chart & Mark ({setItems.length})
+			Chart
 		</button>
 		<button
 			type="button"
 			class="btn btn-primary"
 			onclick={() => startGrind('weak')}
 		>
-			Grind Not-Sticking ({counts.weak}) →
+			Practice Weak ({counts.weak})
 		</button>
 		<button
 			type="button"
 			class="btn"
 			onclick={() => startGrind('unmastered')}
 		>
-			Grind Unlearned ({counts.weak + counts.learning + counts.unseen})
+			Practice Unlearned
 		</button>
 		<button
 			type="button"
 			class="btn"
 			onclick={() => startGrind('endless')}
 		>
-			Endless Grind
+			Endless
 		</button>
 	</div>
 </div>
@@ -459,10 +457,10 @@
 			<div class="quiz-top">
 				<span class="badge badge-primary">
 					{grindFilter === 'endless'
-						? 'ENDLESS GRIND'
+						? 'Endless Practice'
 						: grindFilter === 'weak'
-							? 'NOT-STICKING GRIND (2× to clear)'
-							: 'UNLEARNED GRIND'}
+							? 'Weak Kana (2× to clear)'
+							: 'Unlearned Kana'}
 				</span>
 				<span class="mono quiz-score">
 					{sessionCorrect}/{sessionTotal} reps

@@ -284,11 +284,9 @@
 
 <div class="lab-header">
 	<div>
-		<span class="badge badge-primary">2 · Vocab Grinder (Core Priority)</span>
-		<h1>JLPT Vocabulary Grinding <span class="sub-jp">語彙</span></h1>
+		<h1>Vocabulary <span class="sub-jp">語彙</span></h1>
 		<p class="lab-desc">
-			{n5Vocab.length} N5 + {n4Vocab.length} N4 words. Track every word you get right or wrong,
-			mark what you know vs. don't know, and grind stubborn words on repeat.
+			{n5Vocab.length} N5 and {n4Vocab.length} N4 words. Track right/wrong counts, mark what you know, and drill weak words on repeat.
 		</p>
 	</div>
 
@@ -299,28 +297,28 @@
 			class:btn-primary={mode === 'browse'}
 			onclick={() => (mode = 'browse')}
 		>
-			Word List & Mark
+			Word List
 		</button>
 		<button
 			type="button"
 			class="btn btn-primary"
 			onclick={() => startGrind('weak')}
 		>
-			Grind Don't Know ({counts.weak}) →
+			Practice Weak ({counts.weak})
 		</button>
 		<button
 			type="button"
 			class="btn"
 			onclick={() => startGrind('unmastered')}
 		>
-			Grind Batch (15)
+			Practice Batch
 		</button>
 		<button
 			type="button"
 			class="btn"
 			onclick={() => startGrind('endless')}
 		>
-			Endless Grind
+			Endless
 		</button>
 	</div>
 </div>
@@ -529,10 +527,10 @@
 				<span class="badge badge-primary">
 					{selectedLevel.toUpperCase()} ·
 					{grindMode === 'endless'
-						? 'ENDLESS GRIND'
+						? 'Endless Practice'
 						: grindMode === 'weak'
-							? "DON'T KNOW GRIND (2× to clear)"
-							: 'BATCH GRIND'}
+							? 'Weak Words (2× to clear)'
+							: 'Practice Batch'}
 				</span>
 				<span class="mono quiz-score">
 					{testCorrect}/{testTotal} reps

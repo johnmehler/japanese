@@ -69,7 +69,6 @@
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
 	let dueItems = $derived(getDueReviewItems(progress));
 	let masteredCount = $derived(getMasteredUnitCount(progress));
-	let unlockedCardCount = $derived(Object.keys(progress.srsCards).length);
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
 
@@ -504,39 +503,6 @@
 		</div>
 	</section>
 {:else if screen === 'home'}
-	<div class="modes-grid">
-		<a href={`${base}/letters`} class="mode-card card">
-			<div class="mode-top">
-				<span class="mode-num mono">01</span>
-				{#if weakKanaCount > 0}
-					<span class="badge badge-primary">{weakKanaCount} not sticking</span>
-				{/if}
-			</div>
-			<strong>Kana Grind</strong>
-			<span>Track right/wrong, mark known vs. weak, and drill stubborn kana on repeat.</span>
-		</a>
-
-		<a href={`${base}/vocab`} class="mode-card card mode-vocab">
-			<div class="mode-top">
-				<span class="mode-num mono">02</span>
-				<span class="badge badge-primary">
-					{weakVocabCount > 0 ? `${weakVocabCount} to grind` : 'Core Priority'}
-				</span>
-			</div>
-			<strong>Vocab Grind</strong>
-			<span>1,300+ N5/N4 words with Know/Don't Know tracking & endless repetition.</span>
-		</a>
-
-		<a href={`${base}/tutor`} class="mode-card card">
-			<div class="mode-top">
-				<span class="mode-num mono">03</span>
-				<span class="badge">Jane Street Method</span>
-			</div>
-			<strong>Socratic Exam</strong>
-			<span>Active one-question-at-a-time reasoning exam on any grammar or vocab stage.</span>
-		</a>
-	</div>
-
 	<div class="telemetry-bar">
 		<div class="tele-item">
 			<span class="tele-label">Progress</span>
@@ -546,14 +512,14 @@
 			<span class="tele-label">Due Reviews</span>
 			<strong class:accent-num={dueItems.length > 0}>{dueItems.length}</strong>
 		</div>
-		<div class="tele-item">
-			<span class="tele-label">In SRS Memory</span>
-			<strong>{unlockedCardCount} items</strong>
-		</div>
-		<div class="tele-item">
-			<span class="tele-label">Streak</span>
-			<strong>{progress.streakDays} {progress.streakDays === 1 ? 'day' : 'days'}</strong>
-		</div>
+		<a href={`${base}/letters`} class="tele-item tele-link">
+			<span class="tele-label">Weak Kana</span>
+			<strong class:accent-num={weakKanaCount > 0}>{weakKanaCount}</strong>
+		</a>
+		<a href={`${base}/vocab`} class="tele-item tele-link">
+			<span class="tele-label">Weak Vocab</span>
+			<strong class:accent-num={weakVocabCount > 0}>{weakVocabCount}</strong>
+		</a>
 	</div>
 
 	<section class="next-card card">
@@ -1047,53 +1013,6 @@
 		line-height: 1.45;
 	}
 
-	.modes-grid {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 0.85rem;
-		margin-bottom: 1.25rem;
-	}
-
-	.mode-card {
-		padding: 1.1rem 1.2rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-		transition: border-color 0.15s, transform 0.12s;
-	}
-
-	.mode-card:hover {
-		border-color: var(--primary);
-		transform: translateY(-2px);
-	}
-
-	.mode-card.mode-vocab {
-		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-	}
-
-	.mode-top {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		margin-bottom: 0.1rem;
-	}
-
-	.mode-num {
-		font-size: 0.76rem;
-		font-weight: 700;
-		color: var(--primary);
-	}
-
-	.mode-card strong {
-		font-size: 1.05rem;
-	}
-
-	.mode-card span:last-child {
-		font-size: 0.82rem;
-		color: var(--text-secondary);
-		line-height: 1.45;
-	}
-
 	.drill-mark-row {
 		display: flex;
 		justify-content: space-between;
@@ -1114,6 +1033,14 @@
 	.btn-xs {
 		padding: 0.25rem 0.55rem;
 		font-size: 0.76rem;
+	}
+
+	.tele-link {
+		transition: border-color 0.15s;
+	}
+
+	.tele-link:hover {
+		border-color: var(--primary);
 	}
 
 	.telemetry-bar {
@@ -1809,60 +1736,10 @@
 	}
 
 	@media (max-width: 720px) {
-		.modes-grid {
-			grid-template-columns: 1fr;
-		}
 		.onboard-grid {
 			grid-template-columns: 1fr;
 		}
-		.modes-grid {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 0.85rem;
-		margin-bottom: 1.25rem;
-	}
-
-	.mode-card {
-		padding: 1.1rem 1.2rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-		transition: border-color 0.15s, transform 0.12s;
-	}
-
-	.mode-card:hover {
-		border-color: var(--primary);
-		transform: translateY(-2px);
-	}
-
-	.mode-card.mode-vocab {
-		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-	}
-
-	.mode-top {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		margin-bottom: 0.1rem;
-	}
-
-	.mode-num {
-		font-size: 0.76rem;
-		font-weight: 700;
-		color: var(--primary);
-	}
-
-	.mode-card strong {
-		font-size: 1.05rem;
-	}
-
-	.mode-card span:last-child {
-		font-size: 0.82rem;
-		color: var(--text-secondary);
-		line-height: 1.45;
-	}
-
-	.drill-mark-row {
+		.drill-mark-row {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
@@ -1882,6 +1759,14 @@
 	.btn-xs {
 		padding: 0.25rem 0.55rem;
 		font-size: 0.76rem;
+	}
+
+	.tele-link {
+		transition: border-color 0.15s;
+	}
+
+	.tele-link:hover {
+		border-color: var(--primary);
 	}
 
 	.telemetry-bar {

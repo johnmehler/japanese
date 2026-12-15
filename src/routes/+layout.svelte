@@ -5,10 +5,11 @@
 
 	let { children } = $props();
 
-	const modeLinks = [
-		{ href: '/letters', label: '1. Kana' },
-		{ href: '/vocab', label: '2. Vocab' },
-		{ href: '/tutor', label: '3. Socratic Exam' }
+	const navLinks = [
+		{ href: '/', label: 'Path' },
+		{ href: '/letters', label: 'Kana' },
+		{ href: '/vocab', label: 'Vocab' },
+		{ href: '/tutor', label: 'Exam' }
 	];
 
 	function isActive(href: string, pathname: string): boolean {
@@ -21,24 +22,15 @@
 <div class="site-shell">
 	<header class="topbar">
 		<div class="topbar-inner">
-			<div class="left-group">
-				<a href={`${base}/`} class="brand">
-					<span class="hanko" aria-hidden="true">道</span>
-					<span class="brand-text">
-						<strong class="jp-serif">日本語 Path</strong>
-						<span class="brand-sub">SRS + Socratic</span>
-					</span>
-				</a>
+			<a href={`${base}/`} class="brand">
+				<span class="hanko" aria-hidden="true">道</span>
+				<strong class="brand-name">日本語</strong>
+			</a>
 
-				<a href={`${base}/`} class="primary-tab" class:active={isActive('/', $page.url.pathname)}>
-					Study Path
-				</a>
-			</div>
-
-			<nav class="secondary-nav" aria-label="Study Modes">
-				{#each modeLinks as item}
+			<nav class="main-nav" aria-label="Primary">
+				{#each navLinks as item}
 					<a
-						href={`${base}${item.href}`}
+						href={item.href === '/' ? `${base}/` : `${base}${item.href}`}
 						class="nav-link"
 						class:active={isActive(item.href, $page.url.pathname)}
 					>
@@ -65,7 +57,7 @@
 		position: sticky;
 		top: 0;
 		z-index: 40;
-		background: color-mix(in srgb, var(--bg) 90%, transparent);
+		background: color-mix(in srgb, var(--bg) 92%, transparent);
 		backdrop-filter: blur(12px);
 		border-bottom: 1px solid var(--border);
 	}
@@ -73,87 +65,50 @@
 	.topbar-inner {
 		max-width: 1140px;
 		margin: 0 auto;
-		padding: 0.8rem 1.75rem;
+		padding: 0.75rem 1.75rem;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 1rem;
-		flex-wrap: wrap;
-	}
-
-	.left-group {
-		display: flex;
-		align-items: center;
 		gap: 1rem;
 	}
 
 	.brand {
 		display: flex;
 		align-items: center;
-		gap: 0.6rem;
+		gap: 0.55rem;
 	}
 
 	.hanko {
-		width: 1.95rem;
-		height: 1.95rem;
+		width: 1.85rem;
+		height: 1.85rem;
 		border-radius: 6px;
 		background: var(--primary);
 		color: #fff;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		font-family: var(--font-serif);
 		font-weight: 700;
-		font-size: 0.98rem;
-		box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.25);
-	}
-
-	.brand-text {
-		display: flex;
-		flex-direction: column;
-		line-height: 1.15;
-	}
-
-	.brand-text strong {
 		font-size: 0.95rem;
 	}
 
-	.brand-sub {
-		font-size: 0.66rem;
-		color: var(--text-muted);
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
+	.brand-name {
+		font-size: 1rem;
+		font-weight: 700;
+		letter-spacing: -0.01em;
 	}
 
-	.primary-tab {
-		padding: 0.42rem 0.85rem;
-		border-radius: 999px;
-		font-size: 0.85rem;
-		font-weight: 600;
-		background: var(--primary-soft);
-		color: var(--primary);
-		border: 1px solid transparent;
-	}
-
-	.primary-tab.active {
-		background: var(--primary);
-		color: #fff;
-	}
-
-	.secondary-nav {
+	.main-nav {
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
-		flex-wrap: wrap;
 	}
 
 	.nav-link {
-		padding: 0.42rem 0.78rem;
-		border-radius: var(--radius-sm);
-		font-size: 0.88rem;
+		padding: 0.42rem 0.9rem;
+		border-radius: 999px;
+		font-size: 0.9rem;
 		font-weight: 500;
 		color: var(--text-secondary);
-		border: 1px solid transparent;
 		transition: background-color 0.15s, color 0.15s;
 	}
 
@@ -163,9 +118,9 @@
 	}
 
 	.nav-link.active {
-		background: var(--surface);
-		color: var(--text);
-		border-color: var(--border);
+		background: var(--primary);
+		color: #fff;
+		font-weight: 600;
 	}
 
 	.main-container {
@@ -178,10 +133,14 @@
 
 	@media (max-width: 640px) {
 		.topbar-inner {
-			padding: 0.6rem 0.9rem;
+			padding: 0.65rem 1rem;
+		}
+		.nav-link {
+			padding: 0.36rem 0.7rem;
+			font-size: 0.84rem;
 		}
 		.main-container {
-			padding: 1rem 0.9rem 2.5rem;
+			padding: 1.25rem 1rem 3rem;
 		}
 	}
 </style>
