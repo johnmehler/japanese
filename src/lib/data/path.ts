@@ -82,6 +82,78 @@ function kanaItems(
 	}));
 }
 
+function katakanaToHiragana(str: string): string {
+	let out = '';
+	for (let i = 0; i < str.length; i++) {
+		const code = str.charCodeAt(i);
+		if (code >= 0x30a1 && code <= 0x30f6) {
+			out += String.fromCharCode(code - 0x60);
+		} else {
+			out += str[i];
+		}
+	}
+	return out;
+}
+
+/**
+ * Preferred spoken standalone reading (pure hiragana) for kanji whose primary
+ * everyday spoken form is on'yomi or a specific counting reading (numbers, etc.).
+ */
+const KANJI_PRIMARY_AUDIO: Record<string, string> = {
+	一: 'いち',
+	二: 'に',
+	三: 'さん',
+	四: 'よん',
+	五: 'ご',
+	六: 'ろく',
+	七: 'なな',
+	八: 'はち',
+	九: 'きゅう',
+	十: 'じゅう',
+	百: 'ひゃく',
+	千: 'せん',
+	万: 'まん',
+	本: 'ほん',
+	円: 'えん',
+	半: 'はん',
+	週: 'しゅう',
+	毎: 'まい',
+	午: 'ご',
+	駅: 'えき',
+	電: 'でん',
+	語: 'ご',
+	校: 'こう',
+	学: 'がく',
+	天: 'てん'
+};
+
+function kanjiPrimaryAudio(k: (typeof KANJI_LIST)[number]): string {
+	if (KANJI_PRIMARY_AUDIO[k.char]) return KANJI_PRIMARY_AUDIO[k.char];
+	if (k.kunyomi.length > 0) {
+		return k.kunyomi[0].replace(/[()（）]/g, '');
+	}
+	if (k.onyomi.length > 0) {
+		return katakanaToHiragana(k.onyomi[0]);
+	}
+	return k.char;
+}
+
+function kanjiReadingLabel(k: (typeof KANJI_LIST)[number]): string {
+	const primary = KANJI_PRIMARY_AUDIO[k.char];
+	const parts: string[] = [];
+	if (primary) {
+		parts.push(primary);
+		const kun = k.kunyomi[0];
+		if (kun && kun.replace(/[()（）]/g, '') !== primary) {
+			parts.push(kun);
+		}
+	} else {
+		if (k.kunyomi[0]) parts.push(k.kunyomi[0]);
+		if (k.onyomi[0]) parts.push(katakanaToHiragana(k.onyomi[0]));
+	}
+	return [...new Set(parts)].join(' · ');
+}
+
 function pickKanji(chars: string[]): PathItem[] {
 	const allMeanings = KANJI_LIST.map((k) => k.meaning);
 	return chars
@@ -92,10 +164,10 @@ function pickKanji(chars: string[]): PathItem[] {
 			kind: 'choice' as const,
 			category: 'kanji' as const,
 			prompt: k.char,
-			subprompt: `Radical: ${k.radical} (${k.radicalMeaning}) · ${[...k.kunyomi.slice(0, 1), ...k.onyomi.slice(0, 1)].join(' / ')}`,
+			subprompt: kanjiReadingLabel(k),
 			answer: k.meaning,
 			acceptedAnswers: [k.meaning],
-			audioText: k.compounds[0]?.word ?? k.char,
+			audioText: kanjiPrimaryAudio(k),
 			hint: k.mnemonic,
 			distractors: allMeanings.filter((m) => m !== k.meaning)
 		}));
