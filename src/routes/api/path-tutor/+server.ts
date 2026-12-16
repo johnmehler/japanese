@@ -56,7 +56,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	const scopePolicy =
 		unit.order <= 5
 			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
-			: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
+			: unit.order <= 7
+				? `SCOPE RULE (UNITS 6–7 PRESENT TENSE ONLY): Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. The learner has NOT learned past tense (でした/だった/〜ました/〜た), verb conjugation rules, 〜たい, 〜て form, or adjectives yet — NEVER quiz past tense or unlearned words.`
+				: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
 
 	const teacherFocus = body.socraticBrief?.trim()
 		? `Teacher's Adaptive Brief for this lesson: ${body.socraticBrief.trim()}`

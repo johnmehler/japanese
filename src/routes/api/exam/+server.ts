@@ -49,6 +49,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		? `STRICT VOCABULARY SCOPE: The student has ONLY been taught these Japanese vocabulary words so far: ${taughtVocab}. You MUST build your exam sentences and questions strictly using words from this list (and grammar from the covered units). NEVER test or expect the student to know unlearned vocabulary.`
 		: 'STRICT VOCABULARY SCOPE: Kana phase only — do NOT quiz English vocabulary meanings; only test reading, voicing, glides, and mora timing.';
 
+	const grammarScopeRule =
+		def.unlockAfterUnitOrder <= 7
+			? 'STRICT GRAMMAR SCOPE (UNITS 1–7 ONLY): The student has ONLY learned kana, present-tense copula (A は B です/だ and negative じゃありません/ではありません), and core particles (は・が・を・に・で・と) with basic present-tense verbs. They have NOT learned past tense (でした/だった/〜ました/〜ませんでした/〜た), verb conjugation rules, 〜たい, 〜て form, adjectives, or clock/calendar numbers yet. NEVER ask about past tense or use past-tense Japanese forms!'
+			: def.unlockAfterUnitOrder <= 9
+				? 'STRICT GRAMMAR SCOPE (UNITS 1–9 ONLY): Do NOT test 〜て form, い/な adjective conjugations, or Unit 11 connectors (から/けど/まえに/あとで/ことができる).'
+				: 'STRICT GRAMMAR SCOPE: Only test grammar explicitly listed in the covered units above.';
+
 	const totalQs = def.socraticQuestionCount || 4;
 
 	const system = `You are a strict university Japanese examiner administering Section II (Oral/Socratic Defense) of:
@@ -61,6 +68,7 @@ ${coveredUnits}
 Items missed on Section I (Written): ${missedText}
 ${scriptRule}
 ${vocabScopeRule}
+${grammarScopeRule}
 
 ## Strict Formal Examination Rules
 1. Communicate strictly in **English** (Japanese only for target words/sentences).

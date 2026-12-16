@@ -39,7 +39,7 @@
 	type ExamPhase = 'overview' | 'written' | 'socratic' | 'report';
 
 	interface WrittenResult {
-		item: PathItem;
+		item: ExamQuestion;
 		userAnswer: string;
 		correct: boolean;
 	}
@@ -79,6 +79,7 @@
 
 	// Final graded report
 	let finalAttempt = $state<AssessmentAttempt | null>(null);
+	let reviewFilter = $state<'all' | 'missed'>('all');
 
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let courseAvg = $derived(computeCourseAverage(transcript));
@@ -93,11 +94,30 @@
 		mastery = loadMasteryMap();
 		mistakeLog = loadMistakeLog();
 
+		const reviewDate = $page.url.searchParams.get('review');
+		if (reviewDate) {
+			const match =
+				transcript.attempts.find((a) => String(a.date) === reviewDate) ??
+				Object.values(transcript.bestByAssessment).find((a) => String(a.date) === reviewDate);
+			if (match) {
+				openAttemptReview(match);
+				return;
+			}
+		}
+
 		const startId = $page.url.searchParams.get('id');
 		if (startId && SYLLABUS_ASSESSMENTS.some((a) => a.id === startId)) {
 			startAssessment(getAssessmentById(startId));
 		}
 	});
+
+	function openAttemptReview(att: AssessmentAttempt) {
+		stopTimer();
+		activeDef = getAssessmentById(att.assessmentId);
+		finalAttempt = att;
+		reviewFilter = 'all';
+		phase = 'report';
+	}
 
 	onDestroy(() => {
 		stopTimer();
@@ -368,11 +388,27 @@
 			finalPercent,
 			letterGrade: toLetterGrade(finalPercent),
 			passed,
-			examinerNote: critique
+			examinerNote: critique,
+			elapsedSec,
+			writtenItems: writtenResults.map((r) => ({
+				prompt: r.item.prompt,
+				answer: r.item.answer,
+				userAnswer: r.userAnswer,
+				correct: r.correct,
+				audioText: r.item.audioText,
+				questionLabel: r.item.questionLabel,
+				passage: r.item.passage,
+				audioOnly: r.item.audioOnly
+			})),
+			socraticTranscript: socraticMsgs.map((m) => ({
+				role: m.role,
+				content: m.content
+			}))
 		};
 
 		transcript = recordAssessmentAttempt(transcript, attempt);
 		finalAttempt = attempt;
+		reviewFilter = 'all';
 		phase = 'report';
 	}
 
@@ -491,6 +527,15 @@
 				</div>
 
 				<div class="exam-row-actions">
+					{#if best}
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							onclick={() => openAttemptReview(best)}
+						>
+							Review
+						</button>
+					{/if}
 					<button
 						type="button"
 						class="btn"
@@ -514,7 +559,7 @@
 		<section class="history-section card">
 			<h3>Academic Transcript</h3>
 			<div class="history-table">
-				{#each transcript.attempts.slice(0, 10) as att}
+				{#each transcript.attempts.slice(0, 15) as att}
 					{@const def = getAssessmentById(att.assessmentId)}
 					<div class="hist-row">
 						<span class="hist-title">{def.title}</span>
@@ -530,6 +575,13 @@
 						>
 							{att.letterGrade} ({att.finalPercent}%)
 						</span>
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							onclick={() => openAttemptReview(att)}
+						>
+							Review →
+						</button>
 					</div>
 				{/each}
 			</div>
@@ -690,7 +742,10 @@
 		</form>
 	</section>
 {:else if phase === 'report' && finalAttempt}
-	{@const missedWritten = writtenResults.filter((r) => !r.correct)}
+	{@const allWritten = finalAttempt.writtenItems ?? []}
+	{@const missedWritten = allWritten.filter((r) => !r.correct)}
+	{@const displayedWritten = reviewFilter === 'missed' ? missedWritten : allWritten}
+	{@const oralLog = finalAttempt.socraticTranscript ?? []}
 	<section class="report-card card">
 		<div class="report-top">
 			<div>
@@ -704,6 +759,7 @@
 						: `FAILED — Retake Required (${activeDef.passPercent}% to pass)`}
 				</span>
 				<h1>{activeDef.title}</h1>
+				<p class="report-date mono">{new Date(finalAttempt.date).toLocaleString()}</p>
 			</div>
 			<div class="grade-seal" class:pass={finalAttempt.passed}>
 				<strong>{finalAttempt.letterGrade}</strong>
@@ -724,10 +780,12 @@
 					<strong>{finalAttempt.socraticPercent}%</strong>
 				</div>
 			{/if}
-			<div class="r-stat">
-				<span>Time</span>
-				<strong class="mono">{formatTime(elapsedSec)}</strong>
-			</div>
+			{#if finalAttempt.elapsedSec !== undefined}
+				<div class="r-stat">
+					<span>Time</span>
+					<strong class="mono">{formatTime(finalAttempt.elapsedSec)}</strong>
+				</div>
+			{/if}
 		</div>
 
 		{#if finalAttempt.examinerNote}
@@ -737,39 +795,114 @@
 			</div>
 		{/if}
 
-		{#if missedWritten.length > 0}
+		{#if allWritten.length > 0}
 			<div class="missed-review">
-				<h3>Missed Questions ({missedWritten.length}) — Added to Running Mistake Log</h3>
-				<div class="missed-list">
-					{#each missedWritten as r}
-						<div class="missed-row">
-							<button
-								type="button"
-								class="mini-audio"
-								onclick={() => speakJapanese(r.item.audioText)}
-							>
-								🔊
-							</button>
-							<strong>{r.item.prompt}</strong>
-							<span class="m-ans">Correct: <strong>{r.item.answer}</strong></span>
-							<span class="m-wrong">You answered: <code>{r.userAnswer}</code></span>
-						</div>
+				<div class="review-head">
+					<h3>Section I (Written) Review</h3>
+					<div class="filter-pills">
+						<button
+							type="button"
+							class="btn btn-sm"
+							class:btn-primary={reviewFilter === 'all'}
+							class:btn-ghost={reviewFilter !== 'all'}
+							onclick={() => (reviewFilter = 'all')}
+						>
+							All ({allWritten.length})
+						</button>
+						<button
+							type="button"
+							class="btn btn-sm"
+							class:btn-primary={reviewFilter === 'missed'}
+							class:btn-ghost={reviewFilter !== 'missed'}
+							onclick={() => (reviewFilter = 'missed')}
+						>
+							Missed ({missedWritten.length})
+						</button>
+					</div>
+				</div>
+
+				{#if displayedWritten.length === 0}
+					<p class="review-empty">Perfect Section I — zero missed questions.</p>
+				{:else}
+					<div class="missed-list">
+						{#each displayedWritten as r, i}
+							<div class="missed-row" class:ok-row={r.correct}>
+								<span class="res-mark mono" class:ok={r.correct}>
+									{r.correct ? '✓' : '✗'}
+								</span>
+								{#if r.audioText}
+									<button
+										type="button"
+										class="mini-audio"
+										onclick={() => speakJapanese(r.audioText ?? '')}
+									>
+										🔊
+									</button>
+								{/if}
+								<div class="review-q-col">
+									{#if r.audioOnly}
+										<strong>Listening: {r.questionLabel ?? r.prompt}</strong>
+										{#if r.audioText}
+											<span class="review-sub">Audio: {r.audioText}</span>
+										{/if}
+									{:else if r.passage}
+										<strong>Reading: {r.questionLabel ?? r.prompt}</strong>
+										<span class="review-sub">{r.passage}</span>
+									{:else}
+										<strong>{r.prompt}</strong>
+									{/if}
+								</div>
+								<span class="m-ans">Correct: <strong>{r.answer}</strong></span>
+								<span class="m-wrong">
+									Your answer: <code class:ans-ok={r.correct}>{r.userAnswer}</code>
+								</span>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{:else}
+			<p class="review-empty">
+				Question-by-question review is saved for all exams taken from this point forward.
+			</p>
+		{/if}
+
+		{#if oralLog.length > 0}
+			<div class="oral-review">
+				<h3>Section II (Oral / Socratic Defense) Transcript</h3>
+				<div class="oral-review-list">
+					{#each oralLog as entry}
+						<article
+							class="msg"
+							class:user={entry.role === 'user'}
+							class:assistant={entry.role === 'assistant'}
+						>
+							<span class="msg-author">{entry.role === 'assistant' ? 'Examiner' : 'You'}</span>
+							<div class="msg-bubble">
+								{#each splitLines(entry.content) as line}
+									<p class="msg-line" class:jp-big={line.isJp}>{@html line.html}</p>
+								{/each}
+							</div>
+						</article>
 					{/each}
 				</div>
 			</div>
 		{/if}
 
 		<div class="report-actions">
-			{#if !finalAttempt.passed}
-				<button type="button" class="btn btn-primary" onclick={() => startAssessment(activeDef)}>
-					Retake {activeDef.kind === 'quiz' ? 'Quiz' : 'Exam'}
-				</button>
-			{/if}
+			<button
+				type="button"
+				class="btn"
+				class:btn-primary={!finalAttempt.passed}
+				onclick={() => startAssessment(activeDef)}
+			>
+				Retake {activeDef.kind === 'quiz' ? 'Quiz' : 'Exam'}
+			</button>
 			<a href={`${base}/`} class="btn" class:btn-primary={finalAttempt.passed}>
 				Return to Path →
 			</a>
 			<button type="button" class="btn btn-ghost" onclick={() => (phase = 'overview')}>
-				View Transcript
+				All Exams & Transcript
 			</button>
 		</div>
 	</section>
@@ -1264,9 +1397,49 @@
 		color: var(--primary);
 	}
 
-	.missed-review h3 {
+	.missed-review h3,
+	.oral-review h3 {
 		font-size: 0.98rem;
 		margin-bottom: 0.65rem;
+	}
+
+	.report-date {
+		font-size: 0.78rem;
+		color: var(--text-muted);
+		margin-top: 0.2rem;
+	}
+
+	.exam-row-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+
+	.review-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.65rem;
+	}
+
+	.review-head h3 {
+		margin-bottom: 0;
+	}
+
+	.filter-pills {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.review-empty {
+		font-size: 0.88rem;
+		color: var(--text-secondary);
+		padding: 0.75rem 0.9rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
 	}
 
 	.missed-list {
@@ -1285,6 +1458,48 @@
 		border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border));
 		font-size: 0.88rem;
 		flex-wrap: wrap;
+	}
+
+	.missed-row.ok-row {
+		background: var(--surface-alt);
+		border-color: var(--border);
+	}
+
+	.res-mark {
+		font-weight: 700;
+		color: var(--primary);
+		width: 1.1rem;
+		text-align: center;
+	}
+
+	.res-mark.ok {
+		color: var(--success);
+	}
+
+	.review-q-col {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		min-width: 120px;
+	}
+
+	.review-sub {
+		font-size: 0.8rem;
+		color: var(--text-secondary);
+	}
+
+	.ans-ok {
+		color: var(--success);
+	}
+
+	.oral-review-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		padding: 0.9rem 1rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
 	}
 
 	.mini-audio {

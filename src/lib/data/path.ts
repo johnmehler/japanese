@@ -317,8 +317,8 @@ export const FLUENCY_PATH: PathUnit[] = [
 			{ id: 'v:koohii', kind: 'choice', category: 'vocab', prompt: 'コーヒー', answer: 'coffee', acceptedAnswers: ['coffee'], audioText: 'コーヒー', distractors: ['tea', 'water', 'bread', 'book'] },
 			{ id: 'v:pan', kind: 'choice', category: 'vocab', prompt: 'パン', answer: 'bread', acceptedAnswers: ['bread'], audioText: 'パン', distractors: ['coffee', 'tea', 'water', 'book'] }
 		],
-		socraticGoal: 'Verify forming affirmative, negative (じゃない/ではありません), and past (でした/だった) noun sentences in kana, and why topic は is written は but read "wa".',
-		socraticConcepts: ['A は B です', 'Negative じゃない / ではありません', 'Past でした / だった', 'Omission of obvious subjects'],
+		socraticGoal: 'Verify forming present affirmative (A は B です/だ) and present negative (じゃない/ではありません) noun sentences in kana, and why topic は is written は but read "wa". Do NOT test past tense yet.',
+		socraticConcepts: ['A は B です / だ (present affirmative)', 'Negative じゃない / ではありません', 'Topic particle は (pronounced "wa")', 'Omission of obvious subjects'],
 		offlineQuestions: [
 			{
 				q: 'Turn 「わたしは がくせいです」 ("I am a student") into polite negative ("I am not a student"). Why is the particle written は instead of わ?',
@@ -406,8 +406,8 @@ export const FLUENCY_PATH: PathUnit[] = [
 		jp: 'N5動詞活用と漢字②',
 		stageLabel: 'Phase 3 · JLPT N5 Grammar & Kanji',
 		estimatedMin: 9,
-		brief: 'Master N5 verb conjugation (Ichidan vs Godan, ます/ません/ました, plain ない/た, 〜ませんか/ましょう, 〜たい) plus 14 core N5 action kanji and 8 essential daily-routine verbs.',
-		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます/たい, u → a for ない). Watch sneaky Godan verbs like かえる (return) and はいる (enter)!',
+		brief: 'Master N5 past tense & verb conjugation (Ichidan vs Godan, ます/ません/ました/ませんでした, copula past でした/だった, plain ない/た, 〜ませんか/ましょう, 〜たい) plus 14 core N5 action kanji and 8 essential daily-routine verbs.',
+		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます/たい, u → a for ない). Past tense uses ました/ませんでした for verbs and でした/だった for nouns. Watch sneaky Godan verbs like かえる and はいる!',
 		items: [
 			...pickKanji(['行', '来', '見', '食', '飲', '聞', '読', '書', '話', '買', '入', '出', '立', '言']),
 			{ id: 'v:okiru', kind: 'choice', category: 'vocab', prompt: 'おきる', kanjiPrompt: '起きる', requiredKanji: ['起'], answer: 'to wake up', acceptedAnswers: ['to wake up'], audioText: 'おきる', distractors: ['to sleep', 'to return home', 'to enter', 'to meet'] },
@@ -419,8 +419,8 @@ export const FLUENCY_PATH: PathUnit[] = [
 			{ id: 'v:tsukuru', kind: 'choice', category: 'vocab', prompt: 'つくる', kanjiPrompt: '作る', requiredKanji: ['作'], answer: 'to make', acceptedAnswers: ['to make'], audioText: 'つくる', distractors: ['to turn off', 'to meet', 'to leave, exit', 'to wake up'] },
 			{ id: 'v:kesu', kind: 'choice', category: 'vocab', prompt: 'けす', kanjiPrompt: '消す', requiredKanji: ['消'], answer: 'to turn off', acceptedAnswers: ['to turn off'], audioText: 'けす', distractors: ['to make', 'to sleep', 'to enter', 'to meet'] }
 		],
-		socraticGoal: 'Test N5 verb classes (たべる vs かえる), forming polite past/negative, 〜ましょう (let’s), and 〜たい (want to).',
-		socraticConcepts: ['Ichidan vs Godan', 'ます / ません / ました / ませんでした', '〜ませんか / 〜ましょう', '〜たい (want to do)'],
+		socraticGoal: 'Test N5 verb classes (たべる vs かえる), forming polite past/negative (ました/ませんでした and copula past でした/だった), 〜ましょう (let’s), and 〜たい (want to).',
+		socraticConcepts: ['Ichidan vs Godan', 'ます / ません / ました / ませんでした', 'Copula past でした / だった', '〜ませんか / 〜ましょう', '〜たい (want to do)'],
 		offlineQuestions: [
 			{
 				q: 'Both たべる (eat) and かえる (return home) end in -eru. What is the polite ます-form of かえる, and how do you say "I want to return home" using 〜たい?',

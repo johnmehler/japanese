@@ -24,6 +24,22 @@ export interface AssessmentDef {
 	description: string;
 }
 
+export interface WrittenAttemptItem {
+	prompt: string;
+	answer: string;
+	userAnswer: string;
+	correct: boolean;
+	audioText?: string;
+	questionLabel?: string;
+	passage?: string;
+	audioOnly?: boolean;
+}
+
+export interface SocraticTranscriptEntry {
+	role: 'user' | 'assistant';
+	content: string;
+}
+
 export interface AssessmentAttempt {
 	assessmentId: string;
 	date: number;
@@ -35,6 +51,9 @@ export interface AssessmentAttempt {
 	letterGrade: string;
 	passed: boolean;
 	examinerNote?: string;
+	elapsedSec?: number;
+	writtenItems?: WrittenAttemptItem[];
+	socraticTranscript?: SocraticTranscriptEntry[];
 }
 
 export interface TranscriptState {

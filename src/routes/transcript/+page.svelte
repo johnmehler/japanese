@@ -343,6 +343,11 @@
 					{:else}
 						<span class="badge">{unlocked ? 'DUE' : 'NOT TAKEN'}</span>
 					{/if}
+					{#if best}
+						<a href={`${base}/exam?review=${best.date}`} class="btn btn-ghost btn-xs">
+							Review
+						</a>
+					{/if}
 					<a href={`${base}/exam?id=${def.id}`} class="btn btn-xs">
 						{best ? 'Retake' : 'Sit'}
 					</a>
@@ -418,13 +423,18 @@
 							{#if att.examinerNote} · {att.examinerNote}{/if}
 						</span>
 					</div>
-					<span
-						class="badge"
-						class:badge-success={att.passed}
-						class:badge-primary={!att.passed}
-					>
-						{att.passed ? 'PASS' : 'FAIL'} · {att.letterGrade} ({att.finalPercent}%)
-					</span>
+					<div class="rec-right">
+						<span
+							class="badge"
+							class:badge-success={att.passed}
+							class:badge-primary={!att.passed}
+						>
+							{att.passed ? 'PASS' : 'FAIL'} · {att.letterGrade} ({att.finalPercent}%)
+						</span>
+						<a href={`${base}/exam?review=${att.date}`} class="btn btn-ghost btn-xs">
+							Review →
+						</a>
+					</div>
 				</div>
 			{/each}
 		</div>
