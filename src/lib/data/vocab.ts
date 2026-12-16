@@ -8,11 +8,29 @@ export type VocabItem = {
 	romaji: string;
 	meaning: string;
 	unit: number;
+	pathUnit: number; // 6-12 for JLPT N5 chapters (aligned to Fluency Path Units 6-12)
+	setLabel: string; // e.g. '6A', '6B', '7A'
+	genkiLesson: number | null;
 };
+
+export interface VocabSet {
+	id: string; // e.g. '6A'
+	label: string; // e.g. 'List 6A'
+	pathUnit: number;
+	words: VocabItem[];
+}
+
+export interface VocabChapter {
+	pathUnit: number;
+	title: string;
+	jp: string;
+	sets: VocabSet[];
+	totalWords: number;
+}
 
 export const n4Vocab: VocabItem[] = parseVocabCsv(n4Csv, 'n4');
 
-const legacyN5Vocab: VocabItem[] = [
+const legacyN5Vocab: Omit<VocabItem, 'pathUnit' | 'setLabel' | 'genkiLesson'>[] = [
 	{ id: 'watashi', word: '私', kana: 'わたし', romaji: 'watashi', meaning: 'I, me', unit: 1 },
 	{ id: 'anata', word: 'あなた', kana: 'あなた', romaji: 'anata', meaning: 'you', unit: 1 },
 	{ id: 'kare', word: '彼', kana: 'かれ', romaji: 'kare', meaning: 'he, boyfriend', unit: 1 },
@@ -242,14 +260,43 @@ export function isReadingCorrect(userInput: string, targetKana: string, targetRo
 	return false;
 }
 
+const N5_CHAPTER_META: Record<number, { title: string; jp: string }> = {
+	6: { title: 'Unit 6 Vocab: Identity, People, Classroom & Objects', jp: '第6課 語彙' },
+	7: { title: 'Unit 7 Vocab: Daily Actions, Places, Food & Transport', jp: '第7課 語彙' },
+	8: { title: 'Unit 8 Vocab: Time, Numbers, Counters & Weather', jp: '第8課 語彙' },
+	9: { title: 'Unit 9 Vocab: Daily Routines, Family, Verbs & Work', jp: '第9課 語彙' },
+	10: { title: 'Unit 10 Vocab: Adjectives, Descriptions & Travel', jp: '第10課 語彙' },
+	11: { title: 'Unit 11 Vocab: Health, Hobbies & Everyday Connectors', jp: '第11課 語彙' },
+	12: { title: 'Unit 12 Vocab: Complete JLPT N5 Synthesis Deck', jp: '第12課 総合語彙' }
+};
+
+function extractGenkiLesson(tags: string): number | null {
+	const matches = [...tags.matchAll(/Genki_Ln\.(\d+)/g)].map((m) => Number(m[1]));
+	if (matches.length === 0) return null;
+	return Math.min(...matches);
+}
+
+function genkiToPathUnit(lesson: number | null): number | null {
+	if (lesson === null) return null;
+	if (lesson <= 2) return 6;
+	if (lesson <= 4) return 7;
+	if (lesson <= 6) return 8;
+	if (lesson <= 8) return 9;
+	if (lesson <= 10) return 10;
+	if (lesson <= 12) return 11;
+	return 12;
+}
+
 function parseVocabCsv(csv: string, level: string): VocabItem[] {
 	const rows = csv.trim().split(/\r?\n/).slice(1);
 	const unitSize = Math.ceil(rows.length / 5);
-	return rows.map((row, index) => {
+
+	const rawItems = rows.map((row, index) => {
 		const fields = [...row.matchAll(/(?:^|,)\s*(?:"([^"]*(?:""[^"]*)*)"|([^,]*))/g)].map(
 			(match) => (match[1] ?? match[2] ?? '').replace(/""/g, '"').trim()
 		);
-		const [word, kana, meaning] = fields;
+		const [word, kana, meaning, tags = ''] = fields;
+		const genkiLesson = extractGenkiLesson(tags);
 		return {
 			id: `${level}-${index}-${word}`,
 			word,
@@ -257,9 +304,94 @@ function parseVocabCsv(csv: string, level: string): VocabItem[] {
 			romaji: kanaToRomaji(kana),
 			meaning,
 			unit: Math.floor(index / unitSize) + 1,
+			pathUnit: 12,
+			setLabel: '',
+			genkiLesson
+		};
+	});
+
+	if (level !== 'n5') {
+		return rawItems;
+	}
+
+	// Bucket N5 words into Path Units 6-12: Genki Ln.1-12 words first (high-school textbook order),
+	// then distribute remaining N5 words evenly so every chapter has ~100 high-utility words.
+	const buckets: Record<number, VocabItem[]> = { 6: [], 7: [], 8: [], 9: [], 10: [], 11: [], 12: [] };
+	const untagged: VocabItem[] = [];
+
+	for (const item of rawItems) {
+		const mapped = genkiToPathUnit(item.genkiLesson);
+		if (mapped !== null) {
+			buckets[mapped].push(item);
+		} else {
+			untagged.push(item);
+		}
+	}
+
+	// Sort Genki-tagged words inside each unit by Genki lesson ascending
+	for (const u of [6, 7, 8, 9, 10, 11, 12]) {
+		buckets[u].sort((a, b) => (a.genkiLesson ?? 99) - (b.genkiLesson ?? 99));
+	}
+
+	// Distribute untagged N5 words to bring Units 6-11 up to ~100 words each, rest into Unit 12
+	const targetPerUnit = 100;
+	let cursor = 0;
+	for (const u of [6, 7, 8, 9, 10, 11]) {
+		while (buckets[u].length < targetPerUnit && cursor < untagged.length) {
+			buckets[u].push(untagged[cursor++]);
+		}
+	}
+	while (cursor < untagged.length) {
+		buckets[12].push(untagged[cursor++]);
+	}
+
+	// Assign pathUnit and 15-word set labels (6A, 6B, 6C...)
+	const SET_SIZE = 15;
+	const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+	for (const u of [6, 7, 8, 9, 10, 11, 12]) {
+		buckets[u].forEach((item, idx) => {
+			item.pathUnit = u;
+			const setIdx = Math.floor(idx / SET_SIZE);
+			item.setLabel = `${u}${letters[setIdx] ?? String(setIdx + 1)}`;
+		});
+	}
+
+	return rawItems;
+}
+
+export const n5Vocab: VocabItem[] = parseVocabCsv(n5Csv, 'n5');
+
+export function getN5VocabChapters(): VocabChapter[] {
+	return [6, 7, 8, 9, 10, 11, 12].map((pathUnit) => {
+		const chapterWords = n5Vocab.filter((v) => v.pathUnit === pathUnit);
+		// Preserve set order (6A, 6B, ...)
+		const setMap = new Map<string, VocabItem[]>();
+		for (const w of chapterWords) {
+			const list = setMap.get(w.setLabel) ?? [];
+			list.push(w);
+			setMap.set(w.setLabel, list);
+		}
+		const sets: VocabSet[] = [...setMap.entries()]
+			.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+			.map(([id, words]) => ({
+				id,
+				label: `List ${id}`,
+				pathUnit,
+				words
+			}));
+
+		const meta = N5_CHAPTER_META[pathUnit];
+		return {
+			pathUnit,
+			title: meta.title,
+			jp: meta.jp,
+			sets,
+			totalWords: chapterWords.length
 		};
 	});
 }
 
-export const n5Vocab: VocabItem[] = parseVocabCsv(n5Csv, 'n5');
+export function getN5VocabForPathUnit(pathUnit: number): VocabItem[] {
+	return n5Vocab.filter((v) => v.pathUnit === pathUnit);
+}
 

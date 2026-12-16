@@ -30,7 +30,7 @@
 		type MistakeEntry
 	} from '$lib/masteryStore';
 	import { getKana } from '$lib/data/kana';
-	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
 	import {
 		SYLLABUS_ASSESSMENTS,
 		getNextDueAssessment,
@@ -101,6 +101,9 @@
 	);
 	let weakVocabCount = $derived(
 		Object.entries(mastery).filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r)).length
+	);
+	let n5KnownCount = $derived(
+		n5Vocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length
 	);
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
@@ -715,6 +718,10 @@
 			<strong class:accent-num={weakKanaCount > 0}>{weakKanaCount}</strong>
 		</a>
 		<a href={`${base}/vocab`} class="tele-item tele-link">
+			<span class="tele-label">N5 Vocab</span>
+			<strong>{n5KnownCount} / {n5Vocab.length}</strong>
+		</a>
+		<a href={`${base}/vocab?mode=weak`} class="tele-item tele-link">
 			<span class="tele-label">Weak Vocab</span>
 			<strong class:accent-num={weakVocabCount > 0}>{weakVocabCount}</strong>
 		</a>
@@ -894,13 +901,18 @@
 
 		<div class="unit-list">
 			{#each FLUENCY_PATH as unit, idx}
-				{@const mastery = progress.unitMastery[unit.id] ?? 0}
+				{@const unitMasteryLvl = progress.unitMastery[unit.id] ?? 0}
 				{@const isCurrent = idx === progress.currentUnitIndex}
-				{@const isMastered = mastery >= 4}
+				{@const isMastered = unitMasteryLvl >= 4}
 				{@const isLocked = idx > progress.currentUnitIndex && !isMastered}
 				{@const unstudiedCount = isMastered
 					? unit.items.filter((it) => !progress.srsCards[it.id]).length
 					: 0}
+				{@const chVocab = unit.order >= 6 ? getN5VocabForPathUnit(unit.order) : []}
+				{@const chKnown =
+					chVocab.length > 0
+						? chVocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length
+						: 0}
 				<article
 					class="unit-row card"
 					class:current={isCurrent}
@@ -915,7 +927,7 @@
 							<div class="unit-meta">
 								<span class="unit-stage">{unit.stageLabel}</span>
 								{#if isMastered}
-									<span class="badge badge-success">{mastery}/5 Mastered</span>
+									<span class="badge badge-success">{unitMasteryLvl}/5 Mastered</span>
 									{#if unstudiedCount > 0}
 										<span class="badge badge-primary">+{unstudiedCount} new items</span>
 									{/if}
@@ -927,10 +939,20 @@
 								<span>Unit {unit.order}: {unit.title}</span>
 								<span class="unit-jp jp-serif">{unit.jp}</span>
 							</h3>
+							{#if chVocab.length > 0}
+								<p class="unit-vocab-meta mono">
+									N5 Vocab Deck: {chKnown} / {chVocab.length} words mastered ({Math.ceil(chVocab.length / 15)} lists)
+								</p>
+							{/if}
 						</div>
 					</div>
 
 					<div class="unit-right">
+						{#if chVocab.length > 0 && !isLocked}
+							<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">
+								Vocab Lists →
+							</a>
+						{/if}
 						{#if isCurrent}
 							<button
 								type="button"
@@ -1785,6 +1807,19 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.85rem;
+	}
+
+	.unit-vocab-meta {
+		font-size: 0.76rem;
+		color: var(--text-secondary);
+		margin-top: 0.25rem;
+	}
+
+	.unit-right {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		flex-wrap: wrap;
 	}
 
 	.status-dot {

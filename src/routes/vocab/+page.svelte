@@ -1,7 +1,15 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
-	import { n4Vocab, n5Vocab, isReadingCorrect, type VocabItem } from '$lib/data/vocab';
+	import { page } from '$app/stores';
+	import {
+		getN5VocabChapters,
+		isReadingCorrect,
+		n4Vocab,
+		n5Vocab,
+		type VocabItem,
+		type VocabSet
+	} from '$lib/data/vocab';
 	import {
 		countByStatus,
 		getRecord,
@@ -15,81 +23,159 @@
 		weaknessScore,
 		type MasteryMap
 	} from '$lib/masteryStore';
+	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { speakJapanese } from '$lib/audio';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
-	type Level = 'n5' | 'n4';
-	type Mode = 'browse' | 'grind';
-	type GrindMode = 'weak' | 'unmastered' | 'endless';
-	type ListFilter = 'all' | 'weak' | 'known' | 'unseen';
-	type QuizFormat = 'meaning' | 'reading' | 'mixed';
+	type ScreenMode = 'browse' | 'study-set';
+	type SetStage = 'list' | 'recognition' | 'recall' | 'sentences' | 'done';
 
-	interface TestQuestion {
+	interface DrillCard {
 		item: VocabItem;
-		type: 'meaning' | 'reading';
 		choices?: string[];
 	}
 
+	interface ChatMsg {
+		id: string;
+		role: 'user' | 'assistant';
+		content: string;
+	}
+
+	const chapters = getN5VocabChapters();
+
 	let mastery = $state<MasteryMap>({});
-	let selectedLevel = $state<Level>('n5');
-	let selectedUnit = $state<number | 'all'>(1);
-	let listFilter = $state<ListFilter>('all');
-	let search = $state('');
+	let unlockedKanji = $state<Set<string>>(new Set());
+	let activePathUnit = $state<number>(6);
 	let showKanji = $state(false);
-	let showManual = $state(false);
-	let mode = $state<Mode>('browse');
-	let grindMode = $state<GrindMode>('weak');
-	let quizFormat = $state<QuizFormat>('meaning');
-	let activeLessonLabel = $state('');
+	let showBrowser = $state(false);
+	let browserLevel = $state<'n5' | 'n4'>('n5');
+	let browserFilter = $state<'all' | 'weak' | 'known' | 'unseen'>('all');
+	let search = $state('');
 
-	// Grind state
-	let queue = $state<TestQuestion[]>([]);
-	let sessionHits = $state<Record<string, number>>({});
-	let current = $state<TestQuestion | null>(null);
-	let input = $state('');
-	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
+	// 4-Stage Vocab Set Study State
+	let mode = $state<ScreenMode>('browse');
+	let setStage = $state<SetStage>('list');
+	let activeSet = $state<VocabSet | null>(null);
+	let activeSetTitle = $state('');
+	let activeSetUnitOrder = $state(6);
+	let isWeakDoubleDown = $state(false);
+
+	// Stage 2 & 3 drill state
+	let drillQueue = $state<DrillCard[]>([]);
+	let currentCard = $state<DrillCard | null>(null);
+	let recallInput = $state('');
+	let recallImeMode = $state<InputMode>('hiragana');
+	let recallInputEl = $state<KanaInput | null>(null);
 	let selectedChoice = $state<string | null>(null);
-	let testTotal = $state(0);
-	let testCorrect = $state(0);
-	let inputMode = $state<InputMode>('hiragana');
-	let inputEl = $state<KanaInput | null>(null);
+	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
+	let peekedHint = $state(false);
+	let stageTotal = $state(0);
+	let stageDone = $state(0);
+	let setMissedIds = $state<string[]>([]);
 
-	onMount(() => {
-		mastery = loadMasteryMap();
-	});
+	// Stage 4 AI Sentence Practice state
+	let sentenceMsgs = $state<ChatMsg[]>([]);
+	let sentenceInput = $state('');
+	let sentenceImeMode = $state<InputMode>('hiragana');
+	let sentenceInputEl = $state<KanaInput | null>(null);
+	let chatScrollEl = $state<HTMLDivElement | null>(null);
+	let isStreaming = $state(false);
+	let streamingText = $state('');
+	let sentenceSummary = $state<string | null>(null);
+	let sentenceError = $state<string | null>(null);
 
 	function vocabKey(id: string): string {
 		return `vocab:${id}`;
 	}
 
-	let levelVocab = $derived(selectedLevel === 'n4' ? n4Vocab : n5Vocab);
-	let maxUnit = $derived(Math.max(1, ...levelVocab.map((v) => v.unit)));
-	let unitNumbers = $derived(Array.from({ length: maxUnit }, (_, i) => i + 1));
+	onMount(() => {
+		mastery = loadMasteryMap();
+		const progress = loadPathProgress();
+		unlockedKanji = getUnlockedKanjiSet(progress);
 
-	let unitVocab = $derived(
-		selectedUnit === 'all' ? levelVocab : levelVocab.filter((v) => v.unit === selectedUnit)
+		// Default to learner's current path unit (clamped to 6-12) or URL param
+		const paramUnit = Number($page.url.searchParams.get('pathUnit'));
+		if (paramUnit >= 6 && paramUnit <= 12) {
+			activePathUnit = paramUnit;
+		} else {
+			const currentOrder = progress.currentUnitIndex + 1;
+			activePathUnit = Math.max(6, Math.min(12, currentOrder));
+		}
+
+		const paramSet = $page.url.searchParams.get('set');
+		if (paramSet) {
+			for (const ch of chapters) {
+				const found = ch.sets.find((s) => s.id.toLowerCase() === paramSet.toLowerCase());
+				if (found) {
+					activePathUnit = ch.pathUnit;
+					openStudySet(found);
+					return;
+				}
+			}
+		}
+
+		if ($page.url.searchParams.get('mode') === 'weak') {
+			startWeakDoubleDown();
+		}
+	});
+
+	let activeChapter = $derived(
+		chapters.find((c) => c.pathUnit === activePathUnit) ?? chapters[0]
 	);
 
-	let counts = $derived(countByStatus(mastery, unitVocab.map((v) => vocabKey(v.id))));
+	let n5Stats = $derived(countByStatus(mastery, n5Vocab.map((v) => vocabKey(v.id))));
 
-	let filteredVocab = $derived(
-		unitVocab.filter((v) => {
-			const rec = getRecord(mastery, vocabKey(v.id));
-			if (listFilter === 'weak' && !isWeakOrFlagged(rec)) return false;
-			if (listFilter === 'known' && rec.status !== 'known') return false;
-			if (listFilter === 'unseen' && rec.status !== 'unseen' && rec.status !== 'learning')
-				return false;
-
-			if (!search.trim()) return true;
-			const q = search.trim().toLowerCase();
-			return (
-				v.word.toLowerCase().includes(q) ||
-				v.kana.toLowerCase().includes(q) ||
-				v.romaji.toLowerCase().includes(q) ||
-				v.meaning.toLowerCase().includes(q)
+	let weakAndDueWords = $derived.by(() => {
+		const now = Date.now();
+		return n5Vocab
+			.filter((v) => {
+				const rec = getRecord(mastery, vocabKey(v.id));
+				return isWeakOrFlagged(rec) || isDueForSrs(rec, now);
+			})
+			.sort(
+				(a, b) =>
+					weaknessScore(getRecord(mastery, vocabKey(b.id))) -
+					weaknessScore(getRecord(mastery, vocabKey(a.id)))
 			);
-		})
+	});
+
+	let recommendedNextSet = $derived.by((): VocabSet => {
+		// Look in activeChapter first, then all chapters 6..12 for first set with unmastered words
+		const orderedChapters = [
+			activeChapter,
+			...chapters.filter((c) => c.pathUnit !== activeChapter.pathUnit)
+		];
+		for (const ch of orderedChapters) {
+			for (const s of ch.sets) {
+				const hasUnmastered = s.words.some(
+					(w) => getRecord(mastery, vocabKey(w.id)).status !== 'known'
+				);
+				if (hasUnmastered) return s;
+			}
+		}
+		return chapters[0].sets[0];
+	});
+
+	let browserPool = $derived(browserLevel === 'n4' ? n4Vocab : n5Vocab);
+	let filteredBrowserWords = $derived(
+		browserPool
+			.filter((v) => {
+				const rec = getRecord(mastery, vocabKey(v.id));
+				if (browserFilter === 'weak' && !isWeakOrFlagged(rec)) return false;
+				if (browserFilter === 'known' && rec.status !== 'known') return false;
+				if (browserFilter === 'unseen' && rec.status !== 'unseen' && rec.status !== 'learning')
+					return false;
+				if (!search.trim()) return true;
+				const q = search.trim().toLowerCase();
+				return (
+					v.word.toLowerCase().includes(q) ||
+					v.kana.toLowerCase().includes(q) ||
+					v.romaji.toLowerCase().includes(q) ||
+					v.meaning.toLowerCase().includes(q)
+				);
+			})
+			.slice(0, 120)
 	);
 
 	function shuffle<T>(arr: T[]): T[] {
@@ -101,984 +187,1423 @@
 		return copy;
 	}
 
-	function displayPrompt(item: VocabItem): string {
-		return showKanji ? item.word : item.kana || item.word;
+	function displayWord(item: VocabItem): string {
+		if (showKanji && item.word) return item.word;
+		return item.kana || item.word;
 	}
 
-	function toggleStatus(id: string, status: 'known' | 'flagged') {
+	function toggleWordStatus(id: string, status: 'known' | 'flagged') {
 		mastery = setManualStatus(mastery, vocabKey(id), status);
 	}
 
-	function makeQuestion(item: VocabItem): TestQuestion {
-		const type: 'meaning' | 'reading' =
-			quizFormat === 'mixed'
-				? Math.random() < 0.65
-					? 'meaning'
-					: 'reading'
-				: quizFormat;
-		if (type === 'meaning') {
-			const distractors = shuffle(
-				levelVocab.filter((v) => v.id !== item.id).map((v) => v.meaning)
-			)
-				.filter((m, idx, arr) => m !== item.meaning && arr.indexOf(m) === idx)
-				.slice(0, 3);
-			return { item, type, choices: shuffle([item.meaning, ...distractors]) };
-		}
-		return { item, type };
+	function setStats(s: VocabSet) {
+		return countByStatus(mastery, s.words.map((w) => vocabKey(w.id)));
 	}
 
-	function pickWeightedNext(pool: VocabItem[], avoidId?: string): VocabItem {
-		const candidates = pool.length > 1 ? pool.filter((v) => v.id !== avoidId) : pool;
-		const weights = candidates.map((v) => {
-			const rec = getRecord(mastery, vocabKey(v.id));
-			if (rec.status === 'flagged') return 7;
-			if (isWeakOrFlagged(rec)) return 5;
-			if (rec.status === 'unseen' || rec.status === 'learning') return 3;
-			return 1;
-		});
-		const totalW = weights.reduce((a, b) => a + b, 0);
-		let r = Math.random() * totalW;
-		for (let i = 0; i < candidates.length; i++) {
-			r -= weights[i];
-			if (r <= 0) return candidates[i];
-		}
-		return candidates[0];
+	function openStudySet(s: VocabSet) {
+		activeSet = s;
+		activeSetTitle = `Unit ${s.pathUnit} · ${s.label}`;
+		activeSetUnitOrder = s.pathUnit;
+		isWeakDoubleDown = false;
+		setMissedIds = [];
+		sentenceMsgs = [];
+		sentenceSummary = null;
+		sentenceError = null;
+		setStage = 'list';
+		mode = 'study-set';
 	}
 
-	let nextVocabPlan = $derived.by(() => {
-		const allVocab = [...n5Vocab, ...n4Vocab];
-		const dueAll = allVocab.filter((v) => {
-			const rec = getRecord(mastery, vocabKey(v.id));
-			return isDueForSrs(rec) && !isWeakOrFlagged(rec);
-		});
-		const weakAll = allVocab
-			.filter((v) => isWeakOrFlagged(getRecord(mastery, vocabKey(v.id))))
-			.sort(
-				(a, b) =>
-					weaknessScore(getRecord(mastery, vocabKey(b.id))) -
-					weaknessScore(getRecord(mastery, vocabKey(a.id)))
-			);
-		const weakPick = weakAll.slice(0, 5);
-		const duePick = dueAll.slice(0, 5);
-		const usedIds = new Set([...weakPick, ...duePick].map((v) => v.id));
-
-		// Find earliest N5 (then N4) unit with unlearned words
-		const frontierCandidates: { level: Level; unit: number; items: VocabItem[] }[] = [];
-		for (const u of [1, 2, 3, 4, 5]) {
-			frontierCandidates.push({
-				level: 'n5',
-				unit: u,
-				items: n5Vocab.filter((v) => v.unit === u)
-			});
+	function startWeakDoubleDown() {
+		const batch = weakAndDueWords.slice(0, 15);
+		if (batch.length === 0) {
+			openStudySet(recommendedNextSet);
+			return;
 		}
-		for (const u of [1, 2, 3, 4, 5]) {
-			frontierCandidates.push({
-				level: 'n4',
-				unit: u,
-				items: n4Vocab.filter((v) => v.unit === u)
-			});
-		}
-
-		const frontier =
-			frontierCandidates.find((c) =>
-				c.items.some((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known')
-			) ?? frontierCandidates[0];
-
-		const newPick = frontier.items
-			.filter((v) => !usedIds.has(v.id) && getRecord(mastery, vocabKey(v.id)).status !== 'known')
-			.slice(0, 10);
-
-		const items = [...weakPick, ...duePick, ...newPick];
-		const finalItems = items.length > 0 ? items : shuffle(n5Vocab).slice(0, 12);
-
-		const parts: string[] = [];
-		if (weakPick.length > 0) parts.push(`${weakPick.length} weak`);
-		if (duePick.length > 0) parts.push(`${duePick.length} due SM-2`);
-		if (newPick.length > 0)
-			parts.push(`${newPick.length} new (${frontier.level.toUpperCase()} Unit ${frontier.unit})`);
-
-		return {
-			level: frontier.level,
-			unit: frontier.unit,
-			items: finalItems,
-			summary: parts.length > 0 ? parts.join(' + ') : '12-word retention review',
-			weakCount: weakPick.length
+		const synthetic: VocabSet = {
+			id: 'weak-review',
+			label: 'Weak & Due SM-2 Review',
+			pathUnit: activePathUnit,
+			words: batch
 		};
-	});
-
-	function startNextLesson() {
-		const plan = nextVocabPlan;
-		selectedLevel = plan.level;
-		selectedUnit = plan.unit;
-		grindMode = plan.weakCount > 0 ? 'weak' : 'unmastered';
-		activeLessonLabel = `Next Lesson · ${plan.summary}`;
-		queue = shuffle(plan.items).map(makeQuestion);
-		sessionHits = {};
-		testTotal = 0;
-		testCorrect = 0;
-		mode = 'grind';
-		loadQuestion();
+		activeSet = synthetic;
+		activeSetTitle = `Double Down · ${batch.length} Stubborn & Due Words`;
+		activeSetUnitOrder = activePathUnit;
+		isWeakDoubleDown = true;
+		setMissedIds = [];
+		sentenceMsgs = [];
+		sentenceSummary = null;
+		sentenceError = null;
+		// Skip rote recognition for weak double-down: jump straight to Active Recall typing!
+		startRecallStage(batch);
+		mode = 'study-set';
 	}
 
-	function startGrind(modeChoice: GrindMode) {
-		grindMode = modeChoice;
-		activeLessonLabel = '';
-		let pool: VocabItem[] = [];
-
-		if (modeChoice === 'weak') {
-			pool = unitVocab
-				.filter((v) => isWeakOrFlagged(getRecord(mastery, vocabKey(v.id))))
-				.sort(
-					(a, b) =>
-						weaknessScore(getRecord(mastery, vocabKey(b.id))) -
-						weaknessScore(getRecord(mastery, vocabKey(a.id)))
-				);
-			if (pool.length === 0) {
-				pool = unitVocab.filter((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known');
-			}
-		} else if (modeChoice === 'unmastered') {
-			pool = unitVocab.filter((v) => getRecord(mastery, vocabKey(v.id)).status !== 'known');
-		} else {
-			pool = unitVocab;
-		}
-
-		if (pool.length === 0) pool = unitVocab;
-
-		if (modeChoice === 'endless') {
-			queue = [makeQuestion(pickWeightedNext(pool))];
-		} else {
-			const batch = shuffle(pool).slice(0, 15);
-			queue = batch.map(makeQuestion);
-		}
-
-		sessionHits = {};
-		testTotal = 0;
-		testCorrect = 0;
-		mode = 'grind';
-		loadQuestion();
-	}
-
-	function loadQuestion() {
-		if (queue.length === 0) {
-			current = null;
-			return;
-		}
-		current = queue[0];
-		input = '';
-		feedback = 'none';
-		selectedChoice = null;
-		if (current.type === 'reading') {
-			setTimeout(() => inputEl?.focus(), 20);
-		}
-	}
-
-	function submitReading() {
-		if (!current || feedback !== 'none' || !input.trim()) return;
-		finishAnswer(isReadingCorrect(input, current.item.kana, current.item.romaji));
-	}
-
-	function pickMeaning(choice: string) {
-		if (!current || feedback !== 'none') return;
-		selectedChoice = choice;
-		finishAnswer(choice === current.item.meaning);
-	}
-
-	function finishAnswer(ok: boolean) {
-		if (!current) return;
-		feedback = ok ? 'correct' : 'wrong';
-		testTotal += 1;
-		if (ok) {
-			testCorrect += 1;
-			sessionHits = {
-				...sessionHits,
-				[current.item.id]: (sessionHits[current.item.id] ?? 0) + 1
+	function buildRecognitionCards(words: VocabItem[]): DrillCard[] {
+		return shuffle(words).map((item) => {
+			const distractors = shuffle(
+				n5Vocab.filter((v) => v.id !== item.id && v.meaning !== item.meaning).map((v) => v.meaning)
+			)
+				.filter((m, idx, arr) => arr.indexOf(m) === idx)
+				.slice(0, 3);
+			return {
+				item,
+				choices: shuffle([item.meaning, ...distractors])
 			};
-		} else {
-			sessionHits = { ...sessionHits, [current.item.id]: 0 };
-			logMistake(loadMistakeLog(), {
-				key: vocabKey(current.item.id),
-				label: current.item.kana || current.item.word,
-				expected: current.type === 'reading' ? current.item.kana : current.item.meaning,
-				category: 'vocab',
-				wrongInput: current.type === 'reading' ? input : selectedChoice ?? '',
-				audioText: current.item.kana || current.item.word
-			});
-		}
-		mastery = recordAttempt(mastery, vocabKey(current.item.id), ok);
-		speakJapanese(current.item.kana || current.item.word);
-		if (ok) {
-			setTimeout(() => advance(), 460);
-		}
+		});
 	}
 
-	function advance() {
-		if (!current) return;
-		const finished = current;
+	function startRecognitionStage() {
+		if (!activeSet) return;
+		const unmastered = activeSet.words.filter(
+			(w) => getRecord(mastery, vocabKey(w.id)).status !== 'known'
+		);
+		const pool = unmastered.length > 0 ? unmastered : activeSet.words;
+		drillQueue = buildRecognitionCards(pool);
+		stageTotal = drillQueue.length;
+		stageDone = 0;
+		setStage = 'recognition';
+		loadNextCard();
+	}
 
-		if (grindMode === 'endless') {
-			const next = makeQuestion(pickWeightedNext(unitVocab, finished.item.id));
-			queue = feedback === 'wrong' ? [next, makeQuestion(finished.item)] : [next];
-			loadQuestion();
+	function startRecallStage(wordsOverride?: VocabItem[]) {
+		const baseWords = wordsOverride ?? activeSet?.words ?? [];
+		const unmastered = wordsOverride
+			? baseWords
+			: baseWords.filter((w) => getRecord(mastery, vocabKey(w.id)).status !== 'known');
+		const pool = unmastered.length > 0 ? unmastered : baseWords;
+		drillQueue = shuffle(pool).map((item) => ({ item }));
+		stageTotal = drillQueue.length;
+		stageDone = 0;
+		setStage = 'recall';
+		loadNextCard();
+	}
+
+	function loadNextCard() {
+		if (drillQueue.length === 0) {
+			currentCard = null;
+			if (setStage === 'recognition') {
+				startRecallStage();
+			} else if (setStage === 'recall') {
+				enterSentenceStage();
+			}
 			return;
 		}
+		currentCard = drillQueue[0];
+		recallInput = '';
+		selectedChoice = null;
+		feedback = 'none';
+		peekedHint = false;
+		if (setStage === 'recall') {
+			setTimeout(() => recallInputEl?.focus(), 20);
+		}
+	}
 
-		const rest = queue.slice(1);
-		const requiredHits = grindMode === 'weak' ? 2 : 1;
-		const hits = sessionHits[finished.item.id] ?? 0;
+	function submitRecognitionChoice(choice: string) {
+		if (!currentCard || feedback !== 'none') return;
+		selectedChoice = choice;
+		gradeCard(choice === currentCard.item.meaning, choice);
+	}
 
+	function submitRecallTyping() {
+		if (!currentCard || feedback !== 'none' || !recallInput.trim()) return;
+		const ok =
+			!peekedHint && isReadingCorrect(recallInput, currentCard.item.kana, currentCard.item.romaji);
+		gradeCard(ok, recallInput);
+	}
+
+	function revealRecallHint() {
+		if (!currentCard || feedback !== 'none') return;
+		peekedHint = true;
+		speakJapanese(currentCard.item.kana || currentCard.item.word);
+		recallInputEl?.focus();
+	}
+
+	function gradeCard(ok: boolean, userInput: string) {
+		if (!currentCard) return;
+		const item = currentCard.item;
+		feedback = ok ? 'correct' : 'wrong';
+		mastery = recordAttempt(mastery, vocabKey(item.id), ok);
+		speakJapanese(item.kana || item.word);
+
+		if (!ok) {
+			if (!setMissedIds.includes(item.id)) {
+				setMissedIds = [...setMissedIds, item.id];
+			}
+			logMistake(loadMistakeLog(), {
+				key: vocabKey(item.id),
+				label: item.kana || item.word,
+				expected: setStage === 'recall' ? `${item.kana} (${item.meaning})` : item.meaning,
+				category: 'vocab',
+				wrongInput: userInput,
+				audioText: item.kana || item.word
+			});
+		} else {
+			stageDone += 1;
+			setTimeout(() => advanceCard(), 460);
+		}
+	}
+
+	function advanceCard() {
+		if (!currentCard) return;
+		const rest = drillQueue.slice(1);
 		if (feedback === 'wrong') {
-			rest.splice(Math.min(2, rest.length), 0, makeQuestion(finished.item));
-		} else if (hits < requiredHits) {
-			rest.splice(Math.min(3, rest.length), 0, makeQuestion(finished.item));
+			const cardToRequeue =
+				setStage === 'recognition'
+					? buildRecognitionCards([currentCard.item])[0]
+					: { item: currentCard.item };
+			rest.splice(Math.min(2, rest.length), 0, cardToRequeue);
 		}
-
-		queue = rest;
-		loadQuestion();
+		drillQueue = rest;
+		loadNextCard();
 	}
 
-	function markCurrentKnownAndSkip() {
-		if (!current) return;
-		mastery = setManualStatus(mastery, vocabKey(current.item.id), 'known');
-		queue = queue.slice(1);
-		if (grindMode === 'endless' && queue.length === 0) {
-			queue = [makeQuestion(pickWeightedNext(unitVocab, current.item.id))];
-		}
-		loadQuestion();
+	function markCardKnownAndSkip() {
+		if (!currentCard) return;
+		mastery = setManualStatus(mastery, vocabKey(currentCard.item.id), 'known');
+		stageDone += 1;
+		drillQueue = drillQueue.slice(1);
+		loadNextCard();
 	}
 
-	function flagCurrentWeak() {
-		if (!current) return;
-		mastery = setManualStatus(mastery, vocabKey(current.item.id), 'flagged');
+	async function enterSentenceStage() {
+		setStage = 'sentences';
+		sentenceMsgs = [];
+		sentenceSummary = null;
+		sentenceError = null;
+		await streamSentenceTutor([]);
+	}
+
+	async function scrollChat() {
+		await tick();
+		if (chatScrollEl) chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
+	}
+
+	function parseSentenceOutput(raw: string): {
+		clean: string;
+		passed: boolean;
+		summary: string | null;
+		mistakes: { label: string; expected: string; wrongInput: string }[];
+	} {
+		let passed = false;
+		let summary: string | null = null;
+		const mistakes: { label: string; expected: string; wrongInput: string }[] = [];
+
+		const step1 = raw.replace(/<mistake>([\s\S]*?)<\/mistake>/g, (_, jsonStr: string) => {
+			try {
+				const p = JSON.parse(jsonStr.trim());
+				if (typeof p.label === 'string' && typeof p.expected === 'string') {
+					mistakes.push({
+						label: p.label.trim(),
+						expected: p.expected.trim(),
+						wrongInput: typeof p.wrongInput === 'string' ? p.wrongInput.trim() : ''
+					});
+				}
+			} catch {
+				// ignore
+			}
+			return '';
+		});
+
+		const clean = step1
+			.replace(/<vocab_check>([\s\S]*?)<\/vocab_check>/g, (_, jsonStr: string) => {
+				try {
+					const p = JSON.parse(jsonStr.trim());
+					if (p.passed) {
+						passed = true;
+						summary = typeof p.summary === 'string' ? p.summary.trim() : null;
+					}
+				} catch {
+					// ignore
+				}
+				return '';
+			})
+			.trim();
+
+		return { clean, passed, summary, mistakes };
+	}
+
+	async function sendSentenceReply() {
+		const text = sentenceInput.trim();
+		if (!text || isStreaming) return;
+		sentenceInput = '';
+		const nextHistory: ChatMsg[] = [
+			...sentenceMsgs,
+			{ id: crypto.randomUUID(), role: 'user', content: text }
+		];
+		sentenceMsgs = nextHistory;
+		await scrollChat();
+		await streamSentenceTutor(nextHistory);
+	}
+
+	async function streamSentenceTutor(history: ChatMsg[]) {
+		if (!activeSet) return;
+		isStreaming = true;
+		streamingText = '';
+		sentenceError = null;
+
+		const missedWords = activeSet.words
+			.filter((w) => setMissedIds.includes(w.id))
+			.map((w) => ({ kana: w.kana, word: w.word, meaning: w.meaning }));
+
+		try {
+			const res = await fetch(`${base}/api/vocab-sentence`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					setLabel: activeSetTitle,
+					pathUnitOrder: activeSetUnitOrder,
+					targetWords: activeSet.words.map((w) => ({
+						kana: w.kana,
+						word: w.word,
+						meaning: w.meaning
+					})),
+					missedWords,
+					unlockedKanji: [...unlockedKanji],
+					messages: history.map((m) => ({ role: m.role, content: m.content }))
+				})
+			});
+
+			if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let full = '';
+
+			while (true) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				full += decoder.decode(value, { stream: true });
+				streamingText = full
+					.replace(/<(?:vocab_check|mistake)>[\s\S]*$/g, '')
+					.replace(/<mistake>[\s\S]*?<\/mistake>/g, '')
+					.trim();
+				await scrollChat();
+			}
+
+			const { clean, passed, summary, mistakes } = parseSentenceOutput(full);
+			for (const m of mistakes) {
+				logMistake(loadMistakeLog(), {
+					key: `vocab-ctx:${m.label.toLowerCase()}`,
+					label: m.label,
+					expected: m.expected,
+					category: 'vocab',
+					wrongInput: m.wrongInput
+				});
+			}
+
+			sentenceMsgs = [
+				...sentenceMsgs,
+				{ id: crypto.randomUUID(), role: 'assistant', content: clean }
+			];
+
+			if (passed) {
+				sentenceSummary = summary;
+				finishStudySet();
+			}
+		} catch {
+			sentenceError =
+				'AI sentence coach is temporarily unavailable. You can finish this set now and review your words via SM-2.';
+		} finally {
+			isStreaming = false;
+			streamingText = '';
+			await scrollChat();
+			sentenceInputEl?.focus();
+		}
+	}
+
+	function finishStudySet() {
+		// Promote words that were answered cleanly across Stages 2-3 (not in setMissedIds)
+		if (activeSet) {
+			for (const w of activeSet.words) {
+				if (!setMissedIds.includes(w.id)) {
+					mastery = recordAttempt(mastery, vocabKey(w.id), true);
+				}
+			}
+		}
+		setStage = 'done';
 	}
 
 	function handleKey(e: KeyboardEvent) {
-		if (mode !== 'grind' || !current) return;
-		if (e.key === 'Enter' && feedback === 'wrong') {
-			e.preventDefault();
-			advance();
-		}
-		if (current.type === 'meaning' && current.choices && feedback === 'none') {
-			const idx = Number(e.key) - 1;
-			if (idx >= 0 && idx < current.choices.length) {
+		if (mode !== 'study-set') return;
+		if ((setStage === 'recognition' || setStage === 'recall') && currentCard) {
+			if (e.key === 'Enter' && feedback === 'wrong') {
 				e.preventDefault();
-				pickMeaning(current.choices[idx]);
+				advanceCard();
+			}
+			if (setStage === 'recognition' && currentCard.choices && feedback === 'none') {
+				const idx = Number(e.key) - 1;
+				if (idx >= 0 && idx < currentCard.choices.length) {
+					e.preventDefault();
+					submitRecognitionChoice(currentCard.choices[idx]);
+				}
 			}
 		}
 	}
 
-	function tutorLink(item: VocabItem): string {
-		const prompt = `Test me Socratically on ${item.kana} (${item.meaning}) — make me use it in a short Japanese sentence with the right particles.`;
-		return `${base}/tutor?stage=vocab-context&prompt=${encodeURIComponent(prompt)}`;
+	function formatInline(line: string): string {
+		const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+		return escaped
+			.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+			.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+	}
+
+	function splitLines(text: string): { html: string; isJp: boolean }[] {
+		return text
+			.replace(/\n{2,}/g, '\n')
+			.trim()
+			.split('\n')
+			.map((l) => l.trim())
+			.filter(Boolean)
+			.map((line) => ({
+				html: formatInline(line),
+				isJp:
+					/^[\u3040-\u30ff\u4e00-\u9fafー\s「」『』・、。？！]+$/.test(line) &&
+					line.length <= 28
+			}));
 	}
 </script>
 
 <svelte:window onkeydown={handleKey} />
 
-<div class="lab-header">
-	<div>
-		<h1>Vocabulary <span class="sub-jp">語彙</span></h1>
-		<p class="lab-desc">
-			{n5Vocab.length} N5 and {n4Vocab.length} N4 words. Hit Next Lesson for automatic progression or choose a specific unit below.
-		</p>
-	</div>
-	{#if mode === 'grind'}
-		<button type="button" class="btn" onclick={() => (mode = 'browse')}>
-			← Back to Vocab
-		</button>
-	{/if}
-</div>
-
 {#if mode === 'browse'}
-	<section class="next-lesson-card card">
-		<div class="nl-main">
-			<span class="badge badge-primary">Recommended Next</span>
-			<h2>{nextVocabPlan.level.toUpperCase()} Unit {nextVocabPlan.unit} Lesson</h2>
-			<p class="nl-summary">
-				{nextVocabPlan.summary} · weak words repeat until they stick.
+	<header class="vocab-header">
+		<div>
+			<h1>JLPT N5 Vocabulary Classroom <span class="sub-jp">語彙クラス</span></h1>
+			<p class="vocab-lead">
+				All {n5Vocab.length} JLPT N5 words organized into Genki-aligned chapter lists of 15 words.
+				Master each list through 4 stages: Study Sheet → Rote Recognition → Active Recall Typing → Sentence Use.
 			</p>
 		</div>
-		<div class="nl-actions">
-			<button type="button" class="btn btn-primary btn-xl" onclick={startNextLesson}>
-				Next Lesson →
-			</button>
-			<button type="button" class="btn" onclick={() => (showManual = !showManual)}>
-				{showManual ? 'Hide custom options' : 'Choose specific vocab'}
-			</button>
+		<label class="kanji-toggle">
+			<input type="checkbox" bind:checked={showKanji} />
+			<span>Show Kanji</span>
+		</label>
+	</header>
+
+	<!-- Honest N5 Progress + Action Hero -->
+	<section class="hero-card card">
+		<div class="hero-top">
+			<div>
+				<span class="badge badge-primary">JLPT N5 Vocabulary Mastery</span>
+				<h2>
+					{n5Stats.known} <span class="muted-of">/ {n5Vocab.length} N5 words mastered</span>
+				</h2>
+				<p class="hero-sub">
+					{n5Stats.learning} in progress · {n5Stats.weak} weak/stubborn · {n5Stats.due} due for SM-2 review
+				</p>
+			</div>
+			<div class="hero-actions">
+				<button
+					type="button"
+					class="btn btn-primary"
+					onclick={() => openStudySet(recommendedNextSet)}
+				>
+					Study {recommendedNextSet.label} (4 Stages) →
+				</button>
+				{#if weakAndDueWords.length > 0}
+					<button type="button" class="btn" onclick={startWeakDoubleDown}>
+						Double Down on Weak & Due ({weakAndDueWords.length})
+					</button>
+				{/if}
+			</div>
+		</div>
+		<div class="progress-bar">
+			<div
+				class="progress-fill"
+				style={`width: ${Math.round((n5Stats.known / Math.max(1, n5Vocab.length)) * 100)}%`}
+			></div>
 		</div>
 	</section>
 
-	{#if showManual}
-		<div class="stats-strip">
-			<div class="stat-pill known">
-				<span>Know ✓</span>
-				<strong>{counts.known}</strong>
-			</div>
-			<div class="stat-pill weak">
-				<span>Don't Know ✗</span>
-				<strong>{counts.weak}</strong>
-			</div>
-			<div class="stat-pill learning">
-				<span>In Progress</span>
-				<strong>{counts.learning}</strong>
-			</div>
-			<div class="stat-pill unseen">
-				<span>Unseen</span>
-				<strong>{counts.unseen}</strong>
-			</div>
+	<!-- Chapter Selector (Units 6–12) -->
+	<section class="chapters-section">
+		<div class="chapter-tabs">
+			{#each chapters as ch}
+				{@const chStats = countByStatus(
+					mastery,
+					ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id)))
+				)}
+				<button
+					type="button"
+					class="chapter-tab"
+					class:active={activePathUnit === ch.pathUnit}
+					onclick={() => (activePathUnit = ch.pathUnit)}
+				>
+					<strong>Unit {ch.pathUnit}</strong>
+					<span class="mono">{chStats.known}/{ch.totalWords}</span>
+				</button>
+			{/each}
 		</div>
 
-		<div class="controls-bar card">
-			<div class="ctrl-group">
-				<button
-					type="button"
-					class="chip"
-					class:active={selectedLevel === 'n5'}
-					onclick={() => {
-						selectedLevel = 'n5';
-						selectedUnit = 1;
-					}}
-				>
-					JLPT N5 ({n5Vocab.length})
-				</button>
-				<button
-					type="button"
-					class="chip"
-					class:active={selectedLevel === 'n4'}
-					onclick={() => {
-						selectedLevel = 'n4';
-						selectedUnit = 1;
-					}}
-				>
-					JLPT N4 ({n4Vocab.length})
-				</button>
-
-				<select
-					class="unit-select"
-					value={selectedUnit}
-					onchange={(e) => {
-						const v = (e.target as HTMLSelectElement).value;
-						selectedUnit = v === 'all' ? 'all' : Number(v);
-					}}
-					aria-label="Select Vocabulary Unit"
-				>
-					<option value="all">All Units</option>
-					{#each unitNumbers as u}
-						<option value={u}>Unit {u}</option>
-					{/each}
-				</select>
-
-				<button
-					type="button"
-					class="chip"
-					class:active={showKanji}
-					onclick={() => (showKanji = !showKanji)}
-					title="Toggle between kana-first and kanji display"
-				>
-					{showKanji ? 'Kanji: Shown' : 'Kana First'}
-				</button>
+		<div class="chapter-head">
+			<div>
+				<h2>
+					{activeChapter.title}
+					<span class="sub-jp">{activeChapter.jp}</span>
+				</h2>
+				<p class="chapter-sub">
+					{activeChapter.totalWords} words split into {activeChapter.sets.length} bite-sized high-school vocab lists.
+				</p>
 			</div>
+			<a href={`${base}/`} class="btn btn-ghost btn-sm">← Back to Core Path</a>
+		</div>
 
-			<div class="ctrl-group">
-				<button type="button" class="btn btn-sm btn-primary" onclick={() => startGrind('weak')}>
-					Practice Weak ({counts.weak})
-				</button>
-				<button type="button" class="btn btn-sm" onclick={() => startGrind('unmastered')}>
-					Batch (15)
-				</button>
-				<button type="button" class="btn btn-sm" onclick={() => startGrind('endless')}>
-					Endless
-				</button>
+		<div class="sets-grid">
+			{#each activeChapter.sets as s (s.id)}
+				{@const st = setStats(s)}
+				{@const pct = Math.round((st.known / Math.max(1, s.words.length)) * 100)}
+				<article class="set-card card" class:complete={pct === 100}>
+					<div class="set-card-top">
+						<div class="set-badges">
+							<span class="badge" class:badge-success={pct === 100} class:badge-indigo={pct < 100}>
+								{s.label}
+							</span>
+							<span class="mono set-count">{st.known}/{s.words.length} mastered</span>
+							{#if st.weak > 0}
+								<span class="badge badge-primary">{st.weak} weak</span>
+							{/if}
+						</div>
+						<div class="set-preview-words">
+							{#each s.words.slice(0, 5) as w}
+								<span class="word-chip">{displayWord(w)}</span>
+							{/each}
+							{#if s.words.length > 5}
+								<span class="word-chip muted">+{s.words.length - 5} more</span>
+							{/if}
+						</div>
+					</div>
+					<div class="progress-bar mini-bar">
+						<div class="progress-fill" style={`width: ${pct}%`}></div>
+					</div>
+					<div class="set-card-actions">
+						<button
+							type="button"
+							class="btn btn-sm"
+							class:btn-primary={pct < 100}
+							onclick={() => openStudySet(s)}
+						>
+							{pct === 100 ? 'Review List' : 'Study List (4 Stages) →'}
+						</button>
+					</div>
+				</article>
+			{/each}
+		</div>
+	</section>
+
+	<!-- Collapsible Full N5/N4 Dictionary Browser -->
+	<section class="browser-toggle-row">
+		<button type="button" class="btn btn-ghost" onclick={() => (showBrowser = !showBrowser)}>
+			{showBrowser ? 'Hide Full N5 / N4 Dictionary Browser ▲' : 'Search All N5 & N4 Words ▼'}
+		</button>
+	</section>
+
+	{#if showBrowser}
+		<section class="browser-panel card">
+			<div class="browser-controls">
+				<div class="filter-pills">
+					<button
+						type="button"
+						class="btn btn-sm"
+						class:btn-primary={browserLevel === 'n5'}
+						class:btn-ghost={browserLevel !== 'n5'}
+						onclick={() => (browserLevel = 'n5')}
+					>
+						N5 ({n5Vocab.length})
+					</button>
+					<button
+						type="button"
+						class="btn btn-sm"
+						class:btn-primary={browserLevel === 'n4'}
+						class:btn-ghost={browserLevel !== 'n4'}
+						onclick={() => (browserLevel = 'n4')}
+					>
+						N4 ({n4Vocab.length})
+					</button>
+				</div>
+				<div class="filter-pills">
+					{#each ['all', 'weak', 'known', 'unseen'] as const as f}
+						<button
+							type="button"
+							class="btn btn-sm"
+							class:btn-primary={browserFilter === f}
+							class:btn-ghost={browserFilter !== f}
+							onclick={() => (browserFilter = f)}
+						>
+							{f}
+						</button>
+					{/each}
+				</div>
 				<input
 					type="search"
-					class="search-input"
+					class="search-box"
 					bind:value={search}
 					placeholder="Search kana, kanji, romaji, or English…"
 				/>
 			</div>
-		</div>
 
-		<div class="filter-bar">
-			<div class="ctrl-group">
-				<button type="button" class="chip" class:active={listFilter === 'all'} onclick={() => (listFilter = 'all')}>
-					All ({unitVocab.length})
-				</button>
-				<button type="button" class="chip" class:active={listFilter === 'weak'} onclick={() => (listFilter = 'weak')}>
-					Don't Know / Missed ({counts.weak})
-				</button>
-				<button type="button" class="chip" class:active={listFilter === 'known'} onclick={() => (listFilter = 'known')}>
-					Known ✓ ({counts.known})
-				</button>
-				<button type="button" class="chip" class:active={listFilter === 'unseen'} onclick={() => (listFilter = 'unseen')}>
-					Unseen / Learning ({counts.unseen + counts.learning})
-				</button>
-			</div>
-		</div>
-
-		<div class="vocab-list">
-			{#each filteredVocab.slice(0, 100) as item (item.id)}
-				{@const rec = getRecord(mastery, vocabKey(item.id))}
-				{@const isKnown = rec.status === 'known'}
-				{@const isWeak = isWeakOrFlagged(rec)}
-				<article class="vocab-row card" class:is-known={isKnown} class:is-weak={isWeak}>
-					<div class="vocab-main">
+			<div class="sheet-list">
+				{#each filteredBrowserWords as item (item.id)}
+					{@const rec = getRecord(mastery, vocabKey(item.id))}
+					<div class="sheet-row">
 						<button
 							type="button"
-							class="audio-btn"
+							class="mini-audio"
 							onclick={() => speakJapanese(item.kana || item.word)}
-							title="Listen"
 						>
 							🔊
 						</button>
-						<div>
-							<div class="vocab-word-line">
-								<strong class="vocab-word">{displayPrompt(item)}</strong>
-								{#if showKanji && item.kana && item.kana !== item.word}
-									<span class="vocab-kana">{item.kana}</span>
-								{:else if !showKanji && item.word !== item.kana}
-									<span class="vocab-kanji-muted">{item.word}</span>
-								{/if}
-								{#if rec.correct > 0 || rec.wrong > 0}
-									<span class="row-record mono">
-										<span class="ok-c">✓{rec.correct}</span>
-										<span class="bad-c">✗{rec.wrong}</span>
-									</span>
-								{/if}
-							</div>
-							<p class="vocab-meaning">{item.meaning}</p>
+						<div class="sheet-jp">
+							<strong>{displayWord(item)}</strong>
+							{#if showKanji && item.word !== item.kana}
+								<span class="sheet-kana">{item.kana}</span>
+							{/if}
+							<span class="sheet-romaji mono">{item.romaji}</span>
+						</div>
+						<span class="sheet-meaning">{item.meaning}</span>
+						{#if item.setLabel}
+							<span class="badge">{item.setLabel}</span>
+						{/if}
+						<div class="sheet-actions">
+							<button
+								type="button"
+								class="btn btn-xs"
+								class:btn-primary={rec.status === 'known'}
+								onclick={() => toggleWordStatus(item.id, 'known')}
+							>
+								{rec.status === 'known' ? 'Known ✓' : 'Mark Known'}
+							</button>
+							<button
+								type="button"
+								class="btn btn-ghost btn-xs"
+								onclick={() => toggleWordStatus(item.id, 'flagged')}
+							>
+								Flag
+							</button>
 						</div>
 					</div>
-
-					<div class="row-actions">
-						<button
-							type="button"
-							class="mark-pill know"
-							class:active={isKnown}
-							onclick={() => toggleStatus(item.id, 'known')}
-						>
-							✓ Know
-						</button>
-						<button
-							type="button"
-							class="mark-pill flag"
-							class:active={isWeak}
-							onclick={() => toggleStatus(item.id, 'flagged')}
-						>
-							✗ Don't Know
-						</button>
-						<a href={tutorLink(item)} class="btn btn-ghost btn-sm">Exam →</a>
-					</div>
-				</article>
-			{/each}
-			{#if filteredVocab.length === 0}
-				<p class="more-note">No words match this filter.</p>
-			{:else if filteredVocab.length > 100}
-				<p class="more-note">
-					Showing first 100 of {filteredVocab.length} words. Filter by unit or search to narrow down.
-				</p>
-			{/if}
-		</div>
+				{/each}
+			</div>
+		</section>
 	{/if}
-{:else}
-	<section class="quiz-card card">
-		{#if current}
-			{@const rec = getRecord(mastery, vocabKey(current.item.id))}
-			<div class="quiz-top">
-				<span class="badge badge-primary">
-					{activeLessonLabel ||
-						`${selectedLevel.toUpperCase()} · ${
-							grindMode === 'endless'
-								? 'Endless Practice'
-								: grindMode === 'weak'
-									? 'Weak Words (2× to clear)'
-									: 'Practice Batch'
-						}`}
-				</span>
-				<span class="mono quiz-score">
-					{testCorrect}/{testTotal} reps
-					{#if grindMode !== 'endless'}· {queue.length} left{/if}
-				</span>
-			</div>
+{:else if mode === 'study-set' && activeSet}
+	<!-- 4-STAGE HIGH-SCHOOL VOCAB FLOW -->
+	<div class="study-topbar">
+		<button type="button" class="btn btn-ghost btn-sm" onclick={() => (mode = 'browse')}>
+			← Exit to Chapter Lists
+		</button>
+		<div class="stepper">
+			<span class="step-pill" class:active={setStage === 'list'} class:done={setStage !== 'list'}>
+				1. Vocab List
+			</span>
+			<span class="step-sep">›</span>
+			<span
+				class="step-pill"
+				class:active={setStage === 'recognition'}
+				class:done={setStage === 'recall' || setStage === 'sentences' || setStage === 'done'}
+			>
+				2. Rote Recognition
+			</span>
+			<span class="step-sep">›</span>
+			<span
+				class="step-pill"
+				class:active={setStage === 'recall'}
+				class:done={setStage === 'sentences' || setStage === 'done'}
+			>
+				3. Active Recall
+			</span>
+			<span class="step-sep">›</span>
+			<span
+				class="step-pill"
+				class:active={setStage === 'sentences'}
+				class:done={setStage === 'done'}
+			>
+				4. Use in Sentences
+			</span>
+		</div>
+	</div>
 
-			<div class="card-record-bar">
-				<span class="mono">
-					History: <strong class="ok-c">✓{rec.correct}</strong> /
-					<strong class="bad-c">✗{rec.wrong}</strong>
-				</span>
-				<div class="card-mark-btns">
-					<button type="button" class="btn btn-xs" onclick={markCurrentKnownAndSkip}>
-						✓ I know this
-					</button>
-					<button type="button" class="btn btn-xs" onclick={flagCurrentWeak}>
-						✗ Flag Don't Know
-					</button>
+	{#if setStage === 'list'}
+		<section class="stage-card card">
+			<div class="stage-head">
+				<div>
+					<span class="badge badge-indigo">Stage 1 of 4 · Study Sheet</span>
+					<h2>{activeSetTitle} ({activeSet.words.length} words)</h2>
+					<p class="stage-desc">
+						Read through the list, tap 🔊 to hear each word aloud, and mark any words you already know cold.
+						Next you'll drill recognition, active recall typing, and real Japanese sentences.
+					</p>
 				</div>
-			</div>
-
-			<div class="quiz-prompt">
-				<div class="big-word">{displayPrompt(current.item)}</div>
-				{#if showKanji && current.type === 'meaning' && current.item.kana !== current.item.word}
-					<p class="sub-reading">{current.item.kana}</p>
-				{/if}
-				<button
-					type="button"
-					class="btn btn-ghost btn-sm"
-					onclick={() => speakJapanese(current?.item.kana || current?.item.word || '')}
-				>
-					🔊 Pronounce
+				<button type="button" class="btn btn-primary" onclick={startRecognitionStage}>
+					Start Stage 2: Rote Recognition →
 				</button>
 			</div>
 
-			{#if current.type === 'reading'}
-				<form
-					class="type-form"
-					onsubmit={(e) => {
-						e.preventDefault();
-						submitReading();
-					}}
-				>
-					<KanaInput
-						bind:this={inputEl}
-						bind:value={input}
-						bind:mode={inputMode}
-						placeholder="Type reading (use あ for hiragana, ア for katakana, EN for romaji)…"
-						disabled={feedback !== 'none'}
-					/>
-					<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !input.trim()}>
-						Check
-					</button>
-				</form>
-			{:else if current.choices}
-				<div class="choice-grid">
-					{#each current.choices as ch, i}
+			<div class="sheet-list">
+				{#each activeSet.words as item (item.id)}
+					{@const rec = getRecord(mastery, vocabKey(item.id))}
+					<div class="sheet-row" class:is-known={rec.status === 'known'} class:is-weak={isWeakOrFlagged(rec)}>
 						<button
 							type="button"
-							class="choice-btn"
-							class:correct={feedback !== 'none' && ch === current.item.meaning}
-							class:wrong={feedback === 'wrong' && selectedChoice === ch}
-							onclick={() => pickMeaning(ch)}
-							disabled={feedback !== 'none'}
+							class="mini-audio"
+							onclick={() => speakJapanese(item.kana || item.word)}
 						>
-							<span class="choice-idx mono">{i + 1}</span>
-							<span>{ch}</span>
+							🔊
 						</button>
-					{/each}
-				</div>
-			{/if}
+						<div class="sheet-jp">
+							<strong>{displayWord(item)}</strong>
+							{#if showKanji && item.word !== item.kana}
+								<span class="sheet-kana">{item.kana}</span>
+							{/if}
+							<span class="sheet-romaji mono">{item.romaji}</span>
+						</div>
+						<span class="sheet-meaning">{item.meaning}</span>
+						<div class="sheet-actions">
+							<button
+								type="button"
+								class="btn btn-xs"
+								class:btn-primary={rec.status === 'known'}
+								onclick={() => toggleWordStatus(item.id, 'known')}
+							>
+								{rec.status === 'known' ? 'Known ✓' : 'Already Know'}
+							</button>
+							<button
+								type="button"
+								class="btn btn-ghost btn-xs"
+								onclick={() => toggleWordStatus(item.id, 'flagged')}
+							>
+								{isWeakOrFlagged(rec) ? 'Flagged ✗' : 'Flag Weak'}
+							</button>
+						</div>
+					</div>
+				{/each}
+			</div>
+
+			<div class="stage-footer">
+				<button type="button" class="btn btn-primary btn-lg" onclick={startRecognitionStage}>
+					Start Stage 2: Rote Recognition →
+				</button>
+				<button type="button" class="btn btn-ghost" onclick={() => startRecallStage()}>
+					Skip to Stage 3 (Active Recall Typing)
+				</button>
+			</div>
+		</section>
+	{:else if setStage === 'recognition' && currentCard}
+		<section class="drill-card card">
+			<div class="drill-head">
+				<span class="badge badge-indigo">Stage 2 of 4 · Rote Recognition (JP → EN)</span>
+				<span class="mono">{stageDone} / {stageTotal}</span>
+			</div>
+			<div class="progress-bar">
+				<div
+					class="progress-fill"
+					style={`width: ${Math.round((stageDone / Math.max(1, stageTotal)) * 100)}%`}
+				></div>
+			</div>
+
+			<div class="drill-prompt-box">
+				<div class="big-prompt">{displayWord(currentCard.item)}</div>
+				<button
+					type="button"
+					class="btn btn-ghost btn-sm"
+					onclick={() => speakJapanese(currentCard?.item.kana || currentCard?.item.word || '')}
+				>
+					🔊 Listen
+				</button>
+			</div>
+
+			<div class="choice-grid">
+				{#each currentCard.choices ?? [] as ch, idx}
+					<button
+						type="button"
+						class="choice-btn"
+						class:correct={feedback !== 'none' && ch === currentCard.item.meaning}
+						class:wrong={feedback === 'wrong' && selectedChoice === ch}
+						onclick={() => submitRecognitionChoice(ch)}
+						disabled={feedback !== 'none'}
+					>
+						<span class="choice-idx mono">{idx + 1}</span>
+						<span>{ch}</span>
+					</button>
+				{/each}
+			</div>
 
 			{#if feedback === 'wrong'}
-				<div class="wrong-box">
-					<div>
-						<strong>{current.item.kana}</strong>
-						{#if current.item.word !== current.item.kana}({current.item.word}){/if}
-						— <strong>{current.item.meaning}</strong>
-					</div>
-					<button type="button" class="btn btn-primary btn-sm" onclick={advance}>
-						Next (Enter) →
+				<div class="wrong-banner">
+					<span>
+						<strong>{currentCard.item.kana}</strong> ({currentCard.item.romaji}) =
+						<strong>{currentCard.item.meaning}</strong> — requeued & flagged for Stage 4 double-down.
+					</span>
+					<button type="button" class="btn btn-primary btn-sm" onclick={advanceCard}>
+						Continue (Enter) →
+					</button>
+				</div>
+			{:else if feedback === 'none'}
+				<div class="drill-sub-actions">
+					<button type="button" class="btn btn-ghost btn-xs" onclick={markCardKnownAndSkip}>
+						Already know cold (skip)
 					</button>
 				</div>
 			{/if}
-		{:else}
-			<div class="done-box">
-				<h2>Lesson Complete</h2>
-				<p>Score: {testCorrect}/{testTotal} reps</p>
-				<div class="done-actions">
-					<button type="button" class="btn btn-primary" onclick={startNextLesson}>
-						Next Lesson →
-					</button>
-					<button type="button" class="btn" onclick={() => { mode = 'browse'; showManual = true; }}>
-						Choose Specific Vocab
-					</button>
-					<a href={`${base}/tutor?stage=vocab-context`} class="btn">
-						Socratic Exam →
-					</a>
-				</div>
+		</section>
+	{:else if setStage === 'recall' && currentCard}
+		<section class="drill-card card">
+			<div class="drill-head">
+				<span class="badge badge-primary">
+					{isWeakDoubleDown ? 'Double Down · Active Recall (EN → JP)' : 'Stage 3 of 4 · Active Recall (EN → JP)'}
+				</span>
+				<span class="mono">{stageDone} / {stageTotal}</span>
 			</div>
-		{/if}
-	</section>
+			<div class="progress-bar">
+				<div
+					class="progress-fill"
+					style={`width: ${Math.round((stageDone / Math.max(1, stageTotal)) * 100)}%`}
+				></div>
+			</div>
+
+			<div class="drill-prompt-box">
+				<span class="recall-label">Type the Japanese word for:</span>
+				<div class="big-prompt english-prompt">{currentCard.item.meaning}</div>
+				{#if peekedHint}
+					<p class="hint-line">
+						Hint: starts with <strong>{currentCard.item.kana.slice(0, 2)}…</strong> ({currentCard.item.kana.length} kana)
+					</p>
+				{/if}
+			</div>
+
+			<form
+				class="recall-form"
+				onsubmit={(e) => {
+					e.preventDefault();
+					submitRecallTyping();
+				}}
+			>
+				<KanaInput
+					bind:this={recallInputEl}
+					bind:value={recallInput}
+					bind:mode={recallImeMode}
+					placeholder="Type hiragana or romaji + Enter…"
+					disabled={feedback !== 'none'}
+				/>
+				<button
+					type="submit"
+					class="btn btn-primary"
+					disabled={feedback !== 'none' || !recallInput.trim()}
+				>
+					Check
+				</button>
+			</form>
+
+			{#if feedback === 'wrong'}
+				<div class="wrong-banner">
+					<span>
+						Answer: <strong>{currentCard.item.kana}</strong> ({currentCard.item.romaji}) —
+						requeued & prioritized for Stage 4 sentence practice.
+					</span>
+					<button type="button" class="btn btn-primary btn-sm" onclick={advanceCard}>
+						Continue (Enter) →
+					</button>
+				</div>
+			{:else if feedback === 'none'}
+				<div class="drill-sub-actions">
+					<button type="button" class="btn btn-ghost btn-xs" onclick={revealRecallHint}>
+						Peek Hint (marks for review)
+					</button>
+					<button
+						type="button"
+						class="btn btn-ghost btn-xs"
+						onclick={() => gradeCard(false, '(gave up)')}
+					>
+						Don't know — show answer
+					</button>
+				</div>
+			{/if}
+		</section>
+	{:else if setStage === 'sentences'}
+		<section class="stage-card card">
+			<div class="stage-head">
+				<div>
+					<span class="badge badge-primary">Stage 4 of 4 · Use It In a Sentence</span>
+					<h2>{activeSetTitle}</h2>
+					<p class="stage-desc">
+						{#if setMissedIds.length > 0}
+							Doubling down on the {setMissedIds.length} word{setMissedIds.length === 1 ? '' : 's'} that didn't stick in Stages 2–3, plus key words from this list.
+						{:else}
+							Clean recognition & recall! Now lock these words into active memory by using them in 4 short Japanese sentences.
+						{/if}
+					</p>
+				</div>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={finishStudySet}>
+					Finish Set →
+				</button>
+			</div>
+
+			<div class="word-bank-bar">
+				{#each activeSet.words as w}
+					<button
+						type="button"
+						class="bank-chip"
+						class:missed-chip={setMissedIds.includes(w.id)}
+						onclick={() => speakJapanese(w.kana || w.word)}
+						title={w.meaning}
+					>
+						<strong>{displayWord(w)}</strong>
+						<span>{w.meaning}</span>
+					</button>
+				{/each}
+			</div>
+
+			<div class="chat-stream" bind:this={chatScrollEl}>
+				{#each sentenceMsgs as msg (msg.id)}
+					<article
+						class="msg"
+						class:user={msg.role === 'user'}
+						class:assistant={msg.role === 'assistant'}
+					>
+						<span class="msg-author">{msg.role === 'assistant' ? 'Sensei' : 'You'}</span>
+						<div class="msg-bubble">
+							{#each splitLines(msg.content) as line}
+								<p class="msg-line" class:jp-big={line.isJp}>{@html line.html}</p>
+							{/each}
+						</div>
+					</article>
+				{/each}
+
+				{#if isStreaming}
+					<article class="msg assistant">
+						<span class="msg-author">Sensei</span>
+						<div class="msg-bubble">
+							{#if streamingText}
+								{#each splitLines(streamingText) as line}
+									<p class="msg-line" class:jp-big={line.isJp}>{@html line.html}</p>
+								{/each}
+							{:else}
+								<p class="msg-line">Preparing sentence prompt…</p>
+							{/if}
+						</div>
+					</article>
+				{/if}
+
+				{#if sentenceError}
+					<div class="wrong-banner">
+						<span>{sentenceError}</span>
+						<button type="button" class="btn btn-primary btn-sm" onclick={finishStudySet}>
+							Complete Set →
+						</button>
+					</div>
+				{/if}
+			</div>
+
+			<form
+				class="sentence-composer"
+				onsubmit={(e) => {
+					e.preventDefault();
+					sendSentenceReply();
+				}}
+			>
+				<KanaInput
+					bind:this={sentenceInputEl}
+					bind:value={sentenceInput}
+					bind:mode={sentenceImeMode}
+					multiline
+					rows={2}
+					onsubmit={sendSentenceReply}
+					placeholder="Write your Japanese sentence (Enter to submit)…"
+					disabled={isStreaming}
+				/>
+				<button
+					type="submit"
+					class="btn btn-primary"
+					disabled={isStreaming || !sentenceInput.trim()}
+				>
+					Submit
+				</button>
+			</form>
+		</section>
+	{:else if setStage === 'done'}
+		<section class="stage-card card done-card">
+			<span class="badge badge-success">4-Stage Mastery Complete</span>
+			<h2>{activeSetTitle}</h2>
+			{#if sentenceSummary}
+				<p class="stage-desc">{sentenceSummary}</p>
+			{/if}
+
+			{#if setMissedIds.length > 0}
+				<div class="missed-summary">
+					<h3>Flagged to Double Down via SM-2 ({setMissedIds.length} words)</h3>
+					<div class="word-bank-bar">
+						{#each activeSet.words.filter((w) => setMissedIds.includes(w.id)) as w}
+							<button
+								type="button"
+								class="bank-chip missed-chip"
+								onclick={() => speakJapanese(w.kana || w.word)}
+							>
+								<strong>{displayWord(w)}</strong>
+								<span>{w.meaning}</span>
+							</button>
+						{/each}
+					</div>
+				</div>
+			{:else}
+				<p class="stage-desc">
+					Every word in this set stuck cleanly across recognition, active recall, and sentence production.
+				</p>
+			{/if}
+
+			<div class="stage-footer">
+				<button
+					type="button"
+					class="btn btn-primary"
+					onclick={() => openStudySet(recommendedNextSet)}
+				>
+					Study Next List ({recommendedNextSet.label}) →
+				</button>
+				{#if setMissedIds.length > 0}
+					<button type="button" class="btn" onclick={startWeakDoubleDown}>
+						Double Down on Weak Words Now
+					</button>
+				{/if}
+				<button type="button" class="btn btn-ghost" onclick={() => (mode = 'browse')}>
+					Back to Chapter Lists
+				</button>
+			</div>
+		</section>
+	{/if}
 {/if}
 
 <style>
-	.lab-header {
+	.vocab-header {
 		display: flex;
-		align-items: flex-end;
 		justify-content: space-between;
+		align-items: flex-end;
+		gap: 1rem;
+		flex-wrap: wrap;
+		margin-bottom: 1.25rem;
+	}
+
+	.vocab-header h1 {
+		font-size: 1.65rem;
+	}
+
+	.sub-jp {
+		font-size: 1rem;
+		color: var(--primary);
+		margin-left: 0.35rem;
+		font-weight: 500;
+	}
+
+	.vocab-lead {
+		font-size: 0.92rem;
+		color: var(--text-secondary);
+		max-width: 66ch;
+		margin-top: 0.25rem;
+	}
+
+	.kanji-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-size: 0.86rem;
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+
+	.hero-card {
+		padding: 1.35rem 1.5rem;
+		margin-bottom: 1.5rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+
+	.hero-top {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+
+	.hero-top h2 {
+		font-size: 1.45rem;
+		margin-top: 0.35rem;
+	}
+
+	.muted-of {
+		font-size: 0.98rem;
+		font-weight: 500;
+		color: var(--text-secondary);
+	}
+
+	.hero-sub {
+		font-size: 0.85rem;
+		color: var(--text-secondary);
+		margin-top: 0.15rem;
+	}
+
+	.hero-actions {
+		display: flex;
+		gap: 0.55rem;
+		flex-wrap: wrap;
+	}
+
+	.progress-bar {
+		height: 8px;
+		border-radius: 999px;
+		background: var(--surface-alt);
+		overflow: hidden;
+	}
+
+	.mini-bar {
+		height: 6px;
+	}
+
+	.progress-fill {
+		height: 100%;
+		background: var(--primary);
+		border-radius: 999px;
+		transition: width 0.25s ease;
+	}
+
+	.chapter-tabs {
+		display: flex;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		margin-bottom: 1rem;
+	}
+
+	.chapter-tab {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		padding: 0.55rem 0.9rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: var(--surface);
+		cursor: pointer;
+		font-size: 0.85rem;
+		transition: border-color 0.15s, background 0.15s;
+	}
+
+	.chapter-tab span {
+		font-size: 0.74rem;
+		color: var(--text-muted);
+	}
+
+	.chapter-tab.active {
+		border-color: var(--primary);
+		background: var(--primary-soft);
+	}
+
+	.chapter-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-end;
+		gap: 1rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.9rem;
+	}
+
+	.chapter-head h2 {
+		font-size: 1.2rem;
+	}
+
+	.chapter-sub {
+		font-size: 0.85rem;
+		color: var(--text-secondary);
+		margin-top: 0.15rem;
+	}
+
+	.sets-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		gap: 0.85rem;
+	}
+
+	.set-card {
+		padding: 1rem 1.15rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.set-card.complete {
+		border-left: 3px solid var(--success);
+	}
+
+	.set-badges {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.5rem;
+	}
+
+	.set-count {
+		font-size: 0.78rem;
+		color: var(--text-muted);
+	}
+
+	.set-preview-words {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+
+	.word-chip {
+		font-size: 0.8rem;
+		padding: 0.18rem 0.5rem;
+		border-radius: 999px;
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+	}
+
+	.word-chip.muted {
+		color: var(--text-muted);
+	}
+
+	.set-card-actions {
+		margin-top: auto;
+	}
+
+	.browser-toggle-row {
+		margin-top: 1.5rem;
+		text-align: center;
+	}
+
+	.browser-panel {
+		margin-top: 0.9rem;
+		padding: 1.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+
+	.browser-controls {
+		display: flex;
+		gap: 0.65rem;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.filter-pills {
+		display: flex;
+		gap: 0.3rem;
+	}
+
+	.search-box {
+		flex: 1;
+		min-width: 200px;
+		padding: 0.5rem 0.8rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		color: var(--text);
+		font-size: 0.88rem;
+	}
+
+	/* 4-Stage Flow */
+	.study-topbar {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
 		gap: 1rem;
 		flex-wrap: wrap;
 		margin-bottom: 1rem;
 	}
 
-	.lab-header h1 {
-		font-size: 1.65rem;
-		margin-top: 0.3rem;
-	}
-
-	.sub-jp {
-		font-size: 1.05rem;
-		color: var(--primary);
-		margin-left: 0.35rem;
-	}
-
-	.lab-desc {
-		font-size: 0.92rem;
-		color: var(--text-secondary);
-		max-width: 60ch;
-		margin-top: 0.25rem;
-	}
-
-	.next-lesson-card {
-		padding: 1.75rem 2rem;
-		margin-bottom: 1.25rem;
-		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 1.5rem;
-		flex-wrap: wrap;
-	}
-
-	.nl-main h2 {
-		font-size: 1.4rem;
-		margin-top: 0.4rem;
-	}
-
-	.nl-summary {
-		font-size: 0.92rem;
-		color: var(--text-secondary);
-		margin-top: 0.25rem;
-	}
-
-	.nl-actions {
-		display: flex;
-		gap: 0.6rem;
-		align-items: center;
-		flex-wrap: wrap;
-	}
-
-	.btn-xl {
-		padding: 0.78rem 1.5rem;
-		font-size: 0.98rem;
-		font-weight: 600;
-	}
-
-	.stats-strip {
-		display: grid;
-		grid-template-columns: repeat(4, 1fr);
-		gap: 0.65rem;
-		margin-bottom: 1rem;
-	}
-
-	.stat-pill {
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 0.65rem 0.9rem;
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		font-size: 0.85rem;
-	}
-
-	.stat-pill.known strong {
-		color: var(--success);
-	}
-
-	.stat-pill.weak strong {
-		color: var(--primary);
-	}
-
-	.controls-bar {
-		padding: 0.75rem 1rem;
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.75rem;
-		flex-wrap: wrap;
-		margin-bottom: 0.9rem;
-	}
-
-	.filter-bar {
-		margin-bottom: 0.85rem;
-	}
-
-	.ctrl-group {
+	.stepper {
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
 		flex-wrap: wrap;
+		font-size: 0.8rem;
 	}
 
-	.chip {
-		padding: 0.34rem 0.72rem;
+	.step-pill {
+		padding: 0.25rem 0.65rem;
 		border-radius: 999px;
-		border: 1px solid var(--border);
 		background: var(--surface-alt);
-		color: var(--text-secondary);
-		font-size: 0.82rem;
-		font-weight: 500;
-	}
-
-	.chip.active {
-		background: var(--primary);
-		border-color: var(--primary);
-		color: #fff;
-	}
-
-	.dir-toggle {
-		display: inline-flex;
+		color: var(--text-muted);
 		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-		background: var(--surface-alt);
 	}
 
-	.dir-toggle button {
-		padding: 0.36rem 0.72rem;
-		border: none;
-		background: transparent;
-		font-size: 0.8rem;
-		font-weight: 600;
-		color: var(--text-secondary);
-	}
-
-	.dir-toggle button.active {
-		background: var(--surface);
+	.step-pill.active {
+		background: var(--primary-soft);
 		color: var(--primary);
+		border-color: var(--primary);
+		font-weight: 600;
 	}
 
-	.unit-select,
-	.search-input {
-		padding: 0.4rem 0.75rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 0.86rem;
+	.step-pill.done {
+		background: var(--success-soft);
+		color: var(--success);
+		border-color: var(--success);
 	}
 
-	.search-input {
-		min-width: 240px;
+	.step-sep {
+		color: var(--text-muted);
 	}
 
-	.btn-sm {
-		padding: 0.38rem 0.72rem;
-		font-size: 0.8rem;
-	}
-
-	.btn-xs {
-		padding: 0.26rem 0.55rem;
-		font-size: 0.76rem;
-	}
-
-	.vocab-list {
+	.stage-card,
+	.drill-card {
+		padding: 1.4rem 1.5rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.55rem;
+		gap: 1rem;
 	}
 
-	.vocab-row {
-		padding: 0.8rem 1rem;
+	.stage-head {
 		display: flex;
-		align-items: center;
 		justify-content: space-between;
-		gap: 0.85rem;
+		align-items: flex-start;
+		gap: 1rem;
 		flex-wrap: wrap;
-		border-left: 3px solid transparent;
 	}
 
-	.vocab-row.is-known {
-		border-left-color: var(--success);
+	.stage-head h2 {
+		font-size: 1.25rem;
+		margin-top: 0.3rem;
 	}
 
-	.vocab-row.is-weak {
-		border-left-color: var(--primary);
-		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
+	.stage-desc {
+		font-size: 0.88rem;
+		color: var(--text-secondary);
+		margin-top: 0.2rem;
+		max-width: 64ch;
 	}
 
-	.vocab-main {
+	.sheet-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+	}
+
+	.sheet-row {
 		display: flex;
 		align-items: center;
-		gap: 0.8rem;
-	}
-
-	.audio-btn {
-		width: 2.2rem;
-		height: 2.2rem;
-		border-radius: 999px;
-		border: 1px solid var(--border);
+		gap: 0.75rem;
+		padding: 0.55rem 0.8rem;
+		border-radius: var(--radius-sm);
 		background: var(--surface-alt);
-		font-size: 0.95rem;
-		flex-shrink: 0;
+		border: 1px solid var(--border);
+		flex-wrap: wrap;
 	}
 
-	.audio-btn:hover {
-		border-color: var(--primary);
+	.sheet-row.is-known {
+		border-left: 3px solid var(--success);
 	}
 
-	.vocab-word-line {
+	.sheet-row.is-weak {
+		border-left: 3px solid var(--primary);
+	}
+
+	.mini-audio {
+		border: 1px solid var(--border);
+		background: var(--surface);
+		border-radius: 999px;
+		width: 1.85rem;
+		height: 1.85rem;
+		font-size: 0.78rem;
+		cursor: pointer;
+	}
+
+	.sheet-jp {
 		display: flex;
 		align-items: baseline;
-		gap: 0.6rem;
-		flex-wrap: wrap;
-	}
-
-	.vocab-word {
-		font-size: 1.28rem;
-	}
-
-	.vocab-kana {
-		color: var(--primary);
-		font-size: 0.92rem;
-	}
-
-	.vocab-kanji-muted {
-		color: var(--text-muted);
-		font-size: 0.84rem;
-	}
-
-	.row-record {
-		font-size: 0.76rem;
-		display: inline-flex;
-		gap: 0.35rem;
-	}
-
-	.ok-c {
-		color: var(--success);
-	}
-
-	.bad-c {
-		color: var(--primary);
-	}
-
-	.vocab-meaning {
-		font-size: 0.9rem;
-		color: var(--text-secondary);
-		margin-top: 0.1rem;
-	}
-
-	.row-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.38rem;
-		flex-wrap: wrap;
-	}
-
-	.mark-pill {
-		padding: 0.34rem 0.65rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--surface-alt);
-		color: var(--text-secondary);
-		font-size: 0.78rem;
-		font-weight: 600;
-	}
-
-	.mark-pill.know:hover,
-	.mark-pill.know.active {
-		background: var(--success);
-		border-color: var(--success);
-		color: #fff;
-	}
-
-	.mark-pill.flag:hover,
-	.mark-pill.flag.active {
-		background: var(--primary);
-		border-color: var(--primary);
-		color: #fff;
-	}
-
-	.more-note {
-		text-align: center;
-		font-size: 0.84rem;
-		color: var(--text-muted);
-		padding: 1rem;
-	}
-
-	.quiz-card {
-		max-width: 700px;
-		margin: 0 auto;
-		padding: 1.75rem 2rem;
-		display: flex;
-		flex-direction: column;
-		gap: 1.2rem;
-	}
-
-	.quiz-top,
-	.card-record-bar {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.6rem;
-		flex-wrap: wrap;
-	}
-
-	.card-record-bar {
-		padding: 0.5rem 0.75rem;
-		border-radius: var(--radius-sm);
-		background: var(--surface-alt);
-		font-size: 0.82rem;
-	}
-
-	.card-mark-btns {
-		display: flex;
-		gap: 0.35rem;
-	}
-
-	.quiz-score {
-		font-size: 0.84rem;
-		color: var(--text-secondary);
-	}
-
-	.quiz-prompt {
-		text-align: center;
-		padding: 1rem 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
 		gap: 0.45rem;
+		min-width: 170px;
 	}
 
-	.big-word {
-		font-size: 3.5rem;
-		line-height: 1.2;
-	}
-
-	.sub-reading {
-		color: var(--primary);
+	.sheet-jp strong {
 		font-size: 1.05rem;
 	}
 
-	.type-form {
-		display: flex;
-		gap: 0.6rem;
-		align-items: flex-end;
+	.sheet-kana {
+		font-size: 0.82rem;
+		color: var(--text-secondary);
 	}
 
-	.type-form input {
+	.sheet-romaji {
+		font-size: 0.76rem;
+		color: var(--text-muted);
+	}
+
+	.sheet-meaning {
 		flex: 1;
-		padding: 0.8rem 1rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
+		font-size: 0.9rem;
 		color: var(--text);
-		font-size: 1.15rem;
+		min-width: 140px;
+	}
+
+	.sheet-actions {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.stage-footer {
+		display: flex;
+		gap: 0.65rem;
+		flex-wrap: wrap;
+		align-items: center;
+		padding-top: 0.35rem;
+	}
+
+	/* Stage 2 & 3 Drill */
+	.drill-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+
+	.drill-prompt-box {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.55rem;
+		padding: 1.5rem 1rem;
 		text-align: center;
+	}
+
+	.big-prompt {
+		font-size: 2.3rem;
+		font-weight: 700;
+		line-height: 1.25;
+	}
+
+	.english-prompt {
+		font-size: 1.7rem;
+	}
+
+	.recall-label {
+		font-size: 0.82rem;
+		color: var(--text-muted);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	.hint-line {
+		font-size: 0.88rem;
+		color: var(--primary);
 	}
 
 	.choice-grid {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.7rem;
+		grid-template-columns: repeat(2, 1fr);
+		gap: 0.65rem;
 	}
 
 	.choice-btn {
-		position: relative;
-		padding: 1.05rem 1.1rem;
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+		padding: 0.85rem 1rem;
 		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--border);
 		background: var(--surface-alt);
 		color: var(--text);
-		font-size: 0.96rem;
-		font-weight: 500;
+		text-align: left;
+		cursor: pointer;
+		font-size: 0.92rem;
 	}
 
 	.choice-btn:hover:not(:disabled) {
@@ -1086,57 +1611,142 @@
 	}
 
 	.choice-btn.correct {
-		background: var(--success-soft);
 		border-color: var(--success);
-		color: var(--success);
+		background: var(--success-soft);
 	}
 
 	.choice-btn.wrong {
-		background: var(--primary-soft);
 		border-color: var(--primary);
-		color: var(--primary);
+		background: var(--primary-soft);
 	}
 
 	.choice-idx {
-		position: absolute;
-		top: 0.38rem;
-		left: 0.55rem;
-		font-size: 0.72rem;
+		font-size: 0.78rem;
 		color: var(--text-muted);
 	}
 
-	.wrong-box {
+	.recall-form {
+		display: flex;
+		gap: 0.6rem;
+		align-items: center;
+	}
+
+	.wrong-banner {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.75rem;
-		padding: 0.9rem 1.1rem;
+		gap: 0.8rem;
+		flex-wrap: wrap;
+		padding: 0.75rem 1rem;
 		border-radius: var(--radius-sm);
 		background: var(--primary-soft);
-		border: 1px solid var(--primary);
-		font-size: 0.92rem;
-		flex-wrap: wrap;
+		border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border));
+		font-size: 0.88rem;
 	}
 
-	.done-box {
-		text-align: center;
-		padding: 1.5rem 0;
+	.drill-sub-actions {
+		display: flex;
+		justify-content: center;
+		gap: 0.75rem;
+	}
+
+	/* Stage 4 Sentences */
+	.word-bank-bar {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.bank-chip {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.35rem;
+		padding: 0.3rem 0.6rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		font-size: 0.8rem;
+		cursor: pointer;
+		color: var(--text);
+	}
+
+	.bank-chip span {
+		color: var(--text-secondary);
+		font-size: 0.74rem;
+	}
+
+	.bank-chip.missed-chip {
+		border-color: var(--primary);
+		background: var(--primary-soft);
+	}
+
+	.chat-stream {
 		display: flex;
 		flex-direction: column;
-		gap: 0.9rem;
-		align-items: center;
+		gap: 0.75rem;
+		max-height: 420px;
+		overflow-y: auto;
+		padding: 0.9rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
 	}
 
-	.done-actions {
+	.msg {
 		display: flex;
-		gap: 0.55rem;
-		flex-wrap: wrap;
-		justify-content: center;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+
+	.msg.user {
+		align-items: flex-end;
+	}
+
+	.msg-author {
+		font-size: 0.72rem;
+		font-weight: 600;
+		color: var(--text-muted);
+		text-transform: uppercase;
+	}
+
+	.msg-bubble {
+		max-width: 85%;
+		padding: 0.7rem 0.95rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		font-size: 0.9rem;
+		line-height: 1.5;
+	}
+
+	.msg.user .msg-bubble {
+		background: var(--primary-soft);
+		border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+	}
+
+	.msg-line + .msg-line {
+		margin-top: 0.35rem;
+	}
+
+	.jp-big {
+		font-size: 1.15rem;
+		font-weight: 600;
+	}
+
+	.sentence-composer {
+		display: flex;
+		gap: 0.6rem;
+		align-items: flex-end;
+	}
+
+	.missed-summary h3 {
+		font-size: 0.94rem;
+		margin-bottom: 0.5rem;
 	}
 
 	@media (max-width: 640px) {
-		.stats-strip {
-			grid-template-columns: repeat(2, 1fr);
+		.choice-grid {
+			grid-template-columns: 1fr;
 		}
 	}
 </style>
