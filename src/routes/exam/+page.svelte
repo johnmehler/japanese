@@ -7,6 +7,7 @@
 		computeCourseAverage,
 		generateExamQuestions,
 		getAssessmentById,
+		getUnstudiedCoveredItems,
 		isAssessmentUnlocked,
 		loadTranscript,
 		recordAssessmentAttempt,
@@ -449,6 +450,7 @@
 			{@const unlocked = isAssessmentUnlocked(def, progress)}
 			{@const best = transcript.bestByAssessment[def.id]}
 			{@const isDue = unlocked && !best?.passed}
+			{@const unstudiedCount = unlocked ? getUnstudiedCoveredItems(def, progress).length : 0}
 			<article class="exam-row card" class:due={isDue} class:passed={best?.passed}>
 				<div class="exam-row-main">
 					<div class="exam-badges">
@@ -480,6 +482,12 @@
 						<span class="row-jp">{def.jp}</span>
 					</h2>
 					<p class="exam-desc">{def.description}</p>
+					{#if unstudiedCount > 0}
+						<p class="exam-unstudied">
+							{unstudiedCount} new item{unstudiedCount === 1 ? '' : 's'} in covered units haven't been drilled yet —
+							<a href={`${base}/`}>drill them on the Path first</a>.
+						</p>
+					{/if}
 				</div>
 
 				<div class="exam-row-actions">
@@ -878,6 +886,18 @@
 		color: var(--text-secondary);
 		margin-top: 0.2rem;
 		max-width: 64ch;
+	}
+
+	.exam-unstudied {
+		font-size: 0.83rem;
+		color: var(--primary);
+		margin-top: 0.45rem;
+		font-weight: 500;
+	}
+
+	.exam-unstudied a {
+		color: inherit;
+		text-decoration: underline;
 	}
 
 	.history-section {

@@ -1,6 +1,4 @@
 import { FLUENCY_PATH, type PathItem } from './data/path';
-import { getKana } from './data/kana';
-import { n5Vocab, n4Vocab } from './data/vocab';
 import { getSortedMistakes, type MistakeEntry } from './masteryStore';
 import type { PathProgress } from './pathStore';
 
@@ -129,6 +127,69 @@ export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = [
 	}
 ];
 
+const MIDTERM_LISTENING_BANK: ExamQuestion[] = [
+	{
+		id: 'midterm-listen-1',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'Where is the speaker going, and with whom?',
+		audioText: 'わたしは ともだちと こうえんへ いきます。',
+		answer: 'To the park with a friend',
+		acceptedAnswers: ['To the park with a friend'],
+		distractors: ['To school with a teacher', 'To the library alone', 'To the station with a student']
+	},
+	{
+		id: 'midterm-listen-2',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'How does the speaker go to school?',
+		audioText: 'でんしゃで がっこうへ いきます。',
+		answer: 'By train',
+		acceptedAnswers: ['By train'],
+		distractors: ['By car', 'With a friend', 'To the library']
+	},
+	{
+		id: 'midterm-listen-3',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'What does the speaker do at the library?',
+		audioText: 'としょかんで ほんを よみます。',
+		answer: 'Reads a book',
+		acceptedAnswers: ['Reads a book'],
+		distractors: ['Drinks coffee', 'Watches a movie', 'Eats bread']
+	},
+	{
+		id: 'midterm-listen-4',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'Where does the speaker listen to music?',
+		audioText: 'いえで おんがくを ききます。',
+		answer: 'At home',
+		acceptedAnswers: ['At home'],
+		distractors: ['At school', 'At the company', 'At the park']
+	},
+	{
+		id: 'midterm-listen-5',
+		kind: 'choice',
+		category: 'vocab',
+		prompt: 'Listen carefully',
+		audioOnly: true,
+		questionLabel: 'What does the teacher drink?',
+		audioText: 'せんせいは コーヒーを のみます。',
+		answer: 'Coffee',
+		acceptedAnswers: ['Coffee'],
+		distractors: ['Tea', 'Water', 'Bread']
+	}
+];
+
 const N5_LISTENING_BANK: ExamQuestion[] = [
 	{
 		id: 'listen-1',
@@ -192,9 +253,10 @@ const N5_LISTENING_BANK: ExamQuestion[] = [
 	}
 ];
 
-const N5_READING_BANK: ExamQuestion[] = [
+const N5_READING_BANK: (ExamQuestion & { minUnitOrder: number })[] = [
 	{
 		id: 'read-1',
+		minUnitOrder: 11,
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
@@ -203,10 +265,11 @@ const N5_READING_BANK: ExamQuestion[] = [
 		audioText: 'たなかさんは まいあさ ろくじに おきて、パンと コーヒーを たべます。',
 		answer: 'Has bread and coffee',
 		acceptedAnswers: ['Has bread and coffee'],
-		distractors: ['Takes the train to school', 'Reads the newspaper', 'Drinks green tea and rice']
+		distractors: ['Takes the train to school', 'Reads a book at the library', 'Drinks tea and eats rice']
 	},
 	{
 		id: 'read-2',
+		minUnitOrder: 12,
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
@@ -215,10 +278,11 @@ const N5_READING_BANK: ExamQuestion[] = [
 		audioText: 'きのう あめが ふりましたから、こうえんへ いきませんでした。',
 		answer: 'Because it rained',
 		acceptedAnswers: ['Because it rained'],
-		distractors: ['Because they were sick', 'Because it was too hot', 'Because they had work']
+		distractors: ['Because they had work', 'Because it was too hot', 'Because they went to school']
 	},
 	{
 		id: 'read-3',
+		minUnitOrder: 11,
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
@@ -231,6 +295,7 @@ const N5_READING_BANK: ExamQuestion[] = [
 	},
 	{
 		id: 'read-4',
+		minUnitOrder: 11,
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
@@ -337,8 +402,25 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 /**
- * Generates a rigorous written exam question set for a given assessment,
- * automatically injecting up to 40% of the exam from the learner's chronic mistakes!
+ * Returns covered-unit items for an assessment that the learner has not yet enrolled in SRS.
+ */
+export function getUnstudiedCoveredItems(def: AssessmentDef, progress: PathProgress): PathItem[] {
+	const coveredUnits = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
+	const unstudied: PathItem[] = [];
+	for (const unit of coveredUnits) {
+		for (const item of unit.items) {
+			if (!progress.srsCards[item.id]) {
+				unstudied.push(item);
+			}
+		}
+	}
+	return unstudied;
+}
+
+/**
+ * Generates a rigorous written exam question set strictly scoped to the assessment's
+ * covered syllabus units (zero untaught vocabulary), while prioritizing the learner's
+ * chronic mistakes from those covered units.
  */
 export function generateExamQuestions(
 	def: AssessmentDef,
@@ -347,104 +429,84 @@ export function generateExamQuestions(
 	const pool: ExamQuestion[] = [];
 	const seen = new Set<string>();
 
-	// 1. Add Listening & Reading comprehension items for Midterm, Unit Test 2, and Final N5 Mock
+	const coveredItems = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).flatMap(
+		(u) => u.items
+	);
+	const coveredByPrompt = new Map<string, PathItem>();
+	for (const item of coveredItems) {
+		if (!coveredByPrompt.has(item.prompt)) {
+			coveredByPrompt.set(item.prompt, item);
+		}
+	}
+
+	// 1. Add Listening & Reading comprehension items strictly matched to covered units
 	if (def.id === 'midterm-foundations') {
-		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 2));
+		pool.push(...shuffle(MIDTERM_LISTENING_BANK).slice(0, 2));
 	} else if (def.id === 'unit-test-2-n5-grammar') {
 		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 2));
-		pool.push(...shuffle(N5_READING_BANK).slice(0, 2));
+		const eligibleReading = N5_READING_BANK.filter((r) => r.minUnitOrder <= def.unlockAfterUnitOrder);
+		pool.push(...shuffle(eligibleReading).slice(0, 2));
 	} else if (def.id === 'final-n5-mock') {
 		pool.push(...shuffle(N5_LISTENING_BANK).slice(0, 4));
 		pool.push(...shuffle(N5_READING_BANK).slice(0, 4));
 	}
 
-	// 2. Pull relevant chronic/repeat mistakes so exams actively test weak spots
+	// 2. Pull chronic/repeat mistakes ONLY if they belong to the covered syllabus units
 	const mistakes = getSortedMistakes(mistakeLog);
-	const allKana = [...getKana('both'), ...getKana('dakuten'), ...getKana('yoon')];
-	const allVocab = [...n5Vocab, ...n4Vocab];
 	const maxMistakeSlots = Math.floor(def.questionCount * 0.3);
 	let mistakeAdded = 0;
 
 	for (const m of mistakes) {
 		if (mistakeAdded >= maxMistakeSlots || pool.length >= def.questionCount) break;
-		if (m.category === 'kana') {
-			const k = allKana.find((c) => c.char === m.label);
-			if (k && !seen.has(k.char)) {
-				seen.add(k.char);
-				mistakeAdded++;
-				pool.push({
-					id: `exam-kana:${k.char}`,
-					kind: 'type',
-					category: 'kana',
-					prompt: k.char,
-					answer: k.romaji,
-					acceptedAnswers: [k.romaji],
-					audioText: k.char,
-					hint: 'Type romaji'
-				});
-			}
-		} else if (m.category === 'vocab' && def.unlockAfterUnitOrder >= 6) {
-			const v = allVocab.find((w) => (w.kana || w.word) === m.label || w.word === m.label);
-			if (v && !seen.has(v.kana || v.word)) {
-				seen.add(v.kana || v.word);
-				mistakeAdded++;
-				const distractors = shuffle(
-					allVocab.filter((x) => x.id !== v.id && x.meaning !== v.meaning)
-				)
-					.slice(0, 5)
-					.map((x) => x.meaning);
-				pool.push({
-					id: `exam-vocab:${v.id}`,
-					kind: 'choice',
-					category: 'vocab',
-					prompt: v.kana || v.word,
-					answer: v.meaning,
-					acceptedAnswers: [v.meaning],
-					audioText: v.kana || v.word,
-					distractors
-				});
-			}
+		const matched = coveredByPrompt.get(m.label);
+		if (matched && !seen.has(matched.prompt)) {
+			seen.add(matched.prompt);
+			mistakeAdded++;
+			pool.push(matched);
 		}
 	}
 
-	// 3. For N5 exams (Unit 6+), weave in real JLPT N5 vocabulary from the 716-word database
-	if (def.unlockAfterUnitOrder >= 6) {
-		const n5Sample = shuffle(n5Vocab).slice(0, 6);
-		for (const v of n5Sample) {
-			if (pool.length >= def.questionCount - 4) break;
-			const p = v.kana || v.word;
-			if (!seen.has(p)) {
-				seen.add(p);
-				const distractors = shuffle(
-					n5Vocab.filter((x) => x.id !== v.id && x.meaning !== v.meaning)
-				)
-					.slice(0, 5)
-					.map((x) => x.meaning);
-				pool.push({
-					id: `exam-n5v:${v.id}`,
-					kind: 'choice',
-					category: 'vocab',
-					prompt: p,
-					answer: v.meaning,
-					acceptedAnswers: [v.meaning],
-					audioText: p,
-					distractors
-				});
+	// 3. Fill remaining questions from covered syllabus units with balanced category coverage
+	const remainingSlots = def.questionCount - pool.length;
+	if (remainingSlots > 0) {
+		const vocabPool = shuffle(
+			coveredItems.filter((it) => it.category === 'vocab' && !seen.has(it.prompt))
+		);
+		const kanjiPool = shuffle(
+			coveredItems.filter((it) => it.category === 'kanji' && !seen.has(it.prompt))
+		);
+		const kanaPool = shuffle(
+			coveredItems.filter((it) => it.category === 'kana' && !seen.has(it.prompt))
+		);
+
+		const addFrom = (list: PathItem[], limit: number) => {
+			let added = 0;
+			for (const item of list) {
+				if (added >= limit || pool.length >= def.questionCount) break;
+				if (!seen.has(item.prompt)) {
+					seen.add(item.prompt);
+					pool.push(item);
+					added++;
+				}
 			}
-		}
-	}
+		};
 
-	// 4. Fill remaining questions from the covered syllabus units
-	const unitItems = shuffle(
-		FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).flatMap((u) => u.items)
-	);
-
-	for (const item of unitItems) {
-		if (pool.length >= def.questionCount) break;
-		if (!seen.has(item.prompt)) {
-			seen.add(item.prompt);
-			pool.push(item);
+		if (vocabPool.length > 0 && kanjiPool.length > 0) {
+			// Split evenly between taught vocab and taught kanji (plus any kana remainder on Final)
+			const vocabTarget = Math.ceil(remainingSlots * 0.5);
+			const kanjiTarget = Math.floor(remainingSlots * 0.4);
+			addFrom(vocabPool, vocabTarget);
+			addFrom(kanjiPool, kanjiTarget);
+		} else if (vocabPool.length > 0 && kanaPool.length > 0) {
+			// Midterm: ensure core vocab (Units 6-7) gets ~60% of remaining slots and kana ~40%
+			const vocabTarget = Math.ceil(remainingSlots * 0.6);
+			addFrom(vocabPool, vocabTarget);
+			addFrom(kanaPool, remainingSlots - vocabTarget);
 		}
+
+		// Fill any leftover slots from all remaining covered items
+		const fallbackPool = shuffle(coveredItems.filter((it) => !seen.has(it.prompt)));
+		addFrom(fallbackPool, def.questionCount - pool.length);
 	}
 
 	return shuffle(pool);

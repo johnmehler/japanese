@@ -38,7 +38,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		: '';
 
 	const sampleItems = unit.items
-		.slice(0, 12)
+		.map((i) => `${i.prompt}=${i.answer}`)
+		.join(', ');
+
+	const taughtVocab = FLUENCY_PATH.filter((u) => u.order <= unit.order)
+		.flatMap((u) => u.items)
+		.filter((i) => i.category === 'vocab')
 		.map((i) => `${i.prompt}=${i.answer}`)
 		.join(', ');
 
@@ -51,7 +56,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	const scopePolicy =
 		unit.order <= 5
 			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
-			: 'SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Never quiz the learner on unlearned words.';
+			: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
 
 	const teacherFocus = body.socraticBrief?.trim()
 		? `Teacher's Adaptive Brief for this lesson: ${body.socraticBrief.trim()}`

@@ -20,9 +20,16 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const def = getAssessmentById(body.assessmentId);
-	const coveredUnits = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order))
+	const coveredUnitObjs = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
+	const coveredUnits = coveredUnitObjs
 		.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`)
 		.join('\n');
+
+	const taughtVocab = coveredUnitObjs
+		.flatMap((u) => u.items)
+		.filter((it) => it.category === 'vocab')
+		.map((it) => `${it.prompt} (${it.answer})`)
+		.join(', ');
 
 	const missedText =
 		Array.isArray(body.writtenMissed) && body.writtenMissed.length > 0
@@ -38,6 +45,10 @@ export const POST: RequestHandler = async ({ request }) => {
 			? 'YOUR OUTPUT SCRIPT RULE: Write ALL Japanese in YOUR prompts in hiragana/katakana ONLY (no kanji). Do not fail the student for romaji or minor IME typos if their Japanese answer is clearly right.'
 			: `YOUR OUTPUT SCRIPT RULE: Unlocked kanji: ${unlockedKanji.join('・') || 'none'}. Use hiragana or furigana in parentheses for unlearned kanji in YOUR prompts. Do not penalize minor IME typos.`;
 
+	const vocabScopeRule = taughtVocab
+		? `STRICT VOCABULARY SCOPE: The student has ONLY been taught these Japanese vocabulary words so far: ${taughtVocab}. You MUST build your exam sentences and questions strictly using words from this list (and grammar from the covered units). NEVER test or expect the student to know unlearned vocabulary.`
+		: 'STRICT VOCABULARY SCOPE: Kana phase only — do NOT quiz English vocabulary meanings; only test reading, voicing, glides, and mora timing.';
+
 	const totalQs = def.socraticQuestionCount || 4;
 
 	const system = `You are a strict university Japanese examiner administering Section II (Oral/Socratic Defense) of:
@@ -49,6 +60,7 @@ ${coveredUnits}
 
 Items missed on Section I (Written): ${missedText}
 ${scriptRule}
+${vocabScopeRule}
 
 ## Strict Formal Examination Rules
 1. Communicate strictly in **English** (Japanese only for target words/sentences).

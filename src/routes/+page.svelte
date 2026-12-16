@@ -898,6 +898,9 @@
 				{@const isCurrent = idx === progress.currentUnitIndex}
 				{@const isMastered = mastery >= 4}
 				{@const isLocked = idx > progress.currentUnitIndex && !isMastered}
+				{@const unstudiedCount = isMastered
+					? unit.items.filter((it) => !progress.srsCards[it.id]).length
+					: 0}
 				<article
 					class="unit-row card"
 					class:current={isCurrent}
@@ -913,6 +916,9 @@
 								<span class="unit-stage">{unit.stageLabel}</span>
 								{#if isMastered}
 									<span class="badge badge-success">{mastery}/5 Mastered</span>
+									{#if unstudiedCount > 0}
+										<span class="badge badge-primary">+{unstudiedCount} new items</span>
+									{/if}
 								{:else if isCurrent}
 									<span class="badge badge-primary">Current Focus</span>
 								{/if}
@@ -937,9 +943,10 @@
 							<button
 								type="button"
 								class="btn btn-sm"
+								class:btn-primary={unstudiedCount > 0}
 								onclick={() => startGuidedSession(unit, false)}
 							>
-								Review
+								{unstudiedCount > 0 ? 'Drill New →' : 'Review'}
 							</button>
 						{:else}
 							<button
