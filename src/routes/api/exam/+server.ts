@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAssessmentById } from '$lib/assessments';
-import { FLUENCY_PATH } from '$lib/data/path';
+import { FLUENCY_PATH, formatUnitLessonsForPrompt } from '$lib/data/path';
 import { streamTutorResponse } from '$lib/server/aiModel';
 
 interface ExamPayload {
@@ -25,10 +25,18 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`)
 		.join('\n');
 
+	const taughtLessonsText = formatUnitLessonsForPrompt(coveredUnitObjs);
+
 	const taughtVocab = coveredUnitObjs
 		.flatMap((u) => u.items)
 		.filter((it) => it.category === 'vocab')
 		.map((it) => `${it.prompt} (${it.answer})`)
+		.join(', ');
+
+	const taughtKanji = coveredUnitObjs
+		.flatMap((u) => u.items)
+		.filter((it) => it.category === 'kanji')
+		.map((it) => `${it.prompt}(${it.answer}${it.subprompt ? `, ${it.subprompt}` : ''})`)
 		.join(', ');
 
 	const missedText =
@@ -65,10 +73,15 @@ Total exam questions in this section: **${totalQs}**
 Syllabus covered:
 ${coveredUnits}
 
+**EXACT TAUGHT CONCEPT LESSONS ON THIS EXAM (strict boundary — ONLY test rules, terms, and readings present here):**
+${taughtLessonsText}
+
+${taughtKanji ? `Taught kanji on this exam: ${taughtKanji}` : ''}
 Items missed on Section I (Written): ${missedText}
 ${scriptRule}
 ${vocabScopeRule}
 ${grammarScopeRule}
+STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Lesson and drilled item in the covered units above MUST have a fair shot at scoring 100%. NEVER ask about untaught terms, untaught kanji readings, or unlearned words/grammar outside the exact taught syllabus above.
 
 ## Strict Formal Examination Rules
 1. Communicate strictly in **English** (Japanese only for target words/sentences).

@@ -21,6 +21,8 @@
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.139",
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.121.0",
     "ai": "^7.1.4"
   }
 }

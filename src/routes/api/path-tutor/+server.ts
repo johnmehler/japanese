@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { FLUENCY_PATH, getUnitById } from '$lib/data/path';
+import { FLUENCY_PATH, formatUnitLessonsForPrompt, getUnitById } from '$lib/data/path';
 import { streamTutorResponse } from '$lib/server/aiModel';
 
 interface PathTutorPayload {
@@ -30,12 +30,22 @@ export const POST: RequestHandler = async ({ request }) => {
 			? body.missedItems.map((m) => `${m.prompt} (${m.answer})`).join(', ')
 			: 'None (perfect drill score)';
 
-	const priorUnits = Array.isArray(body.completedUnitIds)
-		? FLUENCY_PATH.filter((u) => body.completedUnitIds.includes(u.id))
-				.slice(-3)
-				.map((u) => `Unit ${u.order}: ${u.title}`)
-				.join(', ')
-		: '';
+	const priorUnitObjs = Array.isArray(body.completedUnitIds)
+		? FLUENCY_PATH.filter((u) => body.completedUnitIds.includes(u.id) && u.order < unit.order)
+		: [];
+
+	const priorUnits = priorUnitObjs
+		.slice(-3)
+		.map((u) => `Unit ${u.order}: ${u.title}`)
+		.join(', ');
+
+	const currentLessonsText = formatUnitLessonsForPrompt([unit]);
+	const priorLessonsText =
+		priorUnitObjs.length > 0
+			? priorUnitObjs
+					.map((u) => `Unit ${u.order} (${u.title}): ${u.lessons.map((l) => l.title).join(', ')}`)
+					.join('\n')
+			: 'None yet (first unit)';
 
 	const sampleItems = unit.items
 		.map((i) => `${i.prompt}=${i.answer}`)
@@ -45,6 +55,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		.flatMap((u) => u.items)
 		.filter((i) => i.category === 'vocab')
 		.map((i) => `${i.prompt}=${i.answer}`)
+		.join(', ');
+
+	const taughtKanji = FLUENCY_PATH.filter((u) => u.order <= unit.order)
+		.flatMap((u) => u.items)
+		.filter((i) => i.category === 'kanji')
+		.map((i) => `${i.prompt}(${i.answer}${i.subprompt ? `, ${i.subprompt}` : ''})`)
 		.join(', ');
 
 	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
@@ -88,14 +104,23 @@ The learner wants zero coddling and zero flattery, but also high momentum toward
 **Unit ${unit.order}: ${unit.title} (${unit.jp})**
 Goal: ${unit.socraticGoal}
 Key concepts: ${unit.socraticConcepts.join(' | ')}
+
+**EXACT CONCEPT LESSONS TAUGHT IN THIS UNIT (your ONLY authorized source for rules & terms):**
+${currentLessonsText}
+
+**Prior Completed Unit Lessons:**
+${priorLessonsText}
+
 Items just drilled in SRS: ${sampleItems}
+${taughtKanji ? `Taught kanji up to Unit ${unit.order}: ${taughtKanji}` : ''}
 Items missed in today's drill: ${missedList}
 ${teacherFocus}
 ${weakProfile}
 ${chronicText}
 ${kanjiPolicy}
 ${scopePolicy}
-${priorUnits ? `Recently mastered units (weave in 1 unannounced interleaved check): ${priorUnits}` : ''}
+STRICT FAIRNESS / 100% SHOT RULE: A learner who carefully read the Taught Concept Lessons above and drilled the listed items MUST have a fair shot at getting every question right. NEVER introduce untaught textbook jargon, untaught grammar tenses/forms, untaught kanji readings, or unlearned words. Only test what is explicitly covered in the Taught Concept Lessons and drilled items above (plus completed prior units).
+${priorUnits ? `Recently mastered units (weave in at most 1 unannounced interleaved check from completed units ONLY): ${priorUnits}` : ''}
 ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questions; only pass if they genuinely know the material.' : ''}
 
 ## Productive Socratic Rules

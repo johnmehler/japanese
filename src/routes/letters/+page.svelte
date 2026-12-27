@@ -24,6 +24,7 @@
 		type MasteryMap
 	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 
 	type Mode = 'chart' | 'grind';
 	type Direction = 'forward' | 'reverse';
@@ -53,6 +54,13 @@
 
 	onMount(() => {
 		mastery = loadMasteryMap();
+		const onSyncUpdate = () => {
+			if (mode === 'chart') {
+				mastery = loadMasteryMap();
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
 
 	function kanaKey(char: string): string {

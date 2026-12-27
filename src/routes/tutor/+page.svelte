@@ -22,6 +22,9 @@
 		type TutorMessage
 	} from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
+	import { FLUENCY_PATH } from '$lib/data/path';
+	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
@@ -64,6 +67,14 @@
 		} else {
 			scrollToBottom();
 		}
+
+		const onSyncUpdate = () => {
+			if (!isStreaming) {
+				tutorState = loadSocraticState();
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
 
 	async function scrollToBottom() {
@@ -324,6 +335,14 @@
 		errorBanner = null;
 
 		try {
+			const pathProg = loadPathProgress();
+			const completedUnitIds = FLUENCY_PATH.filter(
+				(u) => (pathProg.unitMastery[u.id] ?? 0) >= 4
+			).map((u) => u.id);
+			const currentPathUnitOrder =
+				(FLUENCY_PATH[pathProg.currentUnitIndex] ?? FLUENCY_PATH[0]).order;
+			const unlockedKanji = [...getUnlockedKanjiSet(pathProg)];
+
 			const res = await fetch(`${base}/api/tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -334,7 +353,10 @@
 					currentSubskillId: tutorState.currentSubskillId,
 					targetLevel: tutorState.targetLevel,
 					difficulty: tutorState.difficulty,
-					notes: tutorState.notes
+					notes: tutorState.notes,
+					completedUnitIds,
+					currentPathUnitOrder,
+					unlockedKanji
 				})
 			});
 

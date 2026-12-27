@@ -1,6 +1,7 @@
-import { FLUENCY_PATH, type PathItem } from './data/path';
+import { FLUENCY_PATH, type PathItem, type PathUnit, type UnitLesson } from './data/path';
 import { getSortedMistakes, type MistakeEntry } from './masteryStore';
 import type { PathProgress } from './pathStore';
+import { notifyStoreChanged } from './cloudSync';
 
 export type AssessmentKind = 'quiz' | 'unit-test' | 'midterm' | 'final';
 
@@ -381,6 +382,7 @@ export function recordAssessmentAttempt(
 		} catch {
 			// ignore quota errors
 		}
+		notifyStoreChanged('transcript', next);
 	}
 	return next;
 }
@@ -423,6 +425,15 @@ function shuffle<T>(arr: T[]): T[] {
 /**
  * Returns covered-unit items for an assessment that the learner has not yet enrolled in SRS.
  */
+export function getCoveredUnitLessons(
+	def: AssessmentDef
+): { unit: PathUnit; lessons: UnitLesson[] }[] {
+	return FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).map((unit) => ({
+		unit,
+		lessons: unit.lessons
+	}));
+}
+
 export function getUnstudiedCoveredItems(def: AssessmentDef, progress: PathProgress): PathItem[] {
 	const coveredUnits = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
 	const unstudied: PathItem[] = [];
@@ -497,6 +508,9 @@ export function generateExamQuestions(
 		const kanaPool = shuffle(
 			coveredItems.filter((it) => it.category === 'kana' && !seen.has(it.prompt))
 		);
+		const grammarPool = shuffle(
+			coveredItems.filter((it) => it.category === 'grammar' && !seen.has(it.prompt))
+		);
 
 		const addFrom = (list: PathItem[], limit: number) => {
 			let added = 0;
@@ -511,16 +525,26 @@ export function generateExamQuestions(
 		};
 
 		if (vocabPool.length > 0 && kanjiPool.length > 0) {
-			// Split evenly between taught vocab and taught kanji (plus any kana remainder on Final)
-			const vocabTarget = Math.ceil(remainingSlots * 0.5);
-			const kanjiTarget = Math.floor(remainingSlots * 0.4);
+			// Balance taught vocab, kanji, and grammar/reading concepts
+			const grammarTarget = Math.min(grammarPool.length, Math.max(2, Math.floor(remainingSlots * 0.25)));
+			const vocabTarget = Math.ceil((remainingSlots - grammarTarget) * 0.5);
+			const kanjiTarget = Math.max(1, remainingSlots - grammarTarget - vocabTarget);
+			addFrom(grammarPool, grammarTarget);
 			addFrom(vocabPool, vocabTarget);
 			addFrom(kanjiPool, kanjiTarget);
 		} else if (vocabPool.length > 0 && kanaPool.length > 0) {
-			// Midterm: ensure core vocab (Units 6-7) gets ~60% of remaining slots and kana ~40%
-			const vocabTarget = Math.ceil(remainingSlots * 0.6);
+			// Midterm: mix taught grammar concepts (~25%), core vocab (~45%), and kana (~30%)
+			const grammarTarget = Math.min(grammarPool.length, Math.max(2, Math.floor(remainingSlots * 0.25)));
+			const vocabTarget = Math.ceil((remainingSlots - grammarTarget) * 0.6);
+			const kanaTarget = Math.max(1, remainingSlots - grammarTarget - vocabTarget);
+			addFrom(grammarPool, grammarTarget);
 			addFrom(vocabPool, vocabTarget);
-			addFrom(kanaPool, remainingSlots - vocabTarget);
+			addFrom(kanaPool, kanaTarget);
+		} else if (kanaPool.length > 0 && grammarPool.length > 0) {
+			// Kana quizzes: mostly kana recognition + 2–3 phonology/mora concept checks
+			const grammarTarget = Math.min(grammarPool.length, 3);
+			addFrom(grammarPool, grammarTarget);
+			addFrom(kanaPool, remainingSlots - grammarTarget);
 		}
 
 		// Fill any leftover slots from all remaining covered items
@@ -532,8 +556,8 @@ export function generateExamQuestions(
 }
 
 /**
- * Computes a brutally honest JLPT N5 Readiness percentage (0-100) from 4 weighted pillars:
- * 25% Kana mastery + 35% N5 Vocab mastery (716 words) + 20% N5 Kanji (~80) + 20% Graded Checkpoints passed.
+ * Computes a brutally honest JLPT N5 Readiness percentage (0-100) from 5 weighted pillars:
+ * 20% Kana + 30% N5 Vocab + 15% N5 Kanji + 15% Grammar & Concepts + 20% Graded Checkpoints passed.
  */
 export function computeN5Readiness(params: {
 	kanaKnown: number;
@@ -542,6 +566,8 @@ export function computeN5Readiness(params: {
 	n5VocabTotal: number;
 	n5KanjiUnlocked: number;
 	n5KanjiTotal: number;
+	grammarKnown?: number;
+	grammarTotal?: number;
 	examsPassed: number;
 	totalExams: number;
 }): {
@@ -549,6 +575,7 @@ export function computeN5Readiness(params: {
 	kanaPct: number;
 	vocabPct: number;
 	kanjiPct: number;
+	grammarPct: number;
 	examPct: number;
 } {
 	const kanaPct = Math.min(100, Math.round((params.kanaKnown / Math.max(1, params.kanaTotal)) * 100));
@@ -560,13 +587,27 @@ export function computeN5Readiness(params: {
 		100,
 		Math.round((params.n5KanjiUnlocked / Math.max(1, params.n5KanjiTotal)) * 100)
 	);
+	const grammarPct =
+		params.grammarTotal && params.grammarTotal > 0
+			? Math.min(100, Math.round(((params.grammarKnown ?? 0) / params.grammarTotal) * 100))
+			: 0;
 	const examPct = Math.min(
 		100,
 		Math.round((params.examsPassed / Math.max(1, params.totalExams)) * 100)
 	);
 
-	const overall = Math.round(kanaPct * 0.25 + vocabPct * 0.35 + kanjiPct * 0.2 + examPct * 0.2);
-	return { overall, kanaPct, vocabPct, kanjiPct, examPct };
+	const overall =
+		params.grammarTotal && params.grammarTotal > 0
+			? Math.round(
+					kanaPct * 0.2 +
+						vocabPct * 0.3 +
+						kanjiPct * 0.15 +
+						grammarPct * 0.15 +
+						examPct * 0.2
+				)
+			: Math.round(kanaPct * 0.25 + vocabPct * 0.35 + kanjiPct * 0.2 + examPct * 0.2);
+
+	return { overall, kanaPct, vocabPct, kanjiPct, grammarPct, examPct };
 }
 
 export function computeCourseAverage(transcript: TranscriptState): number | null {

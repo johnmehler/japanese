@@ -4,6 +4,8 @@
  * SM-2 review intervals (1d -> 6d -> 15d...), and a persistent Running Mistake Log.
  */
 
+import { notifyStoreChanged } from './cloudSync';
+
 export type MasteryStatus = 'unseen' | 'learning' | 'flagged' | 'known';
 
 export interface MasteryRecord {
@@ -123,6 +125,7 @@ export function saveMasteryMap(map: MasteryMap): void {
 	} catch {
 		// ignore quota errors
 	}
+	notifyStoreChanged('mastery', map);
 }
 
 export function getRecord(map: MasteryMap, key: string): MasteryRecord {
@@ -249,6 +252,7 @@ export function saveMistakeLog(log: Record<string, MistakeEntry>): void {
 	} catch {
 		// ignore quota errors
 	}
+	notifyStoreChanged('mistakes', log);
 }
 
 export function logMistake(

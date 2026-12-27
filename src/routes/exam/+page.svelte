@@ -7,6 +7,7 @@
 		computeCourseAverage,
 		generateExamQuestions,
 		getAssessmentById,
+		getCoveredUnitLessons,
 		getUnstudiedCoveredItems,
 		isAssessmentUnlocked,
 		loadTranscript,
@@ -17,11 +18,12 @@
 		type ExamQuestion,
 		type TranscriptState
 	} from '$lib/assessments';
-	import { resolveItemDisplay, type PathItem } from '$lib/data/path';
+	import { PILLAR_LABELS, resolveItemDisplay, type PathItem } from '$lib/data/path';
 	import {
 		createDefaultPathProgress,
 		getUnlockedKanjiSet,
 		loadPathProgress,
+		markUnitLessonsRead,
 		type PathProgress
 	} from '$lib/pathStore';
 	import {
@@ -33,6 +35,7 @@
 		type MistakeEntry
 	} from '$lib/masteryStore';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
@@ -80,6 +83,20 @@
 	// Final graded report
 	let finalAttempt = $state<AssessmentAttempt | null>(null);
 	let reviewFilter = $state<'all' | 'missed'>('all');
+	let openGuideId = $state<string | null>(null);
+
+	function toggleExamGuide(def: AssessmentDef) {
+		if (openGuideId === def.id) {
+			openGuideId = null;
+			return;
+		}
+		openGuideId = def.id;
+		let next = progress;
+		for (const group of getCoveredUnitLessons(def)) {
+			next = markUnitLessonsRead(next, group.unit.id);
+		}
+		progress = next;
+	}
 
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let courseAvg = $derived(computeCourseAverage(transcript));
@@ -105,10 +122,22 @@
 			}
 		}
 
+		const onSyncUpdate = () => {
+			if (phase === 'overview') {
+				progress = loadPathProgress();
+				transcript = loadTranscript();
+				mastery = loadMasteryMap();
+				mistakeLog = loadMistakeLog();
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+
 		const startId = $page.url.searchParams.get('id');
 		if (startId && SYLLABUS_ASSESSMENTS.some((a) => a.id === startId)) {
 			startAssessment(getAssessmentById(startId));
 		}
+
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
 
 	function openAttemptReview(att: AssessmentAttempt) {
@@ -231,6 +260,7 @@
 	async function enterSocraticSection() {
 		phase = 'socratic';
 		socraticMsgs = [];
+		finalAttempt = null;
 		await streamExaminer([]);
 	}
 
@@ -285,7 +315,7 @@
 
 	async function sendSocraticAnswer() {
 		const text = socraticInput.trim();
-		if (!text || isStreaming) return;
+		if (!text || isStreaming || finalAttempt) return;
 		socraticInput = '';
 		const nextHistory: ChatMsg[] = [
 			...socraticMsgs,
@@ -331,8 +361,8 @@
 				if (done) break;
 				full += decoder.decode(value, { stream: true });
 				streamingText = full
+					.replace(/<(?:exam_grade|mistake)>[\s\S]*?<\/(?:exam_grade|mistake)>/g, '')
 					.replace(/<(?:exam_grade|mistake)>[\s\S]*$/g, '')
-					.replace(/<mistake>[\s\S]*?<\/mistake>/g, '')
 					.trim();
 				await scrollChat();
 			}
@@ -348,13 +378,16 @@
 				});
 			}
 
-			socraticMsgs = [
-				...socraticMsgs,
-				{ id: crypto.randomUUID(), role: 'assistant', content: clean }
-			];
+			const finalContent = clean || grade?.critique || '';
+			if (finalContent) {
+				socraticMsgs = [
+					...socraticMsgs,
+					{ id: crypto.randomUUID(), role: 'assistant', content: finalContent }
+				];
+			}
 
 			if (grade) {
-				finalizeExam(grade.score, grade.critique);
+				finalizeExam(grade.score, grade.critique, false);
 			}
 		} catch {
 			// Fallback: grade purely on Section I written score if AI examiner is unreachable
@@ -363,11 +396,13 @@
 			isStreaming = false;
 			streamingText = '';
 			await scrollChat();
-			socraticInputEl?.focus();
+			if (!finalAttempt) {
+				socraticInputEl?.focus();
+			}
 		}
 	}
 
-	function finalizeExam(socraticPercent: number | null, critique?: string) {
+	function finalizeExam(socraticPercent: number | null, critique?: string, openReport = true) {
 		stopTimer();
 		const writtenCorrect = writtenResults.filter((r) => r.correct).length;
 		const writtenTotal = Math.max(1, writtenResults.length);
@@ -409,7 +444,17 @@
 		transcript = recordAssessmentAttempt(transcript, attempt);
 		finalAttempt = attempt;
 		reviewFilter = 'all';
+		if (openReport) {
+			phase = 'report';
+		}
+	}
+
+	function openScoreReport() {
+		if (!finalAttempt) return;
 		phase = 'report';
+		if (typeof window !== 'undefined') {
+			window.scrollTo({ top: 0, behavior: 'smooth' });
+		}
 	}
 
 	function handleWrittenKey(e: KeyboardEvent) {
@@ -487,70 +532,152 @@
 			{@const best = transcript.bestByAssessment[def.id]}
 			{@const isDue = unlocked && !best?.passed}
 			{@const unstudiedCount = unlocked ? getUnstudiedCoveredItems(def, progress).length : 0}
-			<article class="exam-row card" class:due={isDue} class:passed={best?.passed}>
-				<div class="exam-row-main">
-					<div class="exam-badges">
-						<span class="badge" class:badge-primary={def.kind !== 'quiz'}>
-							{def.kind === 'quiz'
-								? 'QUIZ'
-								: def.kind === 'unit-test'
-									? 'UNIT TEST'
-									: def.kind === 'midterm'
-										? 'MIDTERM'
-										: 'MOCK FINAL'}
-						</span>
-						<span class="unlock-tag">After Unit {def.unlockAfterUnitOrder}</span>
-						<span class="unlock-tag">Pass: {def.passPercent}%</span>
-						{#if isDue}
-							<span class="badge badge-primary">Due Now</span>
-						{:else if best?.passed}
-							<span class="badge badge-success">
-								Passed · {best.letterGrade} ({best.finalPercent}%)
+			{@const coveredGroups = getCoveredUnitLessons(def)}
+			{@const unreadUnits = coveredGroups.filter(
+				(g) => !progress.lessonsRead[g.unit.id] && (progress.unitMastery[g.unit.id] ?? 0) < 4
+			)}
+			{@const totalLessons = coveredGroups.reduce((acc, g) => acc + g.lessons.length, 0)}
+			<article class="exam-row-wrap card" class:due={isDue} class:passed={best?.passed}>
+				<div class="exam-row-top">
+					<div class="exam-row-main">
+						<div class="exam-badges">
+							<span class="badge" class:badge-primary={def.kind !== 'quiz'}>
+								{def.kind === 'quiz'
+									? 'QUIZ'
+									: def.kind === 'unit-test'
+										? 'UNIT TEST'
+										: def.kind === 'midterm'
+											? 'MIDTERM'
+											: 'MOCK FINAL'}
 							</span>
-						{:else if best && !best.passed}
-							<span class="badge badge-primary">
-								Failed · {best.finalPercent}% (Retake)
-							</span>
+							<span class="unlock-tag">After Unit {def.unlockAfterUnitOrder}</span>
+							<span class="unlock-tag">Pass: {def.passPercent}%</span>
+							<span class="unlock-tag">{totalLessons} concept lessons covered</span>
+							{#if isDue}
+								<span class="badge badge-primary">Due Now</span>
+							{:else if best?.passed}
+								<span class="badge badge-success">
+									Passed · {best.letterGrade} ({best.finalPercent}%)
+								</span>
+							{:else if best && !best.passed}
+								<span class="badge badge-primary">
+									Failed · {best.finalPercent}% (Retake)
+								</span>
+							{/if}
+						</div>
+						<h2>
+							{def.title}
+							<span class="row-jp">{def.jp}</span>
+						</h2>
+						<p class="exam-desc">{def.description}</p>
+						{#if unreadUnits.length > 0 || unstudiedCount > 0}
+							<p class="exam-unstudied">
+								{#if unreadUnits.length > 0}
+									<strong>{unreadUnits.length} covered unit{unreadUnits.length === 1 ? '' : 's'}</strong> haven’t had their concept notes reviewed yet
+									{#if unstudiedCount > 0} · {/if}
+								{/if}
+								{#if unstudiedCount > 0}
+									{unstudiedCount} new item{unstudiedCount === 1 ? '' : 's'} haven’t been drilled yet —
+									<a href={`${base}/`}>drill them on the Path first</a>
+								{/if}
+							</p>
 						{/if}
 					</div>
-					<h2>
-						{def.title}
-						<span class="row-jp">{def.jp}</span>
-					</h2>
-					<p class="exam-desc">{def.description}</p>
-					{#if unstudiedCount > 0}
-						<p class="exam-unstudied">
-							{unstudiedCount} new item{unstudiedCount === 1 ? '' : 's'} in covered units haven't been drilled yet —
-							<a href={`${base}/`}>drill them on the Path first</a>.
-						</p>
-					{/if}
-				</div>
 
-				<div class="exam-row-actions">
-					{#if best}
+					<div class="exam-row-actions">
 						<button
 							type="button"
 							class="btn btn-ghost btn-sm"
-							onclick={() => openAttemptReview(best)}
+							onclick={() => toggleExamGuide(def)}
 						>
-							Review
+							{openGuideId === def.id ? 'Hide Study Guide' : 'Study Guide'}
 						</button>
-					{/if}
-					<button
-						type="button"
-						class="btn"
-						class:btn-primary={isDue}
-						onclick={() => startAssessment(def)}
-					>
-						{#if best?.passed}
-							Retake
-						{:else if unlocked}
-							Start {def.kind === 'quiz' ? 'Quiz' : 'Exam'} →
-						{:else}
-							Challenge Early
+						{#if best}
+							<button
+								type="button"
+								class="btn btn-ghost btn-sm"
+								onclick={() => openAttemptReview(best)}
+							>
+								Review
+							</button>
 						{/if}
-					</button>
+						<button
+							type="button"
+							class="btn"
+							class:btn-primary={isDue}
+							onclick={() => startAssessment(def)}
+						>
+							{#if best?.passed}
+								Retake
+							{:else if unlocked}
+								Start {def.kind === 'quiz' ? 'Quiz' : 'Exam'} →
+							{:else}
+								Challenge Early
+							{/if}
+						</button>
+					</div>
 				</div>
+
+				{#if openGuideId === def.id}
+					<div class="exam-guide-drawer">
+						<div class="exam-guide-head">
+							<strong>What’s on This {def.kind === 'quiz' ? 'Quiz' : 'Exam'} (Exact Syllabus Boundary)</strong>
+							<span>Every written and Socratic question stays strictly inside these lessons & unit drills.</span>
+						</div>
+						<div class="exam-guide-groups">
+							{#each coveredGroups as group}
+								{@const unitDone = (progress.unitMastery[group.unit.id] ?? 0) >= 4}
+								<div class="exam-guide-unit">
+									<div class="exam-guide-unit-head">
+										<span class="mono guide-u-num">Unit {group.unit.order}</span>
+										<strong>{group.unit.title}</strong>
+										<span class="badge" class:badge-success={unitDone}>
+											{unitDone ? 'Mastered ✓' : 'In Progress'}
+										</span>
+										{#if !unitDone}
+											<a href={`${base}/?unit=${group.unit.order}`} class="btn btn-ghost btn-xs">
+												Drill Unit →
+											</a>
+										{/if}
+									</div>
+									<div class="exam-lesson-list">
+										{#each group.lessons as lesson}
+											<div class="exam-lesson-item">
+												<div class="exam-lesson-title">
+													<span class="badge badge-indigo">{PILLAR_LABELS[lesson.pillar]}</span>
+													<strong>{lesson.title}</strong>
+												</div>
+												<p>{lesson.summary}</p>
+												<div class="exam-lesson-exs">
+													{#each lesson.examples as ex}
+														<span class="exam-ex-pill">
+															{#if ex.audio}
+																<button
+																	type="button"
+																	class="mini-audio-inline"
+																	onclick={() => speakJapanese(ex.audio ?? '')}
+																	title="Listen"
+																>
+																	🔊
+																</button>
+															{/if}
+															<strong>{ex.jp}</strong>
+															{#if ex.reading}<span class="mono">({ex.reading})</span>{/if}
+															— {ex.meaning}
+														</span>
+													{/each}
+												</div>
+												{#if lesson.watchOut}
+													<p class="exam-watchout"><strong>Watch out:</strong> {lesson.watchOut}</p>
+												{/if}
+											</div>
+										{/each}
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
 			</article>
 		{/each}
 	</section>
@@ -637,14 +764,27 @@
 						<p class="exam-q-label">{currentQ.questionLabel}</p>
 					{/if}
 				{:else}
-					<div class="written-prompt">{disp.primary}</div>
-					<button
-						type="button"
-						class="btn btn-ghost btn-sm"
-						onclick={() => speakJapanese(currentQ?.audioText ?? '')}
+					{#if currentQ.category === 'grammar'}
+						<span class="badge badge-indigo">Concept & Grammar</span>
+					{/if}
+					<div
+						class="written-prompt"
+						class:prompt-concept={currentQ.category === 'grammar'}
 					>
-						🔊 Listen
-					</button>
+						{disp.primary}
+					</div>
+					{#if currentQ.subprompt && currentQ.category === 'grammar'}
+						<p class="written-sub">{currentQ.subprompt}</p>
+					{/if}
+					{#if currentQ.audioText}
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							onclick={() => speakJapanese(currentQ?.audioText ?? '')}
+						>
+							🔊 Listen
+						</button>
+					{/if}
 				{/if}
 			</div>
 
@@ -719,27 +859,54 @@
 			{/if}
 		</div>
 
-		<form
-			class="oral-composer"
-			onsubmit={(e) => {
-				e.preventDefault();
-				sendSocraticAnswer();
-			}}
-		>
-			<KanaInput
-				bind:this={socraticInputEl}
-				bind:value={socraticInput}
-				bind:mode={socraticImeMode}
-				multiline
-				rows={2}
-				onsubmit={sendSocraticAnswer}
-				placeholder="Enter your exam answer (Enter to submit)…"
-				disabled={isStreaming}
-			/>
-			<button type="submit" class="btn btn-primary" disabled={isStreaming || !socraticInput.trim()}>
-				Submit Answer
-			</button>
-		</form>
+		{#if finalAttempt}
+			<div class="oral-complete-banner" class:passed={finalAttempt.passed}>
+				<div class="oral-complete-info">
+					<div class="oral-complete-badges">
+						<span
+							class="badge"
+							class:badge-success={finalAttempt.passed}
+							class:badge-primary={!finalAttempt.passed}
+						>
+							{finalAttempt.passed ? 'PASSED' : 'FAILED'} · {finalAttempt.letterGrade} ({finalAttempt.finalPercent}%)
+						</span>
+						{#if finalAttempt.socraticPercent !== null}
+							<span class="mono oral-complete-meta">
+								Oral {finalAttempt.socraticPercent}% · Written {finalAttempt.writtenPercent}%
+							</span>
+						{/if}
+					</div>
+					<p class="oral-complete-note">
+						Oral defense complete. Take your time reading the examiner’s final response above, then open your score report.
+					</p>
+				</div>
+				<button type="button" class="btn btn-primary" onclick={openScoreReport}>
+					View Score Report →
+				</button>
+			</div>
+		{:else}
+			<form
+				class="oral-composer"
+				onsubmit={(e) => {
+					e.preventDefault();
+					sendSocraticAnswer();
+				}}
+			>
+				<KanaInput
+					bind:this={socraticInputEl}
+					bind:value={socraticInput}
+					bind:mode={socraticImeMode}
+					multiline
+					rows={2}
+					onsubmit={sendSocraticAnswer}
+					placeholder="Enter your exam answer (Enter to submit)…"
+					disabled={isStreaming}
+				/>
+				<button type="submit" class="btn btn-primary" disabled={isStreaming || !socraticInput.trim()}>
+					Submit Answer
+				</button>
+			</form>
+		{/if}
 	</section>
 {:else if phase === 'report' && finalAttempt}
 	{@const allWritten = finalAttempt.writtenItems ?? []}
@@ -968,8 +1135,14 @@
 		margin-bottom: 1.75rem;
 	}
 
-	.exam-row {
+	.exam-row-wrap {
 		padding: 1.2rem 1.35rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.95rem;
+	}
+
+	.exam-row-top {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
@@ -977,12 +1150,12 @@
 		flex-wrap: wrap;
 	}
 
-	.exam-row.due {
+	.exam-row-wrap.due {
 		border-color: var(--primary);
 		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
 	}
 
-	.exam-row.passed {
+	.exam-row-wrap.passed {
 		border-left: 3px solid var(--success);
 	}
 
@@ -1000,7 +1173,7 @@
 		font-weight: 500;
 	}
 
-	.exam-row h2 {
+	.exam-row-wrap h2 {
 		font-size: 1.1rem;
 		display: flex;
 		align-items: baseline;
@@ -1141,6 +1314,131 @@
 	.written-prompt {
 		font-size: clamp(3.2rem, 7vw, 5rem);
 		line-height: 1.15;
+	}
+
+	.written-prompt.prompt-concept {
+		font-size: clamp(1.25rem, 2.5vw, 1.65rem);
+		line-height: 1.45;
+		max-width: 38ch;
+		font-weight: 600;
+	}
+
+	.written-sub {
+		font-size: 0.86rem;
+		color: var(--text-secondary);
+	}
+
+	.exam-guide-drawer {
+		padding-top: 0.9rem;
+		border-top: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+
+	.exam-guide-head {
+		display: flex;
+		flex-direction: column;
+		gap: 0.12rem;
+	}
+
+	.exam-guide-head strong {
+		font-size: 0.94rem;
+	}
+
+	.exam-guide-head span {
+		font-size: 0.8rem;
+		color: var(--text-secondary);
+	}
+
+	.exam-guide-groups {
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.exam-guide-unit {
+		padding: 0.8rem 0.95rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.exam-guide-unit-head {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.guide-u-num {
+		font-size: 0.74rem;
+		font-weight: 700;
+		color: var(--primary);
+	}
+
+	.exam-lesson-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.exam-lesson-item {
+		padding: 0.65rem 0.8rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		font-size: 0.86rem;
+	}
+
+	.exam-lesson-title {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+	}
+
+	.exam-lesson-exs {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		font-size: 0.82rem;
+		color: var(--text-secondary);
+	}
+
+	.exam-ex-pill {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+
+	.mini-audio-inline {
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		border-radius: 999px;
+		width: 1.55rem;
+		height: 1.55rem;
+		font-size: 0.72rem;
+	}
+
+	.exam-watchout {
+		font-size: 0.8rem;
+		padding: 0.4rem 0.65rem;
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+		border-left: 3px solid var(--warn);
+	}
+
+	.btn-xs {
+		padding: 0.24rem 0.55rem;
+		font-size: 0.76rem;
 	}
 
 	.listen-play-btn {
@@ -1303,6 +1601,45 @@
 		background: var(--bg);
 		color: var(--text);
 		font-size: 1.08rem;
+	}
+
+	.oral-complete-banner {
+		padding: 1rem 1.25rem;
+		border-top: 1px solid var(--primary);
+		background: var(--primary-soft);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+
+	.oral-complete-banner.passed {
+		border-top-color: var(--success);
+		background: var(--success-soft);
+	}
+
+	.oral-complete-info {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+	}
+
+	.oral-complete-badges {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+	}
+
+	.oral-complete-meta {
+		font-size: 0.78rem;
+		color: var(--text-secondary);
+	}
+
+	.oral-complete-note {
+		font-size: 0.88rem;
+		color: var(--text);
 	}
 
 	/* Score Report */

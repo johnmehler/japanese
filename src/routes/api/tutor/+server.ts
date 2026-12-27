@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
+import { FLUENCY_PATH } from '$lib/data/path';
 import { buildSocraticSystemPrompt } from '$lib/socratic';
 import { streamTutorResponse } from '$lib/server/aiModel';
 
@@ -13,6 +14,9 @@ interface ChatPayload {
 	difficulty: 'easier' | 'standard' | 'harder';
 	notes: string[];
 	customGatewayKey?: string;
+	completedUnitIds?: string[];
+	currentPathUnitOrder?: number;
+	unlockedKanji?: string[];
 }
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -24,6 +28,15 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const stage = getStageById(body.stageId || 'kana-phonology');
+	const completedIds = Array.isArray(body.completedUnitIds) ? body.completedUnitIds : [];
+	const studiedUnits = FLUENCY_PATH.filter((u) => completedIds.includes(u.id));
+	const studiedUnitsSummary =
+		studiedUnits.length > 0
+			? studiedUnits
+					.map((u) => `- Unit ${u.order} (${u.title}): ${u.lessons.map((l) => l.title).join(', ')}`)
+					.join('\n')
+			: 'None completed yet (early beginner on Unit 1).';
+
 	const system = buildSocraticSystemPrompt({
 		stage,
 		levels: body.levels ?? {},
@@ -33,7 +46,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			body.difficulty === 'easier' || body.difficulty === 'harder'
 				? body.difficulty
 				: 'standard',
-		notes: Array.isArray(body.notes) ? body.notes : []
+		notes: Array.isArray(body.notes) ? body.notes : [],
+		studiedUnitsSummary,
+		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
+		currentPathUnitOrder:
+			typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 1
 	});
 
 	const messages = Array.isArray(body.messages)

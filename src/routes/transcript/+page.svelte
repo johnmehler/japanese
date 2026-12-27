@@ -11,7 +11,7 @@
 		toLetterGrade,
 		type TranscriptState
 	} from '$lib/assessments';
-	import { FLUENCY_PATH } from '$lib/data/path';
+	import { FLUENCY_PATH, getAllGrammarItems } from '$lib/data/path';
 	import {
 		createDefaultPathProgress,
 		getMasteredUnitCount,
@@ -31,6 +31,7 @@
 	import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
 	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 
 	let progress = $state<PathProgress>(createDefaultPathProgress());
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
@@ -44,12 +45,18 @@
 	const totalN5Vocab = n5Vocab.length;
 	const totalN5Kanji = KANJI_LIST.filter((k) => k.jlpt === 'N5').length;
 	const totalVocab = n5Vocab.length + n4Vocab.length;
+	const allGrammarItems = getAllGrammarItems();
 
 	onMount(() => {
-		progress = loadPathProgress();
-		transcript = loadTranscript();
-		mastery = loadMasteryMap();
-		mistakeLog = loadMistakeLog();
+		const loadAll = () => {
+			progress = loadPathProgress();
+			transcript = loadTranscript();
+			mastery = loadMasteryMap();
+			mistakeLog = loadMistakeLog();
+		};
+		loadAll();
+		window.addEventListener(SYNC_UPDATED_EVENT, loadAll);
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, loadAll);
 	});
 
 	let unitsMastered = $derived(getMasteredUnitCount(progress));
@@ -93,6 +100,11 @@
 	});
 
 	let unlockedKanjiCount = $derived(getUnlockedKanjiSet(progress).size);
+	let grammarKnownCount = $derived(
+		allGrammarItems.filter(
+			(g) => (mastery[`grammar:${g.id}`]?.correct ?? 0) > 0 || Boolean(progress.srsCards[g.id])
+		).length
+	);
 	let n5Readiness = $derived(
 		computeN5Readiness({
 			kanaKnown: kanaStats.known,
@@ -101,6 +113,8 @@
 			n5VocabTotal: totalN5Vocab,
 			n5KanjiUnlocked: unlockedKanjiCount,
 			n5KanjiTotal: totalN5Kanji,
+			grammarKnown: grammarKnownCount,
+			grammarTotal: allGrammarItems.length,
 			examsPassed,
 			totalExams: SYLLABUS_ASSESSMENTS.length
 		})
@@ -229,7 +243,7 @@
 			<span class="m-label">JLPT N5 Readiness Score</span>
 			<h2>{n5Readiness.overall}% Ready for JLPT N5</h2>
 		</div>
-		<span class="mono n5-formula">25% Kana · 35% N5 Vocab · 20% N5 Kanji · 20% Exams</span>
+		<span class="mono n5-formula">20% Kana · 30% N5 Vocab · 15% N5 Kanji · 15% Grammar · 20% Exams</span>
 	</div>
 	<div class="n5-bar">
 		<div class="n5-fill" style={`width: ${n5Readiness.overall}%`}></div>
@@ -238,6 +252,7 @@
 		<span>Kana: <strong>{n5Readiness.kanaPct}%</strong> ({kanaStats.known}/{totalKana})</span>
 		<span>N5 Vocab: <strong>{n5Readiness.vocabPct}%</strong> ({vocabStats.n5Known}/{totalN5Vocab})</span>
 		<span>N5 Kanji: <strong>{n5Readiness.kanjiPct}%</strong> ({unlockedKanjiCount}/{totalN5Kanji})</span>
+		<span>Grammar: <strong>{n5Readiness.grammarPct}%</strong> ({grammarKnownCount}/{allGrammarItems.length})</span>
 		<span>Exams: <strong>{n5Readiness.examPct}%</strong> ({examsPassed}/{SYLLABUS_ASSESSMENTS.length})</span>
 	</div>
 </section>

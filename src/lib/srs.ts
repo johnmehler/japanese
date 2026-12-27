@@ -1,3 +1,5 @@
+import { notifyStoreChanged, srsPrefixToStoreKey } from './cloudSync';
+
 export type CardState = {
 	id: string;
 	easeFactor: number;
@@ -22,6 +24,7 @@ function loadStates(prefix: string): Record<string, CardState> {
 function saveStates(prefix: string, states: Record<string, CardState>) {
 	if (typeof localStorage === 'undefined') return;
 	localStorage.setItem(`srs:${prefix}`, JSON.stringify(states));
+	notifyStoreChanged(srsPrefixToStoreKey(prefix), states);
 }
 
 function makeDefault(id: string): CardState {

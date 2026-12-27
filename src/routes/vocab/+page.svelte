@@ -25,6 +25,7 @@
 	} from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
@@ -115,9 +116,19 @@
 			}
 		}
 
+		const onSyncUpdate = () => {
+			if (mode === 'browse') {
+				mastery = loadMasteryMap();
+				unlockedKanji = getUnlockedKanjiSet(loadPathProgress());
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+
 		if ($page.url.searchParams.get('mode') === 'weak') {
 			startWeakDoubleDown();
 		}
+
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
 
 	let activeChapter = $derived(

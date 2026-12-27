@@ -184,6 +184,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 Learner Profile:
 - Next unit on pathway: Unit ${unit.order} — ${unit.title} (${unit.jp})
+- Unit concept lessons taught in this unit: ${unit.lessons.map((l) => l.title).join(' | ')}
 - Unit goal: ${unit.socraticGoal}
 - Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
 - Repeat / chronic mistakes (top priority to eliminate): ${chronicText}
@@ -195,8 +196,8 @@ Learner Profile:
 Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 {
   "title": "Short crisp lesson title (4-8 words)",
-  "teacherNote": "1-2 blunt, direct sentences stating exactly what repeat mistakes we're eliminating first and what new unit material comes next. No cheerleading.",
-  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and unit concepts to hammer (never quiz unlearned vocab meanings in Units 1-5)."
+  "teacherNote": "1-2 blunt, direct sentences stating exactly what repeat mistakes we're eliminating first and what new unit lessons/items come next. No cheerleading.",
+  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and concepts from THIS unit's listed lessons to hammer (STRICTLY stay within this unit's lessons and completed units; never quiz untaught terms or unlearned vocab)."
 }`;
 
 	try {

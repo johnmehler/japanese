@@ -1,7 +1,15 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
-	import { FLUENCY_PATH, resolveItemDisplay, type PathItem, type PathUnit } from '$lib/data/path';
+	import { page } from '$app/stores';
+	import {
+		FLUENCY_PATH,
+		PILLAR_LABELS,
+		getAllGrammarItems,
+		resolveItemDisplay,
+		type PathItem,
+		type PathUnit
+	} from '$lib/data/path';
 	import {
 		calibrateStartUnit,
 		completeUnit,
@@ -10,6 +18,7 @@
 		getMasteredUnitCount,
 		getUnlockedKanjiSet,
 		loadPathProgress,
+		markUnitLessonsRead,
 		recordSrsReview,
 		renderPathAsciiMap,
 		savePathProgress,
@@ -29,7 +38,8 @@
 		type MasteryMap,
 		type MistakeEntry
 	} from '$lib/masteryStore';
-	import { getKana } from '$lib/data/kana';
+	import { getKana, hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
+	import { KANJI_LIST } from '$lib/data/kanji';
 	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
 	import {
 		SYLLABUS_ASSESSMENTS,
@@ -41,6 +51,7 @@
 	import type { AdaptiveLessonPlan } from './api/next-lesson/+server';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
@@ -59,6 +70,13 @@
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
+	let showStudyGuide = $state(false);
+	let expandedNotesUnitId = $state<string | null>(null);
+
+	const totalKanaCount =
+		hiragana.length + katakana.length + hiraganaDakuten.length + hiraganaYoon.length;
+	const totalN5KanjiCount = KANJI_LIST.filter((k) => k.jlpt === 'N5').length;
+	const allGrammarItems = getAllGrammarItems();
 
 	// Active session state
 	let sessionUnit = $state<PathUnit>(FLUENCY_PATH[0]);
@@ -96,6 +114,9 @@
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
 
+	let kanaKnownCount = $derived(
+		Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && r.status === 'known').length
+	);
 	let weakKanaCount = $derived(
 		Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r)).length
 	);
@@ -104,6 +125,19 @@
 	);
 	let n5KnownCount = $derived(
 		n5Vocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length
+	);
+	let grammarKnownCount = $derived(
+		allGrammarItems.filter(
+			(g) => getRecord(mastery, `grammar:${g.id}`).correct > 0 || Boolean(progress.srsCards[g.id])
+		).length
+	);
+	let lessonsReadCount = $derived(
+		FLUENCY_PATH.filter(
+			(u) => progress.lessonsRead[u.id] || (progress.unitMastery[u.id] ?? 0) >= 4
+		).length
+	);
+	let examsPassedCount = $derived(
+		SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length
 	);
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
@@ -125,7 +159,47 @@
 		mistakeLog = loadMistakeLog();
 		transcript = loadTranscript();
 		mounted = true;
+
+		const unitParam = $page.url.searchParams.get('unit');
+		if (unitParam) {
+			const orderNum = Number(unitParam);
+			const targetUnit = FLUENCY_PATH.find((u) => u.order === orderNum || u.id === unitParam);
+			if (targetUnit && progress.calibrated) {
+				startGuidedSession(targetUnit, false);
+				return;
+			}
+		}
+
+		const notesParam = $page.url.searchParams.get('notes');
+		if (notesParam) {
+			const targetUnit = FLUENCY_PATH.find(
+				(u) => u.id === notesParam || String(u.order) === notesParam
+			);
+			if (targetUnit) {
+				expandedNotesUnitId = targetUnit.id;
+			}
+		}
+
+		const onSyncUpdate = () => {
+			if (screen === 'home') {
+				progress = loadPathProgress();
+				mastery = loadMasteryMap();
+				mistakeLog = loadMistakeLog();
+				transcript = loadTranscript();
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
+
+	function toggleUnitNotes(unitId: string) {
+		if (expandedNotesUnitId === unitId) {
+			expandedNotesUnitId = null;
+		} else {
+			expandedNotesUnitId = unitId;
+			progress = markUnitLessonsRead(progress, unitId);
+		}
+	}
 
 	function dismissMistake(key: string) {
 		mistakeLog = clearMistake(mistakeLog, key);
@@ -265,7 +339,7 @@
 			loadNextDrillItem();
 		} else {
 			screen = 'preview';
-			preloadJapaneseAudio(plan.newItems.map((i) => i.audioText));
+			preloadJapaneseAudio(plan.newItems.map((i) => i.audioText).filter(Boolean));
 		}
 	}
 
@@ -295,11 +369,12 @@
 			loadNextDrillItem();
 		} else {
 			screen = 'preview';
-			preloadJapaneseAudio(unit.items.map((i) => i.audioText));
+			preloadJapaneseAudio(unit.items.map((i) => i.audioText).filter(Boolean));
 		}
 	}
 
 	function startNewMaterialDrill() {
+		progress = markUnitLessonsRead(progress, sessionUnit.id);
 		const itemsToDrill =
 			activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items;
 		drillQueue = shuffle(itemsToDrill);
@@ -352,7 +427,9 @@
 		feedback = ok ? 'correct' : 'wrong';
 		progress = recordSrsReview(progress, currentItem.id, ok);
 		mastery = recordAttempt(mastery, itemMasteryKey(currentItem), ok);
-		speakJapanese(currentItem.audioText);
+		if (currentItem.audioText) {
+			speakJapanese(currentItem.audioText);
+		}
 
 		if (!ok) {
 			mistakeLog = logMistake(mistakeLog, {
@@ -539,7 +616,7 @@
 
 	async function sendSocraticReply(overrideText?: string) {
 		const text = (overrideText ?? socraticInput).trim();
-		if (!text || isStreaming) return;
+		if (!text || isStreaming || checkPassed) return;
 		socraticInput = '';
 
 		const nextHistory: ChatMsg[] = [
@@ -596,8 +673,8 @@
 				if (done) break;
 				full += decoder.decode(value, { stream: true });
 				streamingText = full
+					.replace(/<(?:unit_check|mistake)>[\s\S]*?<\/(?:unit_check|mistake)>/g, '')
 					.replace(/<(?:unit_check|mistake)>[\s\S]*$/g, '')
-					.replace(/<mistake>[\s\S]*?<\/mistake>/g, '')
 					.trim();
 				await scrollChat();
 			}
@@ -617,7 +694,7 @@
 				{
 					id: crypto.randomUUID(),
 					role: 'assistant',
-					content: clean || 'Let’s test one more angle.'
+					content: clean || result?.summary || 'Let’s test one more angle.'
 				}
 			];
 
@@ -631,7 +708,9 @@
 			isStreaming = false;
 			streamingText = '';
 			await scrollChat();
-			socraticInputEl?.focus();
+			if (!checkPassed) {
+				socraticInputEl?.focus();
+			}
 		}
 	}
 
@@ -704,28 +783,130 @@
 		</div>
 	</section>
 {:else if screen === 'home'}
-	<div class="telemetry-bar">
-		<div class="tele-item">
-			<span class="tele-label">Progress</span>
-			<strong>{masteredCount} / {FLUENCY_PATH.length} Units</strong>
+	<section class="pillars-shell">
+		<div class="pillars-head">
+			<span class="pillars-title">All 5 Learning Tracks · Covered in Order on This Path</span>
+			<span class="pillars-meta mono">
+				{masteredCount}/{FLUENCY_PATH.length} Units ·
+				<strong class:accent-num={dueItems.length > 0}>{dueItems.length} due</strong>
+				{#if weakKanaCount + weakVocabCount > 0}
+					· <strong class="accent-num">{weakKanaCount + weakVocabCount} weak</strong>
+				{/if}
+			</span>
 		</div>
-		<div class="tele-item">
-			<span class="tele-label">Due Reviews</span>
-			<strong class:accent-num={dueItems.length > 0}>{dueItems.length}</strong>
+		<div class="pillars-grid">
+			<a href={`${base}/letters`} class="pillar-card">
+				<span class="tele-label">1. Kana</span>
+				<strong>{kanaKnownCount} / {totalKanaCount}</strong>
+				<span class="pillar-sub">
+					{weakKanaCount > 0 ? `${weakKanaCount} weak to grind` : 'Units 1–5 + Lab'}
+				</span>
+			</a>
+			<a href={`${base}/vocab`} class="pillar-card">
+				<span class="tele-label">2. N5 Vocab</span>
+				<strong>{n5KnownCount} / {n5Vocab.length}</strong>
+				<span class="pillar-sub">
+					{weakVocabCount > 0 ? `${weakVocabCount} weak to grind` : 'Units 6–12 + Lists'}
+				</span>
+			</a>
+			<a href={`${base}/kanji`} class="pillar-card">
+				<span class="tele-label">3. N5 Kanji</span>
+				<strong>{unlockedKanji.size} / {totalN5KanjiCount}</strong>
+				<span class="pillar-sub">Units 8–12 + Radicals</span>
+			</a>
+			<button
+				type="button"
+				class="pillar-card pillar-btn"
+				class:active={showStudyGuide}
+				onclick={() => (showStudyGuide = !showStudyGuide)}
+			>
+				<span class="tele-label">4. Grammar & Concepts</span>
+				<strong>{lessonsReadCount} / {FLUENCY_PATH.length} Units</strong>
+				<span class="pillar-sub">
+					{grammarKnownCount}/{allGrammarItems.length} drills · {showStudyGuide ? 'Hide Guide' : 'Open Study Guide'}
+				</span>
+			</button>
+			<a href={`${base}/exam`} class="pillar-card">
+				<span class="tele-label">5. Exams & Listening</span>
+				<strong>{examsPassedCount} / {SYLLABUS_ASSESSMENTS.length}</strong>
+				<span class="pillar-sub">Quizzes, Midterm & Final</span>
+			</a>
 		</div>
-		<a href={`${base}/letters`} class="tele-item tele-link">
-			<span class="tele-label">Weak Kana</span>
-			<strong class:accent-num={weakKanaCount > 0}>{weakKanaCount}</strong>
-		</a>
-		<a href={`${base}/vocab`} class="tele-item tele-link">
-			<span class="tele-label">N5 Vocab</span>
-			<strong>{n5KnownCount} / {n5Vocab.length}</strong>
-		</a>
-		<a href={`${base}/vocab?mode=weak`} class="tele-item tele-link">
-			<span class="tele-label">Weak Vocab</span>
-			<strong class:accent-num={weakVocabCount > 0}>{weakVocabCount}</strong>
-		</a>
-	</div>
+	</section>
+
+	{#if showStudyGuide}
+		<section class="study-guide-drawer card">
+			<div class="guide-head">
+				<div>
+					<h2>Grammar & Concept Study Guide</h2>
+					<p class="guide-sub">
+						Every rule tested in Socratic Checks and Exams lives here. Click any example to hear native audio.
+					</p>
+				</div>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={() => (showStudyGuide = false)}>
+					Close
+				</button>
+			</div>
+
+			<div class="guide-unit-list">
+				{#each FLUENCY_PATH as unit}
+					{@const isUnlocked = unit.order <= currentUnit.order || (progress.unitMastery[unit.id] ?? 0) >= 4}
+					<details class="guide-unit" open={unit.id === currentUnit.id}>
+						<summary class="guide-unit-summary">
+							<span class="mono guide-unit-num">Unit {String(unit.order).padStart(2, '0')}</span>
+							<strong>{unit.title}</strong>
+							<span class="guide-unit-tags">
+								{#if isUnlocked}
+									<span class="badge badge-success">{unit.lessons.length} lessons</span>
+								{:else}
+									<span class="badge">Upcoming</span>
+								{/if}
+							</span>
+						</summary>
+						<div class="lesson-stack compact">
+							{#each unit.lessons as lesson}
+								<div class="lesson-card">
+									<div class="lesson-card-head">
+										<span class="badge badge-indigo">{PILLAR_LABELS[lesson.pillar]}</span>
+										<h4>{lesson.title}</h4>
+									</div>
+									<p class="lesson-summary">{lesson.summary}</p>
+									<div class="lesson-examples">
+										{#each lesson.examples as ex}
+											<div class="lesson-ex-row">
+												{#if ex.audio}
+													<button
+														type="button"
+														class="mini-audio"
+														onclick={() => speakJapanese(ex.audio ?? '')}
+														title="Listen"
+													>
+														🔊
+													</button>
+												{/if}
+												<div class="lesson-ex-text">
+													<strong class="ex-jp">{ex.jp}</strong>
+													{#if ex.reading}
+														<span class="ex-reading mono">{ex.reading}</span>
+													{/if}
+													<span class="ex-meaning">— {ex.meaning}</span>
+												</div>
+											</div>
+										{/each}
+									</div>
+									{#if lesson.watchOut}
+										<p class="lesson-watchout">
+											<strong>Watch out:</strong> {lesson.watchOut}
+										</p>
+									{/if}
+								</div>
+							{/each}
+						</div>
+					</details>
+				{/each}
+			</div>
+		</section>
+	{/if}
 
 	{#if dueAssessment}
 		<section class="exam-due-banner card">
@@ -772,16 +953,16 @@
 			<div class="pipe-step">
 				<span class="pipe-num mono">2</span>
 				<div>
-					<strong>New Lesson Batch</strong>
-					<span>{currentUnit.items.length} items + audio drill</span>
+					<strong>Concept Lessons + Drill</strong>
+					<span>{currentUnit.lessons.length} lessons · {currentUnit.items.length} recall items</span>
 				</div>
 			</div>
 			<span class="pipe-arrow" aria-hidden="true">→</span>
 			<div class="pipe-step">
 				<span class="pipe-num mono">3</span>
 				<div>
-					<strong>Socratic Check</strong>
-					<span>3–4 active reasoning Qs</span>
+					<strong>Fair Socratic Check</strong>
+					<span>Strictly scoped to taught lessons</span>
 				</div>
 			</div>
 		</div>
@@ -914,72 +1095,134 @@
 						? chVocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length
 						: 0}
 				<article
-					class="unit-row card"
+					class="unit-row-wrap card"
 					class:current={isCurrent}
 					class:mastered={isMastered}
 					class:locked={isLocked}
 				>
-					<div class="unit-left">
-						<span class="status-dot mono">
-							{#if isMastered}✓{:else if isCurrent}●{:else}{unit.order}{/if}
-						</span>
-						<div>
-							<div class="unit-meta">
-								<span class="unit-stage">{unit.stageLabel}</span>
-								{#if isMastered}
-									<span class="badge badge-success">{unitMasteryLvl}/5 Mastered</span>
-									{#if unstudiedCount > 0}
-										<span class="badge badge-primary">+{unstudiedCount} new items</span>
+					<div class="unit-row-main">
+						<div class="unit-left">
+							<span class="status-dot mono">
+								{#if isMastered}✓{:else if isCurrent}●{:else}{unit.order}{/if}
+							</span>
+							<div>
+								<div class="unit-meta">
+									<span class="unit-stage">{unit.stageLabel}</span>
+									{#if isMastered}
+										<span class="badge badge-success">{unitMasteryLvl}/5 Mastered</span>
+										{#if unstudiedCount > 0}
+											<span class="badge badge-primary">+{unstudiedCount} new items</span>
+										{/if}
+									{:else if isCurrent}
+										<span class="badge badge-primary">Current Focus</span>
 									{/if}
-								{:else if isCurrent}
-									<span class="badge badge-primary">Current Focus</span>
+								</div>
+								<h3 class="unit-title">
+									<span>Unit {unit.order}: {unit.title}</span>
+									<span class="unit-jp jp-serif">{unit.jp}</span>
+								</h3>
+								<div class="unit-pillars-row">
+									{#each unit.pillars as p}
+										<span class="pillar-chip">{PILLAR_LABELS[p]}</span>
+									{/each}
+									<span class="unit-lesson-count mono">
+										{unit.lessons.length} lesson{unit.lessons.length === 1 ? '' : 's'}
+										{#if progress.lessonsRead[unit.id] || isMastered}· read ✓{/if}
+									</span>
+								</div>
+								{#if chVocab.length > 0}
+									<p class="unit-vocab-meta mono">
+										N5 Vocab Deck: {chKnown} / {chVocab.length} words mastered ({Math.ceil(chVocab.length / 15)} lists)
+									</p>
 								{/if}
 							</div>
-							<h3 class="unit-title">
-								<span>Unit {unit.order}: {unit.title}</span>
-								<span class="unit-jp jp-serif">{unit.jp}</span>
-							</h3>
-							{#if chVocab.length > 0}
-								<p class="unit-vocab-meta mono">
-									N5 Vocab Deck: {chKnown} / {chVocab.length} words mastered ({Math.ceil(chVocab.length / 15)} lists)
-								</p>
+						</div>
+
+						<div class="unit-right">
+							<button
+								type="button"
+								class="btn btn-ghost btn-sm"
+								onclick={() => toggleUnitNotes(unit.id)}
+							>
+								{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}
+							</button>
+							{#if chVocab.length > 0 && !isLocked}
+								<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">
+									Vocab Lists →
+								</a>
+							{/if}
+							{#if isCurrent}
+								<button
+									type="button"
+									class="btn btn-primary btn-sm"
+									onclick={() => startGuidedSession(unit, false)}
+								>
+									Study →
+								</button>
+							{:else if isMastered}
+								<button
+									type="button"
+									class="btn btn-sm"
+									class:btn-primary={unstudiedCount > 0}
+									onclick={() => startGuidedSession(unit, false)}
+								>
+									{unstudiedCount > 0 ? 'Drill New →' : 'Review'}
+								</button>
+							{:else}
+								<button
+									type="button"
+									class="btn btn-ghost btn-sm"
+									onclick={() => startGuidedSession(unit, true)}
+								>
+									Test Out
+								</button>
 							{/if}
 						</div>
 					</div>
 
-					<div class="unit-right">
-						{#if chVocab.length > 0 && !isLocked}
-							<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">
-								Vocab Lists →
-							</a>
-						{/if}
-						{#if isCurrent}
-							<button
-								type="button"
-								class="btn btn-primary btn-sm"
-								onclick={() => startGuidedSession(unit, false)}
-							>
-								Study →
-							</button>
-						{:else if isMastered}
-							<button
-								type="button"
-								class="btn btn-sm"
-								class:btn-primary={unstudiedCount > 0}
-								onclick={() => startGuidedSession(unit, false)}
-							>
-								{unstudiedCount > 0 ? 'Drill New →' : 'Review'}
-							</button>
-						{:else}
-							<button
-								type="button"
-								class="btn btn-ghost btn-sm"
-								onclick={() => startGuidedSession(unit, true)}
-							>
-								Test Out
-							</button>
-						{/if}
-					</div>
+					{#if expandedNotesUnitId === unit.id}
+						<div class="unit-notes-drawer">
+							<div class="lesson-stack compact">
+								{#each unit.lessons as lesson}
+									<div class="lesson-card">
+										<div class="lesson-card-head">
+											<span class="badge badge-indigo">{PILLAR_LABELS[lesson.pillar]}</span>
+											<h4>{lesson.title}</h4>
+										</div>
+										<p class="lesson-summary">{lesson.summary}</p>
+										<div class="lesson-examples">
+											{#each lesson.examples as ex}
+												<div class="lesson-ex-row">
+													{#if ex.audio}
+														<button
+															type="button"
+															class="mini-audio"
+															onclick={() => speakJapanese(ex.audio ?? '')}
+															title="Listen"
+														>
+															🔊
+														</button>
+													{/if}
+													<div class="lesson-ex-text">
+														<strong class="ex-jp">{ex.jp}</strong>
+														{#if ex.reading}
+															<span class="ex-reading mono">{ex.reading}</span>
+														{/if}
+														<span class="ex-meaning">— {ex.meaning}</span>
+													</div>
+												</div>
+											{/each}
+										</div>
+										{#if lesson.watchOut}
+											<p class="lesson-watchout">
+												<strong>Watch out:</strong> {lesson.watchOut}
+											</p>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/if}
 				</article>
 				{@const checkpoint = SYLLABUS_ASSESSMENTS.find((a) => a.unlockAfterUnitOrder === unit.order)}
 				{#if checkpoint}
@@ -1069,40 +1312,106 @@
 
 	{#if screen === 'preview'}
 		{@const previewItems = activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items}
+		{@const cardPreviewItems = previewItems.filter((it) => it.category !== 'grammar')}
+		{@const conceptDrillCount = previewItems.filter((it) => it.category === 'grammar').length}
 		<section class="preview-card card">
-			<span class="badge badge-primary">Step 2 of 3 · Preview New Material</span>
+			<span class="badge badge-primary">Step 2 of 3 · Learn Concepts & Preview Cards</span>
 			<h1 class="jp-serif">{activePlan?.title ?? `Unit ${sessionUnit.order}: ${sessionUnit.title}`}</h1>
 			<p class="key-point">{sessionUnit.keyPoint}</p>
-			<p class="preview-instruction">
-				Click any card below to hear it. When you’ve glanced through them, start the quick active-recall drill.
-			</p>
 
-			<div class="preview-grid">
-				{#each previewItems as item}
-					{@const disp = resolveItemDisplay(item, unlockedKanji, progress.showKanjiPeek)}
-					<button
-						type="button"
-						class="preview-tile"
-						onclick={() => speakJapanese(item.audioText)}
-						title="Click to hear pronunciation"
-					>
-						{#if disp.furigana}
-							<span class="tile-furi">{disp.furigana}</span>
+			<div class="preview-section-head">
+				<h2>Concept Lessons ({sessionUnit.lessons.length})</h2>
+				<span class="preview-guarantee">Everything tested in your Socratic Check is taught right here.</span>
+			</div>
+
+			<div class="lesson-stack">
+				{#each sessionUnit.lessons as lesson, idx}
+					<article class="lesson-card">
+						<div class="lesson-card-head">
+							<span class="badge badge-indigo">
+								Lesson {idx + 1} · {PILLAR_LABELS[lesson.pillar]}
+							</span>
+							<h3>{lesson.title}</h3>
+						</div>
+						<p class="lesson-summary">{lesson.summary}</p>
+						<div class="lesson-examples">
+							{#each lesson.examples as ex}
+								<div class="lesson-ex-row">
+									{#if ex.audio}
+										<button
+											type="button"
+											class="mini-audio"
+											onclick={() => speakJapanese(ex.audio ?? '')}
+											title="Click to hear pronunciation"
+										>
+											🔊
+										</button>
+									{/if}
+									<div class="lesson-ex-text">
+										<strong class="ex-jp">{ex.jp}</strong>
+										{#if ex.reading}
+											<span class="ex-reading mono">{ex.reading}</span>
+										{/if}
+										<span class="ex-meaning">— {ex.meaning}</span>
+									</div>
+								</div>
+							{/each}
+						</div>
+						{#if lesson.watchOut}
+							<p class="lesson-watchout">
+								<strong>Watch out:</strong> {lesson.watchOut}
+							</p>
 						{/if}
-						<strong class="tile-prompt jp-serif">{disp.primary}</strong>
-						<span class="tile-ans">{item.answer}</span>
-						{#if item.subprompt}
-							<span class="tile-sub">{item.subprompt}</span>
-						{/if}
-					</button>
+					</article>
 				{/each}
 			</div>
 
+			{#if cardPreviewItems.length > 0}
+				<div class="preview-section-head">
+					<h2>Cards to Drill ({cardPreviewItems.length})</h2>
+					<span class="preview-guarantee">Click any tile to hear its pronunciation.</span>
+				</div>
+
+				<div class="preview-grid">
+					{#each cardPreviewItems as item}
+						{@const disp = resolveItemDisplay(item, unlockedKanji, progress.showKanjiPeek)}
+						<button
+							type="button"
+							class="preview-tile"
+							onclick={() => item.audioText && speakJapanese(item.audioText)}
+							title="Click to hear pronunciation"
+						>
+							{#if disp.furigana}
+								<span class="tile-furi">{disp.furigana}</span>
+							{/if}
+							<strong class="tile-prompt jp-serif">{disp.primary}</strong>
+							<span class="tile-ans">{item.answer}</span>
+							{#if item.subprompt}
+								<span class="tile-sub">{item.subprompt}</span>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
+
+			{#if conceptDrillCount > 0}
+				<p class="concept-drill-note">
+					+ <strong>{conceptDrillCount} concept & reading check{conceptDrillCount === 1 ? '' : 's'}</strong> from the lessons above are included in the active-recall drill so you get reps before the Socratic Check.
+				</p>
+			{/if}
+
 			<div class="preview-footer">
 				<button type="button" class="btn btn-primary btn-xl" onclick={startNewMaterialDrill}>
-					Start Active Recall Drill ({previewItems.length} items) →
+					I’ve Read the Lessons — Start Drill ({previewItems.length} items) →
 				</button>
-				<button type="button" class="btn btn-ghost" onclick={enterSocraticPhase}>
+				<button
+					type="button"
+					class="btn btn-ghost"
+					onclick={() => {
+						progress = markUnitLessonsRead(progress, sessionUnit.id);
+						enterSocraticPhase();
+					}}
+				>
 					Skip straight to Socratic Check
 				</button>
 			</div>
@@ -1142,23 +1451,33 @@
 					</div>
 				</div>
 				<div class="drill-body">
+					{#if currentItem.category === 'grammar'}
+						<span class="badge badge-indigo">Concept & Grammar Check</span>
+					{/if}
 					{#if disp.furigana && (progress.showKanjiPeek || feedback !== 'none')}
 						<span class="drill-furi">{disp.furigana}</span>
 					{/if}
-					<div class="drill-prompt jp-serif">{disp.primary}</div>
+					<div
+						class="drill-prompt jp-serif"
+						class:prompt-concept={currentItem.category === 'grammar'}
+					>
+						{disp.primary}
+					</div>
 					{#if disp.substituted}
 						<span class="badge badge-success">Kanji unlocked</span>
 					{/if}
 					{#if currentItem.subprompt}
 						<p class="drill-sub">{currentItem.subprompt}</p>
 					{/if}
-					<button
-						type="button"
-						class="btn btn-ghost btn-sm"
-						onclick={() => speakJapanese(currentItem?.audioText ?? '')}
-					>
-						🔊 Listen
-					</button>
+					{#if currentItem.audioText}
+						<button
+							type="button"
+							class="btn btn-ghost btn-sm"
+							onclick={() => speakJapanese(currentItem?.audioText ?? '')}
+						>
+							🔊 Listen
+						</button>
+					{/if}
 				</div>
 
 				{#if currentItem.kind === 'type'}
@@ -1204,6 +1523,8 @@
 							Correct answer: <strong>{currentItem.answer}</strong>
 							{#if currentItem.hint && currentItem.category === 'kanji'}
 								<span class="hint-inline"> — {currentItem.hint}</span>
+							{:else if currentItem.subprompt && currentItem.category === 'grammar'}
+								<span class="hint-inline"> — {currentItem.subprompt}</span>
 							{/if}
 						</div>
 						<button type="button" class="btn btn-primary btn-sm" onclick={advanceDrill}>
@@ -1402,41 +1723,138 @@
 		font-size: 0.76rem;
 	}
 
-	.tele-link {
-		transition: border-color 0.15s;
+	.pillars-shell {
+		margin-bottom: 1.25rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
 	}
 
-	.tele-link:hover {
-		border-color: var(--primary);
+	.pillars-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
 	}
 
-	.telemetry-bar {
+	.pillars-title {
+		font-size: 0.74rem;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		font-weight: 700;
+		color: var(--text-muted);
+	}
+
+	.pillars-meta {
+		font-size: 0.78rem;
+		color: var(--text-secondary);
+	}
+
+	.pillars-grid {
 		display: grid;
-		grid-template-columns: repeat(4, 1fr);
-		gap: 0.7rem;
-		margin-bottom: 1.15rem;
+		grid-template-columns: repeat(5, 1fr);
+		gap: 0.65rem;
 	}
 
-	.tele-item {
+	.pillar-card {
 		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-sm);
-		padding: 0.7rem 0.95rem;
+		padding: 0.75rem 0.9rem;
 		display: flex;
 		flex-direction: column;
+		gap: 0.12rem;
+		text-align: left;
+		color: var(--text);
+		transition: border-color 0.15s, background-color 0.15s;
+	}
+
+	.pillar-card:hover,
+	.pillar-btn.active {
+		border-color: var(--primary);
+		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
+	}
+
+	.pillar-card strong {
+		font-size: 1.05rem;
+		margin-top: 0.08rem;
+	}
+
+	.pillar-sub {
+		font-size: 0.72rem;
+		color: var(--text-secondary);
 	}
 
 	.tele-label {
-		font-size: 0.7rem;
+		font-size: 0.68rem;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 		color: var(--text-muted);
 		font-weight: 600;
 	}
 
-	.tele-item strong {
-		font-size: 1.15rem;
-		margin-top: 0.1rem;
+	.study-guide-drawer {
+		padding: 1.35rem 1.5rem;
+		margin-bottom: 1.4rem;
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+
+	.guide-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 1rem;
+		flex-wrap: wrap;
+	}
+
+	.guide-head h2 {
+		font-size: 1.2rem;
+	}
+
+	.guide-sub {
+		font-size: 0.84rem;
+		color: var(--text-secondary);
+		margin-top: 0.15rem;
+	}
+
+	.guide-unit-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+
+	.guide-unit {
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		padding: 0.65rem 0.9rem;
+	}
+
+	.guide-unit-summary {
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+		list-style: none;
+	}
+
+	.guide-unit-summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.guide-unit-num {
+		font-size: 0.74rem;
+		font-weight: 700;
+		color: var(--primary);
+	}
+
+	.guide-unit-tags {
+		margin-left: auto;
 	}
 
 	.accent-num {
@@ -1786,20 +2204,26 @@
 		gap: 0.6rem;
 	}
 
-	.unit-row {
+	.unit-row-wrap {
 		padding: 1rem 1.15rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.85rem;
+	}
+
+	.unit-row-main {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
 	}
 
-	.unit-row.current {
+	.unit-row-wrap.current {
 		border-color: var(--primary);
 		background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
 	}
 
-	.unit-row.locked {
+	.unit-row-wrap.locked {
 		opacity: 0.72;
 	}
 
@@ -1807,6 +2231,35 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.85rem;
+	}
+
+	.unit-pillars-row {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+		margin-top: 0.32rem;
+	}
+
+	.pillar-chip {
+		font-size: 0.68rem;
+		font-weight: 600;
+		padding: 0.12rem 0.45rem;
+		border-radius: 999px;
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+		color: var(--text-secondary);
+	}
+
+	.unit-lesson-count {
+		font-size: 0.72rem;
+		color: var(--text-muted);
+		margin-left: 0.2rem;
+	}
+
+	.unit-notes-drawer {
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--border);
 	}
 
 	.unit-vocab-meta {
@@ -1837,13 +2290,13 @@
 		margin-top: 0.15rem;
 	}
 
-	.unit-row.mastered .status-dot {
+	.unit-row-wrap.mastered .status-dot {
 		background: var(--success-soft);
 		border-color: var(--success);
 		color: var(--success);
 	}
 
-	.unit-row.current .status-dot {
+	.unit-row-wrap.current .status-dot {
 		background: var(--primary);
 		border-color: var(--primary);
 		color: #fff;
@@ -1958,8 +2411,117 @@
 		font-size: 0.9rem;
 	}
 
-	.preview-instruction {
+	.preview-section-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-top: 0.35rem;
+	}
+
+	.preview-section-head h2 {
+		font-size: 1.05rem;
+	}
+
+	.preview-guarantee {
+		font-size: 0.8rem;
+		color: var(--text-secondary);
+	}
+
+	.lesson-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 0.8rem;
+	}
+
+	.lesson-stack.compact {
+		margin-top: 0.65rem;
+		gap: 0.65rem;
+	}
+
+	.lesson-card {
+		padding: 1rem 1.15rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border-strong);
+		background: var(--surface);
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.lesson-card-head {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		flex-wrap: wrap;
+	}
+
+	.lesson-card-head h3,
+	.lesson-card-head h4 {
+		font-size: 1rem;
+		margin: 0;
+	}
+
+	.lesson-summary {
+		font-size: 0.92rem;
+		line-height: 1.55;
+		color: var(--text);
+	}
+
+	.lesson-examples {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		padding: 0.55rem 0.75rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
+	}
+
+	.lesson-ex-row {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.lesson-ex-text {
+		display: flex;
+		align-items: baseline;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		font-size: 0.88rem;
+	}
+
+	.ex-jp {
+		font-size: 0.98rem;
+		color: var(--text);
+	}
+
+	.ex-reading {
+		font-size: 0.76rem;
+		color: var(--primary);
+	}
+
+	.ex-meaning {
+		color: var(--text-secondary);
+	}
+
+	.lesson-watchout {
 		font-size: 0.84rem;
+		padding: 0.5rem 0.75rem;
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+		border-left: 3px solid var(--warn);
+		color: var(--text);
+	}
+
+	.concept-drill-note {
+		font-size: 0.86rem;
+		padding: 0.65rem 0.9rem;
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		border: 1px solid var(--border);
 		color: var(--text-secondary);
 	}
 
@@ -2067,6 +2629,13 @@
 	.drill-prompt {
 		font-size: clamp(3.2rem, 7vw, 5.2rem);
 		line-height: 1.15;
+	}
+
+	.drill-prompt.prompt-concept {
+		font-size: clamp(1.25rem, 2.5vw, 1.65rem);
+		line-height: 1.45;
+		max-width: 38ch;
+		font-weight: 600;
 	}
 
 	.drill-sub {
@@ -2320,47 +2889,20 @@
 		gap: 0.5rem;
 	}
 
+	@media (max-width: 900px) {
+		.pillars-grid {
+			grid-template-columns: repeat(2, 1fr);
+		}
+	}
+
 	@media (max-width: 720px) {
 		.onboard-grid {
 			grid-template-columns: 1fr;
 		}
-		.drill-mark-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.45rem 0.7rem;
-		border-radius: var(--radius-sm);
-		background: var(--surface-alt);
-		font-size: 0.78rem;
-		color: var(--text-secondary);
-	}
-
-	.drill-mark-actions {
-		display: flex;
-		gap: 0.35rem;
-	}
-
-	.btn-xs {
-		padding: 0.25rem 0.55rem;
-		font-size: 0.76rem;
-	}
-
-	.tele-link {
-		transition: border-color 0.15s;
-	}
-
-	.tele-link:hover {
-		border-color: var(--primary);
-	}
-
-	.telemetry-bar {
-			grid-template-columns: repeat(2, 1fr);
-		}
 		.pipe-arrow {
 			display: none;
 		}
-		.unit-row {
+		.unit-row-main {
 			flex-direction: column;
 			align-items: stretch;
 		}

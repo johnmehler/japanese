@@ -1,11 +1,13 @@
 import { updateCard, type CardState } from './srs';
 import { FLUENCY_PATH, getAllPathItemsMap, type PathItem, type PathUnit } from './data/path';
 import type { MasteryLevel } from './data/curriculum';
+import { notifyStoreChanged } from './cloudSync';
 
 export interface PathProgress {
 	calibrated: boolean;
 	currentUnitIndex: number;
 	unitMastery: Record<string, MasteryLevel>; // 0-5 per unit
+	lessonsRead: Record<string, boolean>; // unitId -> concept lessons read
 	srsCards: Record<string, CardState>;
 	showKanjiPeek: boolean;
 	streakDays: number;
@@ -20,6 +22,7 @@ export function createDefaultPathProgress(): PathProgress {
 		calibrated: false,
 		currentUnitIndex: 0,
 		unitMastery: {},
+		lessonsRead: {},
 		srsCards: {},
 		showKanjiPeek: false,
 		streakDays: 0,
@@ -55,6 +58,7 @@ export function loadPathProgress(): PathProgress {
 			...createDefaultPathProgress(),
 			...parsed,
 			unitMastery: parsed.unitMastery ?? {},
+			lessonsRead: parsed.lessonsRead ?? {},
 			srsCards: parsed.srsCards ?? {}
 		};
 	} catch {
@@ -69,6 +73,7 @@ export function savePathProgress(progress: PathProgress): void {
 	} catch {
 		// ignore quota errors
 	}
+	notifyStoreChanged('path', progress);
 }
 
 export function touchPathStreak(progress: PathProgress): PathProgress {
@@ -87,12 +92,14 @@ export function touchPathStreak(progress: PathProgress): PathProgress {
 export function calibrateStartUnit(startIndex: number): PathProgress {
 	const clamped = Math.max(0, Math.min(FLUENCY_PATH.length - 1, startIndex));
 	const unitMastery: Record<string, MasteryLevel> = {};
+	const lessonsRead: Record<string, boolean> = {};
 	const srsCards: Record<string, CardState> = {};
 	const sixDaysMs = 6 * 24 * 60 * 60 * 1000;
 
 	for (let i = 0; i < clamped; i++) {
 		const unit = FLUENCY_PATH[i];
 		unitMastery[unit.id] = 4;
+		lessonsRead[unit.id] = true;
 		for (const item of unit.items) {
 			srsCards[item.id] = {
 				id: item.id,
@@ -109,6 +116,7 @@ export function calibrateStartUnit(startIndex: number): PathProgress {
 		calibrated: true,
 		currentUnitIndex: clamped,
 		unitMastery,
+		lessonsRead,
 		srsCards
 	};
 	savePathProgress(next);
@@ -162,6 +170,19 @@ export function recordSrsReview(
 	return next;
 }
 
+export function markUnitLessonsRead(progress: PathProgress, unitId: string): PathProgress {
+	if (progress.lessonsRead[unitId]) return progress;
+	const next: PathProgress = {
+		...progress,
+		lessonsRead: {
+			...progress.lessonsRead,
+			[unitId]: true
+		}
+	};
+	savePathProgress(next);
+	return next;
+}
+
 /**
  * Marks a unit as passed after the Socratic Check, ensures all its items are enrolled in SM-2 SRS,
  * and advances currentUnitIndex if this was the frontier unit.
@@ -198,6 +219,10 @@ export function completeUnit(
 		unitMastery: {
 			...progress.unitMastery,
 			[unit.id]: Math.max(prevMastery, mastery) as MasteryLevel
+		},
+		lessonsRead: {
+			...progress.lessonsRead,
+			[unit.id]: true
 		},
 		srsCards: nextCards
 	});

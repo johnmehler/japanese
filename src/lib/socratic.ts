@@ -5,6 +5,7 @@ import {
 	type CurriculumStage,
 	type MasteryLevel
 } from './data/curriculum';
+import { notifyStoreChanged } from './cloudSync';
 
 export interface TutorMessage {
 	id: string;
@@ -69,6 +70,7 @@ export function saveSocraticState(state: SocraticState): void {
 	} catch {
 		// Ignore quota errors
 	}
+	notifyStoreChanged('socratic', state);
 }
 
 export function touchStudyStreak(state: SocraticState): SocraticState {
@@ -204,8 +206,21 @@ export function buildSocraticSystemPrompt(params: {
 	targetLevel: 4 | 5;
 	difficulty: 'easier' | 'standard' | 'harder';
 	notes: string[];
+	studiedUnitsSummary?: string;
+	unlockedKanji?: string[];
+	currentPathUnitOrder?: number;
 }): string {
-	const { stage, levels, currentSubskillId, targetLevel, difficulty, notes } = params;
+	const {
+		stage,
+		levels,
+		currentSubskillId,
+		targetLevel,
+		difficulty,
+		notes,
+		studiedUnitsSummary,
+		unlockedKanji,
+		currentPathUnitOrder
+	} = params;
 	const asciiMap = renderAsciiSkillMap(stage, levels, currentSubskillId, targetLevel);
 	const subskillSpec = stage.subskills
 		.map(
@@ -213,6 +228,10 @@ export function buildSocraticSystemPrompt(params: {
 				`- id="${s.id}" | ${s.name}: ${s.description} (examples: ${s.examples.join(', ')}) [current=${levels[s.id] ?? 0}/5]`
 		)
 		.join('\n');
+
+	const pathContext = studiedUnitsSummary
+		? `\n## Learner's Fluency Path Progress (Current Unit: ${currentPathUnitOrder ?? 1})\nLessons the learner has already studied on the Path:\n${studiedUnitsSummary}\nUnlocked kanji: ${unlockedKanji && unlockedKanji.length > 0 ? unlockedKanji.join('・') : 'None yet (use hiragana/katakana or add furigana in parentheses for any kanji).'}\n\n## Fairness Rule (No Blind-Siding)\n- NEVER assume the learner already knows terminology or rules (such as onyomi vs kunyomi, Ichidan vs Godan, て-form, etc.) if they have NOT reached the corresponding unit above.\n- If a question in this stage involves a concept they have not studied on the Path yet, briefly explain the rule in 2–3 plain sentences with 1 concrete example FIRST, then ask a focused check question on it.`
+		: '';
 
 	return `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method. The learner wants zero coddling and zero flattery, but high momentum toward real Japanese fluency. Be sharp on genuine Japanese mistakes (particles, conjugations, readings, grammar) and NEVER pedantic about keyboard/IME typos (like a stray Latin "n" in kana), romaji vs. kana input, or plain-English phrasing when the grammatical concept is clearly right. Drill "${stage.title} (${stage.japaneseTitle})" through active questioning — concise, calm, and never scolding.
 
@@ -223,7 +242,7 @@ ${subskillSpec}
 \`\`\`
 ${asciiMap}
 \`\`\`
-Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'None yet.'}
+Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'None yet.'}${pathContext}
 
 ## Session Start (if this is the start of the conversation)
 1. Briefly state the subskills in this stage and tell the learner you will start with a short diagnostic (3–5 probing questions spanning easy to hard, ONE at a time) to place their starting level per subskill.
