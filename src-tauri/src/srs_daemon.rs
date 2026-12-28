@@ -8,6 +8,10 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonConfig {
     pub enabled: bool,
@@ -23,6 +27,8 @@ pub struct DaemonConfig {
     pub snooze_until_ms: Option<i64>,
     pub muted_date: Option<String>,
     pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub keep_in_taskbar: bool,
 }
 
 impl Default for DaemonConfig {
@@ -41,6 +47,7 @@ impl Default for DaemonConfig {
             snooze_until_ms: None,
             muted_date: None,
             minimize_to_tray: true,
+            keep_in_taskbar: true,
         }
     }
 }

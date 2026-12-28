@@ -1,5 +1,6 @@
 mod audio_chime;
 mod srs_daemon;
+mod taskbar_badge;
 mod tts_ai;
 
 use audio_chime::{play_chime_async, ChimePreset};
@@ -16,7 +17,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tts_ai::{
     check_ollama_connection, get_or_fetch_tts, has_gemini_key,
@@ -75,29 +76,46 @@ fn show_main_window(app: &AppHandle, open_due: bool) {
 fn is_main_window_focused(app: &AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
         let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
         let focused = win.is_focused().unwrap_or(false);
-        return visible && focused;
+        return visible && !minimized && focused;
     }
     false
 }
 
 fn update_tray_tooltip(app: &AppHandle, readiness: &DaemonReadiness, config: &DaemonConfig) {
+    let status = if !config.enabled {
+        "Daemon paused".to_string()
+    } else if readiness.snoozed {
+        "Nudges snoozed".to_string()
+    } else if readiness.due_now_count > 0 {
+        format!(
+            "{} due · ~{}% recall{}",
+            readiness.due_now_count,
+            readiness.estimated_retention_pct,
+            if readiness.optimal_now { " · Optimal now" } else { "" }
+        )
+    } else {
+        format!("All caught up (~{}% recall)", readiness.estimated_retention_pct)
+    };
+
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let status = if !config.enabled {
-            "Daemon paused".to_string()
-        } else if readiness.snoozed {
-            "Nudges snoozed".to_string()
-        } else if readiness.due_now_count > 0 {
-            format!(
-                "{} due · ~{}% recall{}",
-                readiness.due_now_count,
-                readiness.estimated_retention_pct,
-                if readiness.optimal_now { " · Optimal now" } else { "" }
-            )
-        } else {
-            format!("All caught up (~{}% recall)", readiness.estimated_retention_pct)
-        };
         let _ = tray.set_tooltip(Some(format!("日本語 Nihongo Path — {}", status)));
+    }
+
+    if let Some(win) = app.get_webview_window("main") {
+        let badge = if config.enabled {
+            taskbar_badge::render_due_badge(readiness.due_now_count, readiness.optimal_now)
+        } else {
+            None
+        };
+        let _ = win.set_overlay_icon(badge);
+        let title = if readiness.due_now_count > 0 {
+            format!("日本語 · Nihongo Path ({} due)", readiness.due_now_count)
+        } else {
+            "日本語 · Nihongo Path".to_string()
+        };
+        let _ = win.set_title(&title);
     }
 }
 
@@ -194,6 +212,12 @@ fn deliver_nudge(app: &AppHandle, config: &DaemonConfig, title: String, body: St
     }
     if config.toast_enabled {
         send_silent_toast(app.clone(), title, body);
+    }
+    // Gentle taskbar highlight when app is sitting minimized in the taskbar (never steals focus)
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_visible().unwrap_or(false) && !win.is_focused().unwrap_or(false) {
+            let _ = win.request_user_attention(Some(UserAttentionType::Informational));
+        }
     }
 }
 
@@ -512,8 +536,15 @@ pub fn run() {
 
             update_tray_tooltip(app.handle(), &initial_readiness, &config);
 
-            // Only show window immediately if NOT launched with --minimized at Windows login
-            if !start_minimized {
+            // When started with --minimized at Windows login: keep minimized in Taskbar if keep_in_taskbar is on, else stay hidden in System Tray
+            if start_minimized {
+                if config.keep_in_taskbar {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.minimize();
+                    }
+                }
+            } else {
                 show_main_window(app.handle(), false);
             }
 
@@ -523,11 +554,22 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                let should_hide = !state.quitting.load(Ordering::SeqCst)
-                    && state.daemon.lock().map(|g| g.config.minimize_to_tray).unwrap_or(true);
-                if should_hide {
+                let (stay_alive, keep_in_taskbar) = if state.quitting.load(Ordering::SeqCst) {
+                    (false, false)
+                } else {
+                    state
+                        .daemon
+                        .lock()
+                        .map(|g| (g.config.minimize_to_tray, g.config.keep_in_taskbar))
+                        .unwrap_or((true, true))
+                };
+                if stay_alive {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if keep_in_taskbar {
+                        let _ = window.minimize();
+                    } else {
+                        let _ = window.hide();
+                    }
                 }
             }
         })

@@ -30,6 +30,7 @@ export interface DaemonConfig {
 	snooze_until_ms: number | null;
 	muted_date: string | null;
 	minimize_to_tray: boolean;
+	keep_in_taskbar: boolean;
 }
 
 export interface DaemonReadiness {

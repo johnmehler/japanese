@@ -320,11 +320,15 @@
 				</label>
 				<label class="toggle-row">
 					<input type="checkbox" checked={config.minimize_to_tray} onchange={(e) => persistDaemonConfig({ ...config!, minimize_to_tray: (e.target as HTMLInputElement).checked })} />
-					<span><strong>Keep Running in System Tray on Close</strong><small>Closing the window keeps the daemon alive in the tray</small></span>
+					<span><strong>Keep Daemon Alive on Close</strong><small>Closing the window keeps the forgetting-curve monitor running</small></span>
+				</label>
+				<label class="toggle-row">
+					<input type="checkbox" checked={config.keep_in_taskbar} onchange={(e) => persistDaemonConfig({ ...config!, keep_in_taskbar: (e.target as HTMLInputElement).checked })} />
+					<span><strong>Keep App Visible in Windows Taskbar</strong><small>Minimizes to the taskbar with a live due-card badge instead of hiding to tray</small></span>
 				</label>
 				<label class="toggle-row">
 					<input type="checkbox" checked={status.autostart_enabled} onchange={(e) => toggleAutostart((e.target as HTMLInputElement).checked)} />
-					<span><strong>Start Minimized at Windows Login</strong><small>Launches silently in the system tray on boot</small></span>
+					<span><strong>Start Minimized at Windows Login</strong><small>Launches minimized in your taskbar/tray on boot</small></span>
 				</label>
 				<label class="toggle-row">
 					<input type="checkbox" checked={config.sound_enabled} onchange={(e) => persistDaemonConfig({ ...config!, sound_enabled: (e.target as HTMLInputElement).checked })} />
