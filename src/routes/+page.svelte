@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import {
@@ -13,10 +13,8 @@
 	} from '$lib/data/path';
 	import {
 		computeLearnerKnowledgeProfile,
-		getPastTenseCatchUpBundle,
-		type SkillCapabilityId
+		getPastTenseCatchUpBundle
 	} from '$lib/learnerProfile';
-	import { loadSocraticState } from '$lib/socratic';
 	import {
 		calibrateStartUnit,
 		completeUnit,
@@ -62,7 +60,7 @@
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
-	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic' | 'complete';
+	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic';
 
 	interface ChatMsg {
 		id: string;
@@ -74,7 +72,6 @@
 	let mastery = $state<MasteryMap>({});
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
-	let socraticOverrides = $state<Partial<Record<SkillCapabilityId, boolean>>>({});
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
@@ -119,6 +116,29 @@
 	let checkPassed = $state<{ mastery: MasteryLevel; summary: string } | null>(null);
 	let chatScrollEl = $state<HTMLDivElement | null>(null);
 	let socraticInputEl = $state<KanaInput | null>(null);
+	let autoAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+	let socraticAbort: AbortController | null = null;
+	let flaggedCurrent = $state(false);
+
+	function clearAutoAdvance() {
+		if (autoAdvanceTimer) {
+			clearTimeout(autoAdvanceTimer);
+			autoAdvanceTimer = null;
+		}
+	}
+
+	function exitToPathHome() {
+		clearAutoAdvance();
+		socraticAbort?.abort();
+		isStreaming = false;
+		isPastCatchUp = false;
+		screen = 'home';
+	}
+
+	onDestroy(() => {
+		clearAutoAdvance();
+		socraticAbort?.abort();
+	});
 
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
 	let dueItems = $derived(getDueReviewItems(progress));
@@ -126,13 +146,13 @@
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
 	let homeLearnerProfile = $derived(
-		computeLearnerKnowledgeProfile(progress, mastery, { overrides: socraticOverrides })
+		computeLearnerKnowledgeProfile(progress, mastery)
 	);
 	let sessionLearnerProfile = $derived(
 		computeLearnerKnowledgeProfile(progress, mastery, {
 			includeUnitOrder: sessionUnit.order,
 			maxUnitOrder: sessionUnit.order,
-			overrides: socraticOverrides
+			assumePrerequisitesForInclude: isTestOut
 		})
 	);
 	let sessionScopeBadges = $derived.by(() => {
@@ -206,27 +226,31 @@
 		mastery = loadMasteryMap();
 		mistakeLog = loadMistakeLog();
 		transcript = loadTranscript();
-		socraticOverrides = loadSocraticState().knowledgeOverrides ?? {};
 		mounted = true;
 
+		const onSyncUpdate = () => {
+			if (screen === 'home') {
+				progress = loadPathProgress();
+				mastery = loadMasteryMap();
+				mistakeLog = loadMistakeLog();
+				transcript = loadTranscript();
+			}
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
+
 		const catchupParam = $page.url.searchParams.get('catchup');
+		const unitParam = $page.url.searchParams.get('unit');
+		const notesParam = $page.url.searchParams.get('notes');
+
 		if (catchupParam === 'past') {
 			startPastTenseCatchUp();
-			return;
-		}
-
-		const unitParam = $page.url.searchParams.get('unit');
-		if (unitParam) {
+		} else if (unitParam) {
 			const orderNum = Number(unitParam);
 			const targetUnit = FLUENCY_PATH.find((u) => u.order === orderNum || u.id === unitParam);
 			if (targetUnit && progress.calibrated) {
 				startGuidedSession(targetUnit, false);
-				return;
 			}
-		}
-
-		const notesParam = $page.url.searchParams.get('notes');
-		if (notesParam) {
+		} else if (notesParam) {
 			const targetUnit = FLUENCY_PATH.find(
 				(u) => u.id === notesParam || String(u.order) === notesParam
 			);
@@ -235,16 +259,6 @@
 			}
 		}
 
-		const onSyncUpdate = () => {
-			if (screen === 'home') {
-				progress = loadPathProgress();
-				mastery = loadMasteryMap();
-				mistakeLog = loadMistakeLog();
-				transcript = loadTranscript();
-				socraticOverrides = loadSocraticState().knowledgeOverrides ?? {};
-			}
-		};
-		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 	});
 
@@ -285,7 +299,14 @@
 		const allKana = [...getKana('both'), ...getKana('dakuten'), ...getKana('yoon')];
 		const kanaLookup = new Map(allKana.map((k) => [k.char, k.romaji]));
 		const allVocab = [...n5Vocab, ...n4Vocab];
-		const vocabLookup = new Map(allVocab.map((v) => [v.id, v]));
+		const vocabLookup = new Map(allVocab.map((v) => [v.id, { label: v.kana || v.word, meaning: v.meaning }]));
+		for (const u of FLUENCY_PATH) {
+			for (const it of u.items) {
+				if (it.category === 'vocab' && !vocabLookup.has(it.id)) {
+					vocabLookup.set(it.id, { label: it.prompt, meaning: it.answer });
+				}
+			}
+		}
 
 		const weakKana = Object.entries(mastery)
 			.filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r))
@@ -312,7 +333,7 @@
 				const v = vocabLookup.get(id);
 				return {
 					key: k,
-					label: v ? v.kana || v.word : id,
+					label: v?.label ?? id,
 					answer: v?.meaning ?? '',
 					correct: r.correct,
 					wrong: r.wrong,
@@ -338,8 +359,7 @@
 			const nextUnitOrder = currentUnit.order;
 			const plannerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
 				includeUnitOrder: nextUnitOrder,
-				maxUnitOrder: nextUnitOrder,
-				overrides: socraticOverrides
+				maxUnitOrder: nextUnitOrder
 			});
 
 			const res = await fetch(`${base}/api/next-lesson`, {
@@ -498,6 +518,7 @@
 	}
 
 	function loadNextDrillItem() {
+		clearAutoAdvance();
 		if (drillQueue.length === 0) {
 			currentItem = null;
 			if (screen === 'reviews') {
@@ -520,6 +541,7 @@
 		typedAnswer = '';
 		selectedChoice = null;
 		feedback = 'none';
+		flaggedCurrent = false;
 
 		if (item.kind === 'choice') {
 			const pool = (item.distractors ?? []).filter((d) => d !== item.answer);
@@ -568,12 +590,14 @@
 			}
 		} else {
 			phaseDone += 1;
-			setTimeout(() => advanceDrill(), 480);
+			clearAutoAdvance();
+			autoAdvanceTimer = setTimeout(() => advanceDrill(), 480);
 		}
 	}
 
 	function markPathItemKnown() {
-		if (!currentItem) return;
+		if (!currentItem || feedback !== 'none') return;
+		clearAutoAdvance();
 		mastery = setManualStatus(mastery, itemMasteryKey(currentItem), 'known');
 		progress = recordSrsReview(progress, currentItem.id, true);
 		phaseDone += 1;
@@ -584,9 +608,11 @@
 	function flagPathItemWeak() {
 		if (!currentItem) return;
 		mastery = setManualStatus(mastery, itemMasteryKey(currentItem), 'flagged');
+		flaggedCurrent = true;
 	}
 
 	function advanceDrill() {
+		clearAutoAdvance();
 		if (!currentItem) return;
 		const rest = drillQueue.slice(1);
 		if (feedback === 'wrong') {
@@ -597,8 +623,10 @@
 	}
 
 	function handleDrillKey(e: KeyboardEvent) {
-		if (screen !== 'reviews' && screen !== 'drill') return;
-		if (e.key === 'Enter' && feedback === 'wrong') {
+		if ((screen !== 'reviews' && screen !== 'drill') || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+		const target = e.target as HTMLElement | null;
+		const isButtonFocused = target?.tagName === 'BUTTON' || target?.tagName === 'A';
+		if (e.key === 'Enter' && feedback === 'wrong' && !isButtonFocused) {
 			e.preventDefault();
 			advanceDrill();
 		}
@@ -754,6 +782,11 @@
 	}
 
 	async function streamSocratic(history: ChatMsg[]) {
+		socraticAbort?.abort();
+		const controller = new AbortController();
+		socraticAbort = controller;
+		const targetUnit = sessionUnit;
+
 		isStreaming = true;
 		streamingText = '';
 
@@ -764,15 +797,16 @@
 
 			const { weakKana, weakVocab } = gatherWeakProfile();
 			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
-				includeUnitOrder: sessionUnit.order,
-				maxUnitOrder: sessionUnit.order,
-				overrides: socraticOverrides
+				includeUnitOrder: targetUnit.order,
+				maxUnitOrder: targetUnit.order,
+				assumePrerequisitesForInclude: isTestOut
 			});
 			const res = await fetch(`${base}/api/path-tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
-					unitId: sessionUnit.id,
+					unitId: targetUnit.id,
 					messages: history.map((m) => ({ role: m.role, content: m.content })),
 					missedItems: missedInSession,
 					completedUnitIds: completedIds,
@@ -797,6 +831,7 @@
 			while (true) {
 				const { value, done } = await reader.read();
 				if (done) break;
+				if (controller.signal.aborted) return;
 				full += decoder.decode(value, { stream: true });
 				streamingText = full
 					.replace(/<(?:unit_check|mistake)>[\s\S]*?<\/(?:unit_check|mistake)>/g, '')
@@ -804,6 +839,8 @@
 					.trim();
 				await scrollChat();
 			}
+
+			if (controller.signal.aborted || sessionUnit.id !== targetUnit.id || screen !== 'socratic') return;
 
 			const { clean, result, mistakes } = parseUnitCheck(full);
 			for (const m of mistakes) {
@@ -828,14 +865,18 @@
 				finalizeUnitPass(result.mastery, result.summary);
 			}
 		} catch {
+			if (controller.signal.aborted) return;
 			offlineSocratic = true;
-			runOfflineSocratic(history.length > 0 ? history[history.length - 1].content : undefined);
+			// Start offline fallback cleanly by posing the first offline question (never grade a live-AI reply against an unasked prompt)
+			runOfflineSocratic(undefined);
 		} finally {
-			isStreaming = false;
-			streamingText = '';
-			await scrollChat();
-			if (!checkPassed) {
-				socraticInputEl?.focus();
+			if (socraticAbort === controller) {
+				isStreaming = false;
+				streamingText = '';
+				await scrollChat();
+				if (!checkPassed) {
+					socraticInputEl?.focus();
+				}
 			}
 		}
 	}
@@ -1274,7 +1315,7 @@
 								</div>
 								<h3 class="unit-title">
 									<span>Unit {unit.order}: {unit.title}</span>
-									<span class="unit-jp jp-serif">{unit.jp}</span>
+									<span class="unit-jp">{unit.jp}</span>
 								</h3>
 								<div class="unit-pillars-row">
 									{#each unit.pillars as p}
@@ -1316,6 +1357,7 @@
 									type="button"
 									class="btn btn-primary btn-sm"
 									onclick={() => startGuidedSession(unit, false)}
+									disabled={planningLesson}
 								>
 									Study →
 								</button>
@@ -1325,6 +1367,7 @@
 									class="btn btn-sm"
 									class:btn-primary={unstudiedCount > 0}
 									onclick={() => startGuidedSession(unit, false)}
+									disabled={planningLesson}
 								>
 									{unstudiedCount > 0 ? 'Drill New →' : 'Review'}
 								</button>
@@ -1333,6 +1376,7 @@
 									type="button"
 									class="btn btn-ghost btn-sm"
 									onclick={() => startGuidedSession(unit, true)}
+									disabled={planningLesson}
 								>
 									Test Out
 								</button>
@@ -1441,10 +1485,7 @@
 		<button
 			type="button"
 			class="btn btn-ghost btn-sm"
-			onclick={() => {
-				isPastCatchUp = false;
-				screen = 'home';
-			}}
+			onclick={exitToPathHome}
 		>
 			← Exit to Path
 		</button>
@@ -1469,7 +1510,7 @@
 				<span
 					class="step-pill"
 					class:active={screen === 'preview' || screen === 'drill'}
-					class:done={screen === 'socratic' || screen === 'complete'}
+					class:done={screen === 'socratic'}
 				>
 					2. Unit {sessionUnit.order}
 				</span>
@@ -1651,11 +1692,21 @@
 						✓{rec.correct} / ✗{rec.wrong}
 					</span>
 					<div class="drill-mark-actions">
-						<button type="button" class="btn btn-xs" onclick={markPathItemKnown}>
+						<button
+							type="button"
+							class="btn btn-xs"
+							onclick={markPathItemKnown}
+							disabled={feedback !== 'none'}
+						>
 							✓ I know this
 						</button>
-						<button type="button" class="btn btn-xs" onclick={flagPathItemWeak}>
-							✗ Flag to grind
+						<button
+							type="button"
+							class="btn btn-xs"
+							class:btn-primary={flaggedCurrent}
+							onclick={flagPathItemWeak}
+						>
+							{flaggedCurrent ? '✗ Flagged' : '✗ Flag to grind'}
 						</button>
 					</div>
 				</div>
@@ -1804,10 +1855,10 @@
 						<p class="pass-summary">{checkPassed.summary}</p>
 					</div>
 					<div class="pass-actions">
-						<button type="button" class="btn" onclick={() => (screen = 'home')}>
+						<button type="button" class="btn" onclick={exitToPathHome}>
 							Back to Path
 						</button>
-						{#if progress.currentUnitIndex < FLUENCY_PATH.length}
+						{#if sessionUnit.order < FLUENCY_PATH.length}
 							<button
 								type="button"
 								class="btn btn-primary"
@@ -2939,22 +2990,6 @@
 		align-items: flex-end;
 	}
 
-	.type-form input {
-		flex: 1;
-		padding: 0.75rem 0.9rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 1.05rem;
-		text-align: center;
-		outline: none;
-	}
-
-	.type-form input:focus {
-		border-color: var(--primary);
-	}
-
 	.choice-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
@@ -3134,22 +3169,6 @@
 		flex-direction: column;
 		gap: 0.55rem;
 		background: var(--surface);
-	}
-
-	.socratic-composer textarea {
-		width: 100%;
-		resize: none;
-		padding: 0.8rem 1rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 1.12rem;
-		outline: none;
-	}
-
-	.socratic-composer textarea:focus {
-		border-color: var(--primary);
 	}
 
 	.composer-btns {

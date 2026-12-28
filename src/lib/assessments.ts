@@ -280,9 +280,9 @@ const N5_READING_BANK: (ExamQuestion & { minUnitOrder: number })[] = [
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
-		passage: 'たなかさんは にほんじんです。まいあさ ろくじに おきて、パンと コーヒーを たべます。それから でんしゃで かいしゃへ いきます。',
-		questionLabel: 'What does Tanaka-san do right after waking up at 6:00?',
-		audioText: 'たなかさんは まいあさ ろくじに おきて、パンと コーヒーを たべます。',
+		passage: 'ともだちは にほんじんです。まいあさ ろくじに おきて、パンと コーヒーを たべます。それから でんしゃで かいしゃへ いきます。',
+		questionLabel: 'What does the speaker’s friend do right after waking up at 6:00?',
+		audioText: 'ともだちは まいあさ ろくじに おきて、パンと コーヒーを たべます。',
 		answer: 'Has bread and coffee',
 		acceptedAnswers: ['Has bread and coffee'],
 		distractors: ['Takes the train to school', 'Reads a book at the library', 'Drinks tea and eats rice']
@@ -306,12 +306,12 @@ const N5_READING_BANK: (ExamQuestion & { minUnitOrder: number })[] = [
 		kind: 'choice',
 		category: 'grammar',
 		prompt: 'Reading Comprehension',
-		passage: 'この みせの りんごは おおきくて やすいです。ひゃくえんです。でも、バナナは すこし たかいです。',
-		questionLabel: 'What is true about the apples at this shop?',
-		audioText: 'この みせの りんごは おおきくて やすいです。ひゃくえんです。',
+		passage: 'みせの りんごは おおきくて やすいです。ひゃくえんです。コーヒーは すこし たかいけど、りんごは やすいです。',
+		questionLabel: 'What is true about the apples at the shop?',
+		audioText: 'みせの りんごは おおきくて やすいです。ひゃくえんです。',
 		answer: 'They are big, cheap, and 100 yen',
 		acceptedAnswers: ['They are big, cheap, and 100 yen'],
-		distractors: ['They are small and expensive', 'They cost 200 yen', 'They are more expensive than bananas']
+		distractors: ['They are small and expensive', 'They cost 200 yen', 'They are more expensive than coffee']
 	},
 	{
 		id: 'read-4',
@@ -388,8 +388,6 @@ export function recordAssessmentAttempt(
 }
 
 export function isAssessmentUnlocked(def: AssessmentDef, progress: PathProgress): boolean {
-	// Unlocked if currentUnitIndex has reached/passed unlockAfterUnitOrder OR all units up to unlockAfterUnitOrder are mastered
-	if (progress.currentUnitIndex >= def.unlockAfterUnitOrder) return true;
 	const reqUnits = FLUENCY_PATH.filter((u) => u.order <= def.unlockAfterUnitOrder);
 	return reqUnits.every((u) => (progress.unitMastery[u.id] ?? 0) >= 4);
 }
@@ -459,8 +457,21 @@ export function generateExamQuestions(
 	const pool: ExamQuestion[] = [];
 	const seen = new Set<string>();
 
-	const coveredItems = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).flatMap(
-		(u) => u.items
+	// For the JLPT N5 Mock Final, scope written items & chronic mistakes to Units 6–12 (actual N5 vocab, kanji & grammar)
+	// rather than Unit 1–5 single-kana drills.
+	const effectiveOrders =
+		def.id === 'final-n5-mock'
+			? def.coveredUnitOrders.filter((ord) => ord >= 6)
+			: def.coveredUnitOrders;
+
+	const coveredUnits = FLUENCY_PATH.filter((u) => effectiveOrders.includes(u.order));
+	const coveredItems = coveredUnits.flatMap((u) => u.items);
+	const grammarUnits =
+		def.id === 'midterm-foundations'
+			? coveredUnits.filter((u) => u.order >= 6)
+			: coveredUnits;
+	const coveredGrammarItems = grammarUnits.flatMap((u) =>
+		u.items.filter((it) => it.category === 'grammar')
 	);
 	const coveredByPrompt = new Map<string, PathItem>();
 	for (const item of coveredItems) {
@@ -509,7 +520,7 @@ export function generateExamQuestions(
 			coveredItems.filter((it) => it.category === 'kana' && !seen.has(it.prompt))
 		);
 		const grammarPool = shuffle(
-			coveredItems.filter((it) => it.category === 'grammar' && !seen.has(it.prompt))
+			coveredGrammarItems.filter((it) => !seen.has(it.prompt))
 		);
 
 		const addFrom = (list: PathItem[], limit: number) => {

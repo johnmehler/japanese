@@ -83,7 +83,10 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((i) => `${i.prompt}(${i.answer}${i.subprompt ? `, ${i.subprompt}` : ''})`)
 		.join(', ');
 
-	const safeBrief = sanitizeSocraticBriefForProfile(body.socraticBrief, profile);
+	const safeBrief = sanitizeSocraticBriefForProfile(body.socraticBrief, profile, {
+		unitOrder: unit.order,
+		allowKanji: unit.order >= 8
+	});
 	const teacherFocus = safeBrief ? `Teacher's Adaptive Brief for this lesson: ${safeBrief}` : '';
 	const weakProfile = [
 		Array.isArray(body.weakKana) && body.weakKana.length > 0
@@ -110,7 +113,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
 		mode: 'path-check',
-		unitOrder: unit.order
+		unitOrder: unit.order,
+		allowKanji: unit.order >= 8
 	});
 	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
 		unitOrder: unit.order
@@ -163,20 +167,25 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 6. When the learner makes a real Japanese error, don't hand over the answer on the first miss — ask one narrower question targeting the exact gap. After 2 misses, state the rule plainly in 1–2 sentences and test a fresh example.
 7. **Mistake Logging:** Whenever the learner makes a genuine Japanese mistake (NOT a typo/IME glitch or English phrasing quibble), append a single-line XML tag at the VERY END:
 <mistake>{"label":"short item or concept","expected":"exact right answer/rule","wrongInput":"what they answered"}</mistake>
-8. Keep the check tight (**3–5 questions**). Once they demonstrate solid understanding across 3+ substantive checks, give a 1-sentence summary and append at the VERY END:
+8. Keep the check tight (**3–4 questions**). Once they demonstrate solid understanding across 3+ substantive checks, give a 1-sentence summary and append at the VERY END:
 <unit_check>{"passed":true,"mastery":4,"summary":"One-sentence summary of what is solid and what still needs reps."}</unit_check>
 (Use "mastery":5 if they handled an edge case or tricky contrast cleanly.)${hardConstraintBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
-				.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+				.filter(
+					(m) =>
+						(m.role === 'user' || m.role === 'assistant') &&
+						typeof m.content === 'string' &&
+						m.content.trim().length > 0
+				)
 				.map((m) => ({ role: m.role, content: m.content }))
 		: [];
 
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Start the 3-question Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.${buildOpeningScopeReminder(profile, unit.order)}`
+			content: `Start the Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.${buildOpeningScopeReminder(profile, unit.order)}`
 		});
 	}
 
@@ -185,7 +194,7 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 			system,
 			messages,
 			temperature: 0.4,
-			maxOutputTokens: 320,
+			maxOutputTokens: 900,
 			scopeGuard
 		});
 	} catch (err) {

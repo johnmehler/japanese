@@ -95,8 +95,18 @@ function kanaItems(
 		tsu: ['tu'],
 		fu: ['hu'],
 		wo: ['o'],
+		n: ['nn'],
 		ji: ['zi', 'di'],
-		zu: ['du']
+		zu: ['du', 'dzu'],
+		sha: ['sya'],
+		shu: ['syu'],
+		sho: ['syo'],
+		cha: ['tya', 'cya'],
+		chu: ['tyu', 'cyu'],
+		cho: ['tyo', 'cyo'],
+		ja: ['zya', 'jya'],
+		ju: ['zyu', 'jyu'],
+		jo: ['zyo', 'jyo']
 	};
 	return slice.map((k) => ({
 		id: `${prefix}:${k.char}`,
@@ -170,7 +180,8 @@ function kanjiReadingLabel(k: (typeof KANJI_LIST)[number]): string {
 	const kun = k.kunyomi[0];
 	const on = k.onyomi[0] ? katakanaToHiragana(k.onyomi[0]) : undefined;
 	const parts: string[] = [];
-	if (KANJI_PRIMARY_AUDIO[k.char]) {
+	const preferKunFirst = k.char === '四' || k.char === '七';
+	if (KANJI_PRIMARY_AUDIO[k.char] && !preferKunFirst) {
 		if (on) parts.push(`On: ${on}`);
 		else parts.push(`On: ${KANJI_PRIMARY_AUDIO[k.char]}`);
 		if (kun) parts.push(`Kun: ${kun}`);
@@ -374,7 +385,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				examples: [
 					{ jp: 'にほん', reading: 'ni-ho-n (3 morae)', meaning: 'Japan', audio: 'にほん' },
 					{ jp: 'ほん', reading: 'ho-n (2 morae)', meaning: 'book', audio: 'ほん' },
-					{ jp: 'ふじさん', reading: 'fu-ji-sa-n (4 morae)', meaning: 'Mt. Fuji', audio: 'ふじさん' }
+					{ jp: 'ふね', reading: 'fu-ne (2 morae)', meaning: 'boat / ship', audio: 'ふね' }
 				],
 				watchOut: 'ふ is pronounced "fu" (gentle air between both lips, not English "hu" or teeth-on-lip "f").'
 			},
@@ -435,7 +446,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 		id: 'u4-voicing-timing',
 		order: 4,
 		title: 'Voicing, Glides & Mora Timing',
-		jp: '濁音・拗音・促音',
+		jp: 'だくおん・ようおん・そくおん',
 		stageLabel: 'Phase 1 · Sound & Script',
 		pillars: ['kana', 'grammar'],
 		estimatedMin: 6,
@@ -480,8 +491,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 			}
 		],
 		items: [
-			...kanaItems(hiraganaDakuten.slice(0, 10), 'dak'),
-			...kanaItems(hiraganaYoon.slice(0, 6), 'yoo'),
+			...kanaItems(hiraganaDakuten, 'dak'),
+			...kanaItems(
+				hiraganaYoon.filter((k) =>
+					['きゃ', 'きゅ', 'きょ', 'しゃ', 'しゅ', 'しょ', 'ちゃ', 'びょ'].includes(k.char)
+				),
+				'yoo'
+			),
 			{
 				id: 'g:u4-glide-byouin',
 				kind: 'choice',
@@ -570,13 +586,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 					'シ (shi) and ン (n) have vertically stacked short strokes on the left and a long stroke sweeping UPWARD from the bottom-left (like a smile). ツ (tsu) and ソ (so) have horizontally side-by-side short strokes across the top and a long stroke sweeping DOWNWARD from the top-right.',
 				examples: [
 					{ jp: 'シ vs ツ', reading: 'shi (upward sweep) vs tsu (downward sweep)', meaning: 'vertical dots vs horizontal dots', audio: 'しつ' },
-					{ jp: 'ン vs ソ', reading: 'n (upward sweep) vs so (downward sweep)', meaning: 'vertical dot vs top dot', audio: 'んそ' }
+					{ jp: 'ン vs ソ', reading: 'n (upward sweep) vs so (downward sweep)', meaning: 'vertical dot vs top dot', audio: 'そん' }
 				],
 				watchOut: 'Think of the strokes matching hiragana direction: シ/ン align along the left edge; ツ/ソ hang from the top edge.'
 			}
 		],
 		items: [
-			...kanaItems(katakana.slice(0, 20), 'kata'),
+			...kanaItems(katakana, 'kata'),
 			{
 				id: 'g:u5-bar-taxi',
 				kind: 'choice',
@@ -626,7 +642,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				q: 'Decode these Japanese loanwords: 「テスト」 (test) and 「タクシー」 (taxi). What does the ー bar in タクシー do?',
 				probe: 'テ=te, ス=su, ト=to. タ=ta, ク=ku, シ=shi, ー extends the previous vowel.',
 				explain: 'テスト = tesuto (test), タクシー = takushii (taxi). The bar ー doubles the preceding vowel sound.',
-				accept: [/test|taxi|long|extend|double/i]
+				accept: [/long|extend|double|stretch|vowel|beat|mora|takushii|タクシー/i]
 			}
 		]
 	},
@@ -634,22 +650,23 @@ export const FLUENCY_PATH: PathUnit[] = [
 		id: 'u6-copula-core-vocab',
 		order: 6,
 		title: 'First Sentences: Copula (Present & Past) & Core N5 Nouns',
-		jp: 'だ・です（現在・過去）と基本語彙',
+		jp: 'だ・です（げんざい・かこ）',
 		stageLabel: 'Phase 2 · Kana-First Grammar',
 		pillars: ['vocab', 'grammar'],
 		estimatedMin: 8,
-		brief: 'Build your first real Japanese sentences in pure hiragana using the complete 4-way copula grid (です/じゃありません/でした/じゃありませんでした and plain だ/じゃない/だった/じゃなかった), paired with 18 essential N5 nouns.',
-		keyPoint: 'Japanese puts the copula at the end of the sentence — master all 4 cells (present/past × affirmative/negative) right away in pure kana.',
+		brief: 'Build your first real Japanese sentences in pure hiragana using the complete 4-way copula grid (です/じゃありません/でした/じゃありませんでした and plain だ/じゃない/だった/じゃなかった), yes/no questions with か, and 18 essential N5 nouns.',
+		keyPoint: 'Japanese puts the copula at the end of the sentence — master all 4 cells (present/past × affirmative/negative) plus question particle か right away in pure kana.',
 		lessons: [
 			{
 				id: 'u6-l1',
-				title: 'Basic Sentence Frame: A は B です / だ',
+				title: 'Basic Sentence Frame: A は B です / だ & Question Particle か',
 				pillar: 'grammar',
 				summary:
-					'Japanese puts the copula ("is/am/are") at the very end of the sentence: A は B です (polite) or A は B だ (plain/casual). Once the topic is obvious from context, Japanese normally omits "A は" completely.',
+					'Japanese puts the copula ("is/am/are") at the very end of the sentence: A は B です (polite) or A は B だ (plain/casual). Once the topic is obvious from context, Japanese normally omits "A は" completely. To turn any polite sentence into a yes/no question, simply add か at the very end (ですか).',
 				examples: [
 					{ jp: 'わたしは がくせいです。', meaning: 'I am a student. (polite)', audio: 'わたしは がくせいです。' },
 					{ jp: 'わたしは がくせいだ。', meaning: 'I am a student. (plain)', audio: 'わたしは がくせいだ。' },
+					{ jp: 'あなたは がくせいですか。', meaning: 'Are you a student? (polite yes/no question with か)', audio: 'あなたは がくせいですか。' },
 					{ jp: 'にほんじんです。', meaning: '(I am) Japanese. (obvious subject omitted)', audio: 'にほんじんです。' }
 				],
 				watchOut: 'Never say だです together — pick either polite です or plain だ.'
@@ -662,7 +679,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 					'The topic particle marks "as for A..." and is ALWAYS written with the hiragana は (not わ), even though it is pronounced "wa". Inside normal words like ほん (book) or ひと (person), は/ひ/ほ keep their normal "h" sound.',
 				examples: [
 					{ jp: 'せんせいは にほんじんです。', reading: 'sensei WA nihonjin desu', meaning: 'As for the teacher, (they) are Japanese.', audio: 'せんせいは にほんじんです。' },
-					{ jp: 'これは ほんです。', reading: 'kore WA hon desu', meaning: 'This is a book.', audio: 'これは ほんです。' }
+					{ jp: 'ともだちは がくせいです。', reading: 'tomodachi WA gakusei desu', meaning: 'As for my friend, (they) are a student.', audio: 'ともだちは がくせいです。' }
 				]
 			},
 			{
@@ -787,7 +804,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				q: 'Turn 「わたしは がくせいです」 ("I am a student") into polite past ("I was a student") AND polite past negative ("I was not a student").',
 				probe: 'Swap です → でした for past, and add でした onto じゃありません (or ではありません) for past negative.',
 				explain: 'わたしは がくせいでした (was a student) and わたしは がくせいじゃありませんでした / ではありませんでした (was not a student).',
-				accept: [/でした/i]
+				accept: [/でした.*(?:じゃ|では)ありませんでした|(?:じゃ|では)ありませんでした.*でした|deshita.*arimasendeshita/i]
 			}
 		]
 	},
@@ -795,12 +812,12 @@ export const FLUENCY_PATH: PathUnit[] = [
 		id: 'u7-particles-core',
 		order: 7,
 		title: 'Core Particles & First Polite Verbs (Present & Past)',
-		jp: '助詞と基本動詞（ます・ました）',
+		jp: 'じょしと どうし（ます・ました）',
 		stageLabel: 'Phase 2 · Kana-First Grammar',
 		pillars: ['vocab', 'grammar'],
 		estimatedMin: 9,
-		brief: 'Master topic は vs focus が, direct object を, companion と, destination に vs action venue/means で, AND the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) using 12 starter N5 verbs in kana.',
-		keyPoint: 'は frames a topic; が spotlights focus; に marks destination; で marks action venue/means. All polite verbs end in the same 4 tense endings: 〜ます, 〜ません, 〜ました, 〜ませんでした.',
+		brief: 'Master topic は vs focus が, direct object を, companion と, possessive の, destination に / へ vs action venue/means で, AND the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) using 12 starter N5 verbs in kana.',
+		keyPoint: 'は frames a topic; が spotlights focus; の links nouns ("A’s B"); に/へ mark destination; で marks action venue/means. All polite verbs end in 〜ます, 〜ません, 〜ました, or 〜ませんでした.',
 		lessons: [
 			{
 				id: 'u7-l1',
@@ -815,28 +832,29 @@ export const FLUENCY_PATH: PathUnit[] = [
 			},
 			{
 				id: 'u7-l2',
-				title: 'Direct Object を & Companion と',
+				title: 'Direct Object を, Companion と & Possessive の',
 				pillar: 'grammar',
 				summary:
-					'Place を (pronounced "o") directly after the thing being acted upon. Place と ("with / and") after a person you do an action with (or between nouns in a complete list).',
+					'Place を (pronounced "o") directly after the thing being acted upon. Place と ("with / and") after a person you do an action with (or between nouns in a complete list). Place の between two nouns to show possession or modification (A の B = "A’s B" or "B of A").',
 				examples: [
 					{ jp: 'ほんを よみます。', meaning: 'I read a book. (ほん = direct object)', audio: 'ほんを よみます。' },
+					{ jp: 'わたしの ほんを よみます。', meaning: 'I read my book. (の links わたし + ほん)', audio: 'わたしの ほんを よみます。' },
 					{ jp: 'ともだちと こうえんに いきます。', meaning: 'I go to the park with a friend.', audio: 'ともだちと こうえんに いきます。' },
 					{ jp: 'パンと コーヒーを かいます。', meaning: 'I buy bread and coffee.', audio: 'パンと コーヒーを かいます。' }
 				]
 			},
 			{
 				id: 'u7-l3',
-				title: 'Destination / Static に vs Action Venue & Means で',
+				title: 'Destination に / へ vs Action Venue & Means で',
 				pillar: 'grammar',
 				summary:
-					'Use に for a destination you move toward (がっこうに いきます) or static existence. Use で for the venue where an active event takes place (としょかんで よみます) OR the tool/transport used (でんしゃで いきます = by train).',
+					'Use に (or directional へ, pronounced "e") for a destination you move toward (がっこうに / がっこうへ いきます). Use で for the venue where an active event takes place (としょかんで よみます) OR the tool/transport used (でんしゃで いきます = by train).',
 				examples: [
-					{ jp: 'がっこうに いきます。', meaning: 'I go to school. (destination → に)', audio: 'がっこうに いきます。' },
+					{ jp: 'がっこうに いきます。 / がっこうへ いきます。', reading: 'へ as a particle is pronounced "e"', meaning: 'I go to school. (destination → に or へ)', audio: 'がっこうへ いきます。' },
 					{ jp: 'としょかんで ほんを よみます。', meaning: 'I read a book at the library. (action venue → で)', audio: 'としょかんで ほんを よみます。' },
 					{ jp: 'でんしゃで えきに いきます。', meaning: 'I go to the station by train. (means → で)', audio: 'でんしゃで えきに いきます。' }
 				],
-				watchOut: 'Never use に for an active venue: "としょかんに ほんを よみます" is wrong — reading is an action, so it MUST take で!'
+				watchOut: 'Never use に or へ for an active venue: "としょかんに ほんを よみます" is wrong — reading is an action, so it MUST take で! And particle へ is always pronounced "e", never "he".'
 			},
 			{
 				id: 'u7-l4',
@@ -966,26 +984,26 @@ export const FLUENCY_PATH: PathUnit[] = [
 				]
 			}
 		],
-		socraticGoal: 'Test は vs が focus contrast, を direct object, と companion, に vs で location/means, and the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) on Unit 7 starter verbs in kana-only sentences. Do NOT test plain past (〜た), Ichidan/Godan terminology, or kanji yet.',
-		socraticConcepts: ['は topic vs が new focus', 'を direct object & と companion', 'で action venue & means vs に destination', 'Polite verb 4-way grid: 〜ます / 〜ません / 〜ました / 〜ませんでした'],
+		socraticGoal: 'Test は vs が focus contrast, を direct object, と companion, の possessive, に/へ destination vs で venue/means, and the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) on Unit 7 starter verbs in kana-only sentences. Do NOT test plain past (〜た), Ichidan/Godan terminology, or kanji yet.',
+		socraticConcepts: ['は topic vs が new focus', 'を direct object, と companion & の possessive', 'で action venue & means vs に/へ destination', 'Polite verb 4-way grid: 〜ます / 〜ません / 〜ました / 〜ませんでした'],
 		offlineQuestions: [
 			{
 				q: 'A learner writes 「がっこうに ほんを よみました」 ("I read a book at school"). Why is に wrong here, and how would you make the sentence negative ("I did not read a book at school")?',
 				probe: 'Reading is an action at a venue (で, not に), and polite past negative replaces 〜ました with 〜ませんでした.',
 				explain: 'Use で for action venue and 〜ませんでした for polite past negative: がっこうで ほんを よみませんでした.',
-				accept: [/で.*ませんでした|ませんでした.*で|で/i]
+				accept: [/で.*ませんでした|ませんでした.*で|de.*masendeshita|masendeshita.*de/i]
 			}
 		]
 	},
 	{
 		id: 'u8-first-kanji',
 		order: 8,
-		title: 'N5 Numbers, Time & First 16 Kanji',
+		title: 'N5 Numbers, Time & First 20 Kanji',
 		jp: '数・時間と基本漢字①',
 		stageLabel: 'Phase 3 · JLPT N5 Kanji',
 		pillars: ['kanji', 'vocab', 'grammar'],
 		estimatedMin: 9,
-		brief: 'Master Onyomi vs Kunyomi, N5 numbers, clock/calendar words, and your first 16 foundational kanji. Matching words in your reviews automatically upgrade from kana to kanji.',
+		brief: 'Master Onyomi vs Kunyomi, N5 numbers, clock/calendar/money readings, and your first 20 foundational kanji (一–万, 日, 月, 本, 時, 半, 円, 毎). Matching words in your reviews automatically upgrade from kana to kanji.',
 		keyPoint: 'Every kanji unlocked here automatically substitutes into your vocabulary reviews (e.g., にほん → 日本, ほん → 本).',
 		lessons: [
 			{
@@ -1019,7 +1037,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 			}
 		],
 		items: [
-			...pickKanji(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千', '万', '日', '月', '本']),
+			...pickKanji(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千', '万', '日', '月', '本', '時', '半', '円', '毎']),
 			{ id: 'v:ima', kind: 'choice', category: 'vocab', prompt: 'いま', kanjiPrompt: '今', requiredKanji: ['今'], answer: 'now', acceptedAnswers: ['now'], audioText: 'いま', distractors: ['today', 'tomorrow', 'yesterday', 'every day'] },
 			{ id: 'v:kyou', kind: 'choice', category: 'vocab', prompt: 'きょう', kanjiPrompt: '今日', requiredKanji: ['今', '日'], answer: 'today', acceptedAnswers: ['today'], audioText: 'きょう', distractors: ['tomorrow', 'yesterday', 'now', 'morning'] },
 			{ id: 'v:ashita', kind: 'choice', category: 'vocab', prompt: 'あした', kanjiPrompt: '明日', requiredKanji: ['明', '日'], answer: 'tomorrow', acceptedAnswers: ['tomorrow'], audioText: 'あした', distractors: ['today', 'yesterday', 'every day', 'night'] },
@@ -1149,11 +1167,12 @@ export const FLUENCY_PATH: PathUnit[] = [
 				title: 'Invitations & Desires: 〜ませんか / 〜ましょう / 〜たい',
 				pillar: 'grammar',
 				summary:
-					'Attach all three directly to the polite ます-stem: 〜ませんか politely invites ("Won’t you...?"), 〜ましょう suggests ("Let’s...!"), and 〜たいです expresses desire ("I want to...").',
+					'Attach all three directly to the polite ます-stem: 〜ませんか politely invites ("Won’t you...?"), 〜ましょう suggests ("Let’s...!"), and 〜たいです expresses desire ("I want to..."). Also note the particle for 会う (あう, to meet): mark the person you meet with に (ともだちに あいます).',
 				examples: [
 					{ jp: 'コーヒーを 飲みませんか。', reading: 'コーヒーを のみませんか', meaning: 'Won’t you drink coffee?', audio: 'コーヒーを のみませんか。' },
-					{ jp: 'いっしょに 行きましょう。', reading: 'いっしょに いきましょう', meaning: 'Let’s go together.', audio: 'いっしょに いきましょう。' },
-					{ jp: 'いえに かえりたいです。', reading: 'いえに かえりたいです', meaning: 'I want to return home.', audio: 'いえに かえりたいです。' }
+					{ jp: 'ともだちと 行きましょう。', reading: 'ともだちと いきましょう', meaning: 'Let’s go with a friend.', audio: 'ともだちと いきましょう。' },
+					{ jp: 'いえに かえりたいです。', reading: 'いえに かえりたいです', meaning: 'I want to return home.', audio: 'いえに かえりたいです。' },
+					{ jp: 'えきで ともだちに あいました。', reading: 'えきで ともだちに あいました', meaning: 'I met a friend at the station. (meet someone → に)', audio: 'えきで ともだちに あいました。' }
 				]
 			}
 		],
@@ -1179,30 +1198,30 @@ export const FLUENCY_PATH: PathUnit[] = [
 				distractors: ['かえます', 'かえるます', 'かえらます']
 			},
 			{
-				id: 'g:u9-past-neg',
+				id: 'g:u9-plain-past-iku',
 				kind: 'choice',
 				category: 'grammar',
-				prompt: 'How do you say "I did not go" (polite past negative of 行く)?',
-				subprompt: 'Polite 4-way verb grid.',
-				answer: '行きませんでした (いきませんでした)',
-				acceptedAnswers: ['行きませんでした (いきませんでした)'],
-				audioText: '',
+				prompt: 'What is the plain past (た-form) of 「行く (いく)」 ("went")?',
+				subprompt: 'Watch the famous く-verb exception.',
+				answer: '行った (いった)',
+				acceptedAnswers: ['行った (いった)'],
+				audioText: 'いった',
 				distractors: [
-					'行きません (いきません)',
-					'行きました (いきました)',
-					'行きなかったです (いきなかったです)'
+					'行いた (いいた)',
+					'行んだ (いんだ)',
+					'行きた (いきた)'
 				]
 			},
 			{
-				id: 'g:u9-copula-past',
+				id: 'g:u9-mashou',
 				kind: 'choice',
 				category: 'grammar',
-				prompt: 'Turn 「がくせいです」 into polite past ("was a student").',
-				subprompt: 'Copula past tense.',
-				answer: 'がくせいでした',
-				acceptedAnswers: ['がくせいでした'],
-				audioText: '',
-				distractors: ['がくせいしました', 'がくせいだったです', 'がくせいじゃありません']
+				prompt: 'How do you say "Let’s go!" using 〜ましょう?',
+				subprompt: 'Attach 〜ましょう to the ます-stem of 行く (いく).',
+				answer: '行きましょう (いきましょう)',
+				acceptedAnswers: ['行きましょう (いきましょう)'],
+				audioText: 'いきましょう',
+				distractors: ['行くましょう (いくましょう)', '行かましょう (いかましょう)', '行きたいです (いきたいです)']
 			},
 			{
 				id: 'g:u9-tai-form',
@@ -1275,34 +1294,36 @@ export const FLUENCY_PATH: PathUnit[] = [
 			},
 			{
 				id: 'u10-l2',
-				title: 'Four Essential て-Form Patterns',
+				title: 'Essential て-Form Patterns & Sequential Chaining',
 				pillar: 'grammar',
 				summary:
-					'Once you can make て-form, four everyday N5 structures unlock instantly: てください (polite request), ている (ongoing action OR resulting state), てもいいです (permission "may"), and てはいけません (prohibition "must not").',
+					'Once you can make て-form, five everyday N5 structures unlock instantly: てください (polite request), ている (ongoing action OR resulting state), てもいいです (permission "may"), てはいけません (prohibition "must not"), and sequential chaining ("do A, then do B": V1-て、V2).',
 				examples: [
 					{ jp: 'ここに 書(か)いてください。', reading: 'ここにかいてください', meaning: 'Please write here.', audio: 'ここにかいてください。' },
 					{ jp: 'いま 本を 読(よ)んでいます。', reading: 'いまほんをよんでいます', meaning: 'I am reading a book right now. (ongoing)', audio: 'いまほんをよんでいます。' },
-					{ jp: 'けっこんしています。', meaning: '(Someone) is married. (change-of-state result)', audio: 'けっこんしています。' },
+					{ jp: 'けっこんしています。', reading: 'けっこんする = to get married', meaning: '(Someone) is married. (change-of-state result)', audio: 'けっこんしています。' },
 					{ jp: 'ここで 食べてもいいですか。', reading: 'ここでたべてもいいですか', meaning: 'May I eat here?', audio: 'ここでたべてもいいですか。' },
-					{ jp: 'ここで 食べてはいけません。', reading: 'ここでたべてはいけません', meaning: 'You must not eat here.', audio: 'ここでたべてはいけません。' }
+					{ jp: 'ここで 食べてはいけません。', reading: 'ここでたべてはいけません', meaning: 'You must not eat here.', audio: 'ここでたべてはいけません。' },
+					{ jp: 'ろくじに おきて、パンを 食べます。', reading: 'おきる → おきて (sequential chaining)', meaning: 'I wake up at 6:00 and eat bread.', audio: 'ろくじに おきて、パンを たべます。' }
 				]
 			},
 			{
 				id: 'u10-l3',
-				title: 'い-Adjectives vs な-Adjectives',
+				title: 'い-Adjectives vs な-Adjectives (Conjugation & 〜くて Chaining)',
 				pillar: 'grammar',
 				summary:
-					'い-adjectives conjugate by dropping the final い: 高(たか)くない (not expensive), 高かった (was expensive), 高くなかった (was not expensive). な-adjectives conjugate just like nouns (静(しず)かじゃない / 静かでした / 静かじゃありませんでした) and add な before a noun (静かな こうえん).',
+					'い-adjectives conjugate by dropping the final い: 高(たか)くない (not expensive), 高かった (was expensive), 高くなかった (was not expensive). To chain two い-adjectives ("big and cheap"), replace final い with くて: 大きくて 安いです. な-adjectives conjugate just like nouns (しずかじゃない / しずかでした / しずかじゃありませんでした) and add な before a noun (しずかな こうえん).',
 				examples: [
 					{ jp: '高い → 高くない / 高かった', reading: 'たかい → たかくない / たかかった', meaning: 'expensive → not expensive / was expensive', audio: 'たかくない' },
-					{ jp: '静か → 静かじゃありませんでした', reading: 'しずか → しずかじゃありませんでした', meaning: 'quiet → was not quiet', audio: 'しずかじゃありませんでした' },
+					{ jp: '大きくて 安いです。', reading: 'おおきくて やすいです (い → くて)', meaning: 'It is big and cheap.', audio: 'おおきくて やすいです。' },
+					{ jp: 'しずか → しずかじゃありませんでした', reading: 'な-adjective', meaning: 'quiet → was not quiet', audio: 'しずかじゃありませんでした' },
 					{ jp: 'きれい → きれいじゃありませんでした', reading: 'な-adjective impostor!', meaning: 'was not clean/pretty', audio: 'きれいじゃありませんでした' }
 				],
 				watchOut: 'きれい (clean/pretty) and ゆうめい (famous) end in い, but they are な-adjectives! Never say きれくなかった — always use きれいじゃありませんでした.'
 			}
 		],
 		items: [
-			...pickKanji(['大', '小', '新', '古', '高', '安', '長', '白', '多', '少', '上', '下', '中', '外']),
+			...pickKanji(['大', '小', '新', '古', '高', '安', '長', '白', '多', '少', '上', '下', '中', '外', '右', '左']),
 			{ id: 'v:ookii', kind: 'choice', category: 'vocab', prompt: 'おおきい', kanjiPrompt: '大きい', requiredKanji: ['大'], answer: 'big, large', acceptedAnswers: ['big, large'], audioText: 'おおきい', distractors: ['small', 'new', 'tall, expensive', 'cheap'] },
 			{ id: 'v:chiisai', kind: 'choice', category: 'vocab', prompt: 'ちいさい', kanjiPrompt: '小さい', requiredKanji: ['小'], answer: 'small', acceptedAnswers: ['small'], audioText: 'ちいさい', distractors: ['big, large', 'old (things)', 'cheap', 'quiet'] },
 			{ id: 'v:atarashii', kind: 'choice', category: 'vocab', prompt: 'あたらしい', kanjiPrompt: '新しい', requiredKanji: ['新'], answer: 'new', acceptedAnswers: ['new'], audioText: 'あたらしい', distractors: ['old (things)', 'big, large', 'clean, pretty', 'hot'] },
@@ -1369,7 +1390,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				q: 'Why is きれい ("clean/pretty") a な-adjective even though it ends in い? How do you say "it was not clean" in polite Japanese?',
 				probe: 'Treat きれい like a noun/な-adjective: じゃありませんでした.',
 				explain: 'きれいじゃありませんでした (or きれいではありませんでした). Never きれくなかった!',
-				accept: [/じゃありませんでした|ではありませんでした|じゃなかった/i]
+				accept: [/じゃありませんでした|ではありませんでした|ja\s*arimasendeshita|dewa\s*arimasendeshita/i]
 			}
 		]
 	},
@@ -1397,13 +1418,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 			},
 			{
 				id: 'u11-l2',
-				title: 'Comparisons: A より B のほうが〜 & 一番 (いちばん)',
+				title: 'Comparisons: A より B のほうが〜 & いちばん (Most)',
 				pillar: 'grammar',
 				summary:
-					'To compare two things, put より after the benchmark ("than A") and のほうが after the winner ("B is more..."): A より B のほうが [Adj]. For superlatives ("the most / #1"), use 一番 (いちばん).',
+					'To compare two things, put より after the benchmark ("than A") and のほうが after the winner ("B is more..."): A より B のほうが [Adj]. For superlatives ("the most / #1"), use いちばん (一番).',
 				examples: [
 					{ jp: '車より 電車のほうが 安いです。', reading: 'くるまより でんしゃのほうが やすいです', meaning: 'Trains are cheaper than cars.', audio: 'くるまより でんしゃのほうが やすいです。' },
-					{ jp: 'りんごが 一番 すきです。', reading: 'りんごが いちばん すきです', meaning: 'I like apples the most.', audio: 'りんごが いちばん すきです。' }
+					{ jp: 'りんごが いちばん 安いです。', reading: 'りんごが いちばん やすいです', meaning: 'Apples are the cheapest.', audio: 'りんごが いちばん やすいです。' }
 				]
 			},
 			{
@@ -1415,13 +1436,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 				examples: [
 					{ jp: '日本語を 話すことが できます。', reading: 'にほんごを はなすことが できます', meaning: 'I can speak Japanese.', audio: 'にほんごを はなすことが できます。' },
 					{ jp: '食べるまえに / 食べたあとで', reading: 'たべるまえに / たべたあとで', meaning: 'before eating / after eating', audio: 'たべるまえに' },
-					{ jp: '本を 読んだり、音楽を 聞いたり します。', reading: 'ほんを よんだり、おんがくを きいたり します', meaning: 'I do things like read books and listen to music.', audio: 'ほんを よんだり、おんがくを きいたり します。' }
+					{ jp: '本を 読んだり、おんがくを 聞いたり します。', reading: 'ほんを よんだり、おんがくを きいたり します', meaning: 'I do things like read books and listen to music.', audio: 'ほんを よんだり、おんがくを きいたり します。' }
 				],
 				watchOut: 'The verb before まえに is ALWAYS dictionary form (even for past events!), and the verb before あとで is ALWAYS た-form (even for future events!).'
 			}
 		],
 		items: [
-			...pickKanji(['人', '子', '女', '男', '父', '母', '友', '先', '生', '学', '校', '語', '駅', '車', '電', '国']),
+			...pickKanji(['人', '子', '女', '男', '父', '母', '友', '先', '生', '学', '校', '語', '駅', '車', '電', '国', '休']),
 			{ id: 'v:mise', kind: 'choice', category: 'vocab', prompt: 'みせ', kanjiPrompt: '店', requiredKanji: ['店'], answer: 'shop, store', acceptedAnswers: ['shop, store'], audioText: 'みせ', distractors: ['work, job', 'electricity, light', 'apple', 'Japanese language'] },
 			{ id: 'v:ringo', kind: 'choice', category: 'vocab', prompt: 'りんご', answer: 'apple', acceptedAnswers: ['apple'], audioText: 'りんご', distractors: ['shop, store', 'a little', 'rest, day off', 'electricity, light'] },
 			{ id: 'v:sukoshi', kind: 'choice', category: 'vocab', prompt: 'すこし', kanjiPrompt: '少し', requiredKanji: ['少'], answer: 'a little', acceptedAnswers: ['a little'], audioText: 'すこし', distractors: ['always', 'after that', 'rest, day off', 'shop, store'] },
@@ -1486,16 +1507,31 @@ export const FLUENCY_PATH: PathUnit[] = [
 				acceptedAnswers: ['けど'],
 				audioText: '',
 				distractors: ['から', 'より', 'まえに']
+			},
+			{
+				id: 'g:u11-tari',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'How do you list representative actions ("I do things like read books and listen to music")?',
+				subprompt: 'V-たり V-たり する.',
+				answer: '本を 読んだり、おんがくを 聞いたり します',
+				acceptedAnswers: ['本を 読んだり、おんがくを 聞いたり します'],
+				audioText: 'ほんを よんだり、おんがくを きいたり します',
+				distractors: [
+					'本を 読むたり、おんがくを 聞くたり します',
+					'本を 読んで、おんがくを 聞きます',
+					'本を 読みたり、おんがくを 聞きたり します'
+				]
 			}
 		],
-		socraticGoal: 'Test N5 connectors (から reason, けど contrast), comparisons (AよりBのほうが〜, 一番), 〜ことができる, 〜たり〜たり, and まえに vs あとで tense rules.',
-		socraticConcepts: ['から (because) & けど (but)', 'AよりBのほうが〜 / 一番', '〜ことができる (can do)', 'V-る まえに vs V-た あとで', 'V-たり V-たり する'],
+		socraticGoal: 'Test N5 connectors (から reason, けど contrast), comparisons (AよりBのほうが〜, いちばん), 〜ことができる, 〜たり〜たり, and まえに vs あとで tense rules.',
+		socraticConcepts: ['から (because) & けど (but)', 'AよりBのほうが〜 / いちばん', '〜ことができる (can do)', 'V-る まえに vs V-た あとで', 'V-たり V-たり する'],
 		offlineQuestions: [
 			{
 				q: 'Translate "before eating" vs "after eating" using たべる, まえに, and あとで. Why does the verb tense change?',
 				probe: 'まえに always takes dictionary form; あとで always takes た-form.',
-				explain: 'たべるまえに (before eating) vs たべたあとで (after eating).',
-				accept: [/たべるまえに.*たべたあとで|たべたあとで.*たべるまえに/i]
+				explain: '食べるまえに / たべるまえに (before eating) vs 食べたあとで / たべたあとで (after eating).',
+				accept: [/(?:食べ|たべ)る\s*まえに.*(?:食べ|たべ)た\s*あとで|(?:食べ|たべ)た\s*あとで.*(?:食べ|たべ)る\s*まえに|taberu\s*mae\s*ni.*tabeta\s*ato\s*de/i]
 			}
 		]
 	},
@@ -1507,7 +1543,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 		stageLabel: 'Phase 4 · JLPT N5 Certification',
 		pillars: ['kanji', 'vocab', 'grammar', 'reading-listening'],
 		estimatedMin: 10,
-		brief: 'Synthesize your N5 vocabulary, 80+ N5 kanji, existence verbs (いる/ある), and complete N5 grammar for real-world short passages and audio listening comprehension.',
+		brief: 'Synthesize your N5 vocabulary, all 92 N5 kanji, existence verbs (いる/ある), and complete N5 grammar for real-world short passages and audio listening comprehension.',
 		keyPoint: 'Track omitted subjects from context and read/listen for verb endings first — negation and tense always live at the end of a Japanese sentence.',
 		lessons: [
 			{
@@ -1518,7 +1554,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 					'Both いる and ある mean "to exist / be located" and take static location に + subject が. Use いる (います) for living/animate beings (people, animals), and ある (あります) for non-living things, places, and events.',
 				examples: [
 					{ jp: '駅に 友だちが います。', reading: 'えきに ともだちが います', meaning: 'My friend is at the station. (animate → いる)', audio: 'えきに ともだちが います。' },
-					{ jp: 'ここに 新しい 店が あります。', reading: 'ここに あたらしい みせが あります', meaning: 'There is a new shop here. (inanimate → ある)', audio: 'ここに あたらしい みせが あります。' }
+					{ jp: 'ここに 新しい みせが あります。', reading: 'ここに あたらしい みせが あります', meaning: 'There is a new shop here. (inanimate → ある)', audio: 'ここに あたらしい みせが あります。' }
 				],
 				watchOut: 'Existence is static, NOT an action — always pair いる / ある with に (never で!).'
 			},
@@ -1529,13 +1565,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 				summary:
 					'Two habits unlock fast comprehension on JLPT N5 passages and audio: (1) Carry the topic (は) across sentences when subjects are omitted ("zero pronouns"); (2) Wait for the final verb ending before locking in meaning, because tense (ました) and negation (ません) always arrive last.',
 				examples: [
-					{ jp: '昨日 駅で 友だちに あいました。それから いっしょに コーヒーを 飲みました。', reading: 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。', meaning: 'Yesterday I met a friend at the station. After that, (we) drank coffee together.', audio: 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。' },
-					{ jp: '昨日 雨が ふりましたから、こうえんへ 行きませんでした。', reading: 'きのう あめが ふりましたから、こうえんへ いきませんでした。', meaning: 'Because it rained yesterday, I did NOT go to the park.', audio: 'きのう あめが ふりましたから、こうえんへ いきませんでした。' }
+					{ jp: 'きのう 駅で 友だちに あいました。それから いっしょに コーヒーを 飲みました。', reading: 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。', meaning: 'Yesterday I met a friend at the station. After that, (we) drank coffee together.', audio: 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。' },
+					{ jp: 'きのう 雨が ふりましたから、こうえんへ 行きませんでした。', reading: 'きのう あめが ふりましたから、こうえんへ いきませんでした。', meaning: 'Because it rained yesterday, I did NOT go to the park.', audio: 'きのう あめが ふりましたから、こうえんへ いきませんでした。' }
 				]
 			}
 		],
 		items: [
-			...pickKanji(['山', '川', '水', '火', '木', '金', '土', '天', '空', '雨', '花', '東', '西', '南', '北', '時', '分', '半', '年', '今', '前', '後', '週', '毎', '午', '円']),
+			...pickKanji(['山', '川', '水', '火', '木', '金', '土', '天', '空', '雨', '花', '東', '西', '南', '北', '分', '年', '今', '前', '後', '週', '午', '目', '口', '手']),
 			{ id: 'v:ame', kind: 'choice', category: 'vocab', prompt: 'あめ', kanjiPrompt: '雨', requiredKanji: ['雨'], answer: 'rain', acceptedAnswers: ['rain'], audioText: 'あめ', distractors: ['weather', 'river', 'mountain', 'flower'] },
 			{ id: 'v:furu', kind: 'choice', category: 'vocab', prompt: 'ふる', kanjiPrompt: '降る', requiredKanji: ['降'], answer: 'to fall (rain/snow)', acceptedAnswers: ['to fall (rain/snow)'], audioText: 'ふる', distractors: ['rain', 'weather', 'to meet', 'to turn off'] },
 			{ id: 'v:tenki', kind: 'choice', category: 'vocab', prompt: 'てんき', kanjiPrompt: '天気', requiredKanji: ['天', '気'], answer: 'weather', acceptedAnswers: ['weather'], audioText: 'てんき', distractors: ['rain', 'electricity, light', 'mountain', 'sea, ocean'] },
@@ -1559,7 +1595,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				id: 'g:u12-aru-ni',
 				kind: 'choice',
 				category: 'grammar',
-				prompt: 'Choose the right location particle: 「ここ (　) 新しい 店が あります」 ("There is a new shop here").',
+				prompt: 'Choose the right location particle: 「ここ (　) 新しい みせが あります」 ("There is a new shop here").',
 				subprompt: 'Existence (いる / ある) is static.',
 				answer: 'に',
 				acceptedAnswers: ['に'],
@@ -1570,7 +1606,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				id: 'g:u12-verb-final',
 				kind: 'choice',
 				category: 'grammar',
-				prompt: 'In 「昨日 雨が ふりましたから、こうえんへ 行きませんでした」, did the speaker go to the park?',
+				prompt: 'In 「きのう 雨が ふりましたから、こうえんへ 行きませんでした」, did the speaker go to the park?',
 				subprompt: 'Always check the sentence-final verb ending.',
 				answer: 'No — 行きませんでした is past negative',
 				acceptedAnswers: ['No — 行きませんでした is past negative'],
@@ -1599,14 +1635,19 @@ export function getUnitById(id: string): PathUnit {
 	return FLUENCY_PATH.find((u) => u.id === id) ?? FLUENCY_PATH[0];
 }
 
+let cachedPathItemsMap: Map<string, PathItem> | null = null;
+
 export function getAllPathItemsMap(): Map<string, PathItem> {
-	const map = new Map<string, PathItem>();
-	for (const unit of FLUENCY_PATH) {
-		for (const item of unit.items) {
-			map.set(item.id, item);
+	if (!cachedPathItemsMap) {
+		const map = new Map<string, PathItem>();
+		for (const unit of FLUENCY_PATH) {
+			for (const item of unit.items) {
+				map.set(item.id, item);
+			}
 		}
+		cachedPathItemsMap = map;
 	}
-	return map;
+	return cachedPathItemsMap;
 }
 
 export function getAllGrammarItems(): PathItem[] {

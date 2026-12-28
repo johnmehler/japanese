@@ -1,7 +1,4 @@
-import { generateText } from 'ai';
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { json } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
 import { FLUENCY_PATH, type PathItem } from '$lib/data/path';
 import { getKana } from '$lib/data/kana';
@@ -11,14 +8,12 @@ import {
 	normalizeLearnerProfile,
 	type LearnerKnowledgeProfile
 } from '$lib/learnerProfile';
+import { generateTutorTextOnce } from '$lib/server/aiModel';
 import {
 	buildNoPastTenseConstraintForProfile,
 	filterMistakesForProfile,
 	sanitizeSocraticBriefForProfile
 } from '$lib/server/scopeGuard';
-
-const DIRECT_GOOGLE_MODEL = 'gemini-3.8-flash';
-const GATEWAY_FALLBACK_MODEL = 'google/gemini-2.5-flash-lite';
 
 interface WeakSummary {
 	key: string;
@@ -62,8 +57,9 @@ function buildKanaPathItem(char: string): PathItem | null {
 		tsu: ['tu'],
 		fu: ['hu'],
 		wo: ['o'],
+		n: ['nn'],
 		ji: ['zi', 'di'],
-		zu: ['du']
+		zu: ['du', 'dzu']
 	};
 	return {
 		id: `weak-kana:${found.char}`,
@@ -78,6 +74,12 @@ function buildKanaPathItem(char: string): PathItem | null {
 }
 
 function buildVocabPathItem(vocabId: string): PathItem | null {
+	// Match both Path vocab IDs (v:watashi) and N5/N4 CSV IDs
+	const pathVocab = FLUENCY_PATH.flatMap((u) => u.items).find(
+		(it) => it.category === 'vocab' && it.id === vocabId
+	);
+	if (pathVocab) return pathVocab;
+
 	const all = [...n5Vocab, ...n4Vocab];
 	const found = all.find((v) => v.id === vocabId);
 	if (!found) return null;
@@ -99,14 +101,19 @@ function buildVocabPathItem(vocabId: string): PathItem | null {
 	};
 }
 
-function buildLocalFallbackPlan(body: NextLessonRequest): AdaptiveLessonPlan {
-	const unit = FLUENCY_PATH[body.currentUnitIndex] ?? FLUENCY_PATH[0];
-	const knownSet = new Set(body.knownKeys ?? []);
+function buildLocalFallbackPlan(
+	unitIndex: number,
+	weakKana: WeakSummary[],
+	weakVocab: WeakSummary[],
+	knownKeys: string[]
+): AdaptiveLessonPlan {
+	const unit = FLUENCY_PATH[unitIndex] ?? FLUENCY_PATH[0];
+	const knownSet = new Set(knownKeys);
 
 	const reviewItems: PathItem[] = [];
 	const seenPrompts = new Set<string>();
 
-	for (const wk of (body.weakKana ?? []).slice(0, 5)) {
+	for (const wk of weakKana.slice(0, 5)) {
 		const ch = wk.key.replace(/^kana:/, '');
 		const item = buildKanaPathItem(ch);
 		if (item && !seenPrompts.has(item.prompt)) {
@@ -115,16 +122,18 @@ function buildLocalFallbackPlan(body: NextLessonRequest): AdaptiveLessonPlan {
 		}
 	}
 
-	for (const wv of (body.weakVocab ?? []).slice(0, 5)) {
-		const id = wv.key.replace(/^vocab:/, '');
-		const item = buildVocabPathItem(id);
-		if (item && !seenPrompts.has(item.prompt)) {
-			seenPrompts.add(item.prompt);
-			reviewItems.push(item);
+	// Never inject vocabulary flashcards during the Units 1–5 Kana Phase
+	if (unit.order >= 6) {
+		for (const wv of weakVocab.slice(0, 5)) {
+			const id = wv.key.replace(/^vocab:/, '');
+			const item = buildVocabPathItem(id);
+			if (item && !seenPrompts.has(item.prompt)) {
+				seenPrompts.add(item.prompt);
+				reviewItems.push(item);
+			}
 		}
 	}
 
-	// Filter out unit items the user already manually marked Known ✓
 	const unmasteredUnitItems = unit.items.filter((it) => {
 		const mKey = it.category === 'kana' ? `kana:${it.prompt}` : `${it.category}:${it.id}`;
 		return !knownSet.has(mKey) && !seenPrompts.has(it.prompt);
@@ -132,11 +141,11 @@ function buildLocalFallbackPlan(body: NextLessonRequest): AdaptiveLessonPlan {
 	const newItems = unmasteredUnitItems.length > 0 ? unmasteredUnitItems : unit.items;
 
 	const weakSummaryParts: string[] = [];
-	if (body.weakKana.length > 0) {
-		weakSummaryParts.push(`${Math.min(5, body.weakKana.length)} stubborn kana`);
+	if (weakKana.length > 0) {
+		weakSummaryParts.push(`${Math.min(5, weakKana.length)} stubborn kana`);
 	}
-	if (body.weakVocab.length > 0) {
-		weakSummaryParts.push(`${Math.min(5, body.weakVocab.length)} missed vocab words`);
+	if (unit.order >= 6 && weakVocab.length > 0) {
+		weakSummaryParts.push(`${Math.min(5, weakVocab.length)} missed vocab words`);
 	}
 
 	const teacherNote =
@@ -157,35 +166,45 @@ function buildLocalFallbackPlan(body: NextLessonRequest): AdaptiveLessonPlan {
 }
 
 export const POST: RequestHandler = async ({ request }) => {
-	let body: NextLessonRequest;
+	let body: Partial<NextLessonRequest>;
 	try {
-		body = (await request.json()) as NextLessonRequest;
+		body = (await request.json()) as Partial<NextLessonRequest>;
 	} catch {
 		return json({ error: 'Invalid JSON request.' }, { status: 400 });
 	}
 
-	const fallback = buildLocalFallbackPlan(body);
-	const unit = FLUENCY_PATH[body.currentUnitIndex] ?? FLUENCY_PATH[0];
+	const unitIndex =
+		typeof body.currentUnitIndex === 'number' && Number.isFinite(body.currentUnitIndex)
+			? Math.max(0, Math.min(FLUENCY_PATH.length - 1, Math.floor(body.currentUnitIndex)))
+			: 0;
+	const completedUnitIds = Array.isArray(body.completedUnitIds) ? body.completedUnitIds : [];
+	const weakKana = Array.isArray(body.weakKana) ? body.weakKana : [];
+	const weakVocab = Array.isArray(body.weakVocab) ? body.weakVocab : [];
+	const knownKeys = Array.isArray(body.knownKeys) ? body.knownKeys : [];
+	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
+
+	const fallback = buildLocalFallbackPlan(unitIndex, weakKana, weakVocab, knownKeys);
+	const unit = FLUENCY_PATH[unitIndex] ?? FLUENCY_PATH[0];
 
 	const profile = normalizeLearnerProfile(body.learnerProfile, {
 		unitOrder: unit.order,
-		completedUnitIds: body.completedUnitIds,
-		unlockedKanji: body.unlockedKanji,
+		completedUnitIds,
+		unlockedKanji,
 		includeCurrentUnit: true,
 		maxUnitOrder: unit.order
 	});
 
 	const weakKanaText =
-		body.weakKana.length > 0
-			? body.weakKana
+		weakKana.length > 0
+			? weakKana
 					.slice(0, 10)
 					.map((w) => `${w.label} (${w.answer}, ✓${w.correct}/✗${w.wrong})`)
 					.join(', ')
 			: 'None';
 
 	const weakVocabText =
-		body.weakVocab.length > 0
-			? body.weakVocab
+		unit.order >= 6 && weakVocab.length > 0
+			? weakVocab
 					.slice(0, 10)
 					.map((w) => `${w.label} (${w.answer}, ✓${w.correct}/✗${w.wrong})`)
 					.join(', ')
@@ -202,7 +221,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
 		mode: 'planner',
-		unitOrder: unit.order
+		unitOrder: unit.order,
+		allowKanji: unit.order >= 8
 	});
 	const noPastRule = buildNoPastTenseConstraintForProfile(profile, { unitOrder: unit.order });
 
@@ -212,11 +232,11 @@ Learner Profile:
 - Next unit on pathway: Unit ${unit.order} — ${unit.title}
 - Unit concept lessons taught in this unit: ${unit.lessons.map((l) => l.title).join(' | ')}
 - Unit goal: ${unit.socraticGoal}
-- Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
+- Recently mastered units: ${completedUnitIds.length} of ${FLUENCY_PATH.length}
 - Repeat / chronic mistakes (top priority to eliminate): ${chronicText}
 - Weak / not-sticking kana: ${weakKanaText}
 - Weak / missed vocab: ${unit.order >= 6 ? weakVocabText : 'Ignore vocab until Unit 6 (kana phase)'}
-- Already marked Known: ${body.knownKeys.length} items
+- Already marked Known: ${knownKeys.length} items
 
 ${guidelinesBlock}
 ${noPastRule}
@@ -229,21 +249,10 @@ Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 }`;
 
 	try {
-		const googleKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-		const model = googleKey
-			? createGoogleGenerativeAI({ apiKey: googleKey })(
-					env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL
-				)
-			: GATEWAY_FALLBACK_MODEL;
-
-		const { text } = await generateText({
-			model,
+		const { text } = await generateTutorTextOnce({
 			prompt,
 			temperature: 0.3,
-			maxOutputTokens: 220,
-			providerOptions: googleKey
-				? { google: { thinkingConfig: { thinkingLevel: 'low' } } }
-				: { google: { thinkingConfig: { thinkingBudget: 0 } } }
+			maxOutputTokens: 700
 		});
 
 		const cleaned = text.replace(/```json|```/g, '').trim();
@@ -253,11 +262,18 @@ Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 			socraticBrief?: string;
 		};
 
-		const safeSocraticBrief = sanitizeSocraticBriefForProfile(parsed.socraticBrief, profile);
+		const safeSocraticBrief = sanitizeSocraticBriefForProfile(parsed.socraticBrief, profile, {
+			unitOrder: unit.order,
+			allowKanji: unit.order >= 8
+		});
+		const safeTeacherNote = sanitizeSocraticBriefForProfile(parsed.teacherNote, profile, {
+			unitOrder: unit.order,
+			allowKanji: unit.order >= 8
+		});
 		const plan: AdaptiveLessonPlan = {
 			...fallback,
 			title: parsed.title?.trim() || fallback.title,
-			teacherNote: parsed.teacherNote?.trim() || fallback.teacherNote,
+			teacherNote: safeTeacherNote || fallback.teacherNote,
 			socraticBrief: safeSocraticBrief || fallback.socraticBrief,
 			generatedBy: 'ai-teacher'
 		};

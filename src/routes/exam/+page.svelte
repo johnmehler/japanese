@@ -35,7 +35,6 @@
 		type MistakeEntry
 	} from '$lib/masteryStore';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
-	import { loadSocraticState } from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
@@ -81,6 +80,15 @@
 	let streamingText = $state('');
 	let chatScrollEl = $state<HTMLDivElement | null>(null);
 	let socraticInputEl = $state<KanaInput | null>(null);
+	let audioTimer: ReturnType<typeof setTimeout> | null = null;
+	let examinerAbort: AbortController | null = null;
+
+	function clearAudioTimer() {
+		if (audioTimer) {
+			clearTimeout(audioTimer);
+			audioTimer = null;
+		}
+	}
 
 	// Final graded report
 	let finalAttempt = $state<AssessmentAttempt | null>(null);
@@ -113,17 +121,6 @@
 		mastery = loadMasteryMap();
 		mistakeLog = loadMistakeLog();
 
-		const reviewDate = $page.url.searchParams.get('review');
-		if (reviewDate) {
-			const match =
-				transcript.attempts.find((a) => String(a.date) === reviewDate) ??
-				Object.values(transcript.bestByAssessment).find((a) => String(a.date) === reviewDate);
-			if (match) {
-				openAttemptReview(match);
-				return;
-			}
-		}
-
 		const onSyncUpdate = () => {
 			if (phase === 'overview') {
 				progress = loadPathProgress();
@@ -134,9 +131,19 @@
 		};
 		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 
-		const startId = $page.url.searchParams.get('id');
-		if (startId && SYLLABUS_ASSESSMENTS.some((a) => a.id === startId)) {
-			startAssessment(getAssessmentById(startId));
+		const reviewDate = $page.url.searchParams.get('review');
+		if (reviewDate) {
+			const match =
+				transcript.attempts.find((a) => String(a.date) === reviewDate) ??
+				Object.values(transcript.bestByAssessment).find((a) => String(a.date) === reviewDate);
+			if (match) {
+				openAttemptReview(match);
+			}
+		} else {
+			const startId = $page.url.searchParams.get('id');
+			if (startId && SYLLABUS_ASSESSMENTS.some((a) => a.id === startId)) {
+				startAssessment(getAssessmentById(startId));
+			}
 		}
 
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
@@ -144,6 +151,8 @@
 
 	function openAttemptReview(att: AssessmentAttempt) {
 		stopTimer();
+		clearAudioTimer();
+		examinerAbort?.abort();
 		activeDef = getAssessmentById(att.assessmentId);
 		finalAttempt = att;
 		reviewFilter = 'all';
@@ -152,6 +161,8 @@
 
 	onDestroy(() => {
 		stopTimer();
+		clearAudioTimer();
+		examinerAbort?.abort();
 	});
 
 	function startTimer() {
@@ -197,11 +208,15 @@
 	}
 
 	function prepareQuestion(idx: number) {
+		clearAudioTimer();
 		const item = questions[idx];
 		if (!item) return;
 		typedAnswer = '';
 		if (item.audioOnly) {
-			setTimeout(() => speakJapanese(item.audioText), 150);
+			const clip = item.audioText;
+			audioTimer = setTimeout(() => {
+				if (phase === 'written') speakJapanese(clip);
+			}, 150);
 		}
 		if (item.kind === 'choice') {
 			const pool = (item.distractors ?? []).filter((d) => d !== item.answer);
@@ -237,9 +252,12 @@
 			currentQ.category === 'kana' ? `kana:${currentQ.prompt}` : `${currentQ.category}:${currentQ.id}`;
 		mastery = recordAttempt(mastery, key, ok);
 		if (!ok) {
+			const readableLabel = currentQ.questionLabel
+				? `${currentQ.questionLabel}${currentQ.audioText ? ` (${currentQ.audioText})` : ''}`
+				: currentQ.prompt;
 			mistakeLog = logMistake(mistakeLog, {
 				key,
-				label: currentQ.prompt,
+				label: readableLabel,
 				expected: currentQ.answer,
 				category: currentQ.category === 'grammar' ? 'concept' : currentQ.category,
 				wrongInput: answerText,
@@ -329,6 +347,11 @@
 	}
 
 	async function streamExaminer(history: ChatMsg[]) {
+		examinerAbort?.abort();
+		const controller = new AbortController();
+		examinerAbort = controller;
+		const targetAssessmentId = activeDef.id;
+
 		isStreaming = true;
 		streamingText = '';
 
@@ -336,21 +359,27 @@
 			const writtenMissed = writtenResults
 				.filter((r) => !r.correct)
 				.map((r) => ({
-					prompt: r.item.prompt,
+					prompt: r.item.questionLabel
+						? `${r.item.questionLabel} (${r.item.audioText || r.item.prompt})`
+						: r.item.prompt,
 					answer: r.item.answer,
 					wrongInput: r.userAnswer
 				}));
 
+			const isChallengeEarly = !isAssessmentUnlocked(activeDef, progress);
+			// Formal exams follow official Path syllabus + actual studied progress (not /tutor custom overrides)
 			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
+				includeUnitOrder: isChallengeEarly ? activeDef.unlockAfterUnitOrder : undefined,
 				maxUnitOrder: activeDef.unlockAfterUnitOrder,
-				overrides: loadSocraticState().knowledgeOverrides
+				assumePrerequisitesForInclude: isChallengeEarly
 			});
 
 			const res = await fetch(`${base}/api/exam`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
-					assessmentId: activeDef.id,
+					assessmentId: targetAssessmentId,
 					messages: history.map((m) => ({ role: m.role, content: m.content })),
 					writtenMissed,
 					unlockedKanji: [...unlockedKanji],
@@ -367,6 +396,7 @@
 			while (true) {
 				const { value, done } = await reader.read();
 				if (done) break;
+				if (controller.signal.aborted) return;
 				full += decoder.decode(value, { stream: true });
 				streamingText = full
 					.replace(/<(?:exam_grade|mistake)>[\s\S]*?<\/(?:exam_grade|mistake)>/g, '')
@@ -374,6 +404,8 @@
 					.trim();
 				await scrollChat();
 			}
+
+			if (controller.signal.aborted || activeDef.id !== targetAssessmentId || phase !== 'socratic') return;
 
 			const { clean, grade, mistakes } = parseExaminerOutput(full);
 			for (const m of mistakes) {
@@ -398,14 +430,17 @@
 				finalizeExam(grade.score, grade.critique, false);
 			}
 		} catch {
+			if (controller.signal.aborted) return;
 			// Fallback: grade purely on Section I written score if AI examiner is unreachable
 			finalizeExam(null, 'Oral defense unavailable — graded on Section I written score.');
 		} finally {
-			isStreaming = false;
-			streamingText = '';
-			await scrollChat();
-			if (!finalAttempt) {
-				socraticInputEl?.focus();
+			if (examinerAbort === controller) {
+				isStreaming = false;
+				streamingText = '';
+				await scrollChat();
+				if (!finalAttempt) {
+					socraticInputEl?.focus();
+				}
 			}
 		}
 	}
@@ -466,7 +501,7 @@
 	}
 
 	function handleWrittenKey(e: KeyboardEvent) {
-		if (phase !== 'written' || !currentQ) return;
+		if (phase !== 'written' || !currentQ || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
 		if (currentQ.kind === 'choice') {
 			const idx = Number(e.key) - 1;
 			if (idx >= 0 && idx < choices.length) {
@@ -1479,17 +1514,6 @@
 		align-items: flex-end;
 	}
 
-	.type-form input {
-		flex: 1;
-		padding: 0.8rem 1rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 1.2rem;
-		text-align: center;
-	}
-
 	.choice-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
@@ -1598,17 +1622,6 @@
 		display: flex;
 		gap: 0.65rem;
 		align-items: flex-end;
-	}
-
-	.oral-composer textarea {
-		flex: 1;
-		resize: none;
-		padding: 0.75rem 0.95rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 1.08rem;
 	}
 
 	.oral-complete-banner {

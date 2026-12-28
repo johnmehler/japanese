@@ -27,7 +27,8 @@
 	let inputEl = $state<HTMLInputElement | null>(null);
 	let textareaEl = $state<HTMLTextAreaElement | null>(null);
 
-	const radioGroupName = `ime-mode-${Math.random().toString(36).slice(2, 9)}`;
+	const uid = $props.id();
+	const radioGroupName = `ime-mode-${uid}`;
 
 	export function focus() {
 		if (multiline) {
@@ -37,26 +38,38 @@
 		}
 	}
 
-	function setMode(next: InputMode) {
+	function setMode(next: InputMode, focusInput = false) {
 		mode = next;
-		tick().then(() => focus());
+		if (focusInput) {
+			tick().then(() => focus());
+		}
 	}
 
-	async function handleInput(e: Event) {
+	function flushTrailingN(): void {
+		if (mode === 'en') return;
+		const trailing = mode === 'katakana' ? 'ン' : 'ん';
+		const nextVal = value.replace(/([\u3040-\u30ff])n$/i, `$1${trailing}`);
+		if (nextVal !== value) {
+			value = nextVal;
+		}
+	}
+
+	function handleInput(e: Event) {
+		const inputEvent = e as InputEvent;
 		const target = e.currentTarget as HTMLInputElement | HTMLTextAreaElement;
 		const raw = target.value;
-		const selStart = target.selectionStart ?? raw.length;
 
-		if (mode === 'en') {
+		// Never interfere while a native OS Japanese/CJK IME composition is active
+		if (inputEvent.isComposing || mode === 'en') {
 			value = raw;
 			return;
 		}
 
+		const selStart = target.selectionStart ?? raw.length;
 		const result = applyKanaImeAtCursor(raw, selStart, mode);
 		value = result.value;
 		if (result.value !== raw) {
 			target.value = result.value;
-			await tick();
 			try {
 				target.setSelectionRange(result.cursor, result.cursor);
 			} catch {
@@ -66,28 +79,34 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		// Ignore key events during native OS IME composition (e.g. pressing Enter to commit kanji)
+		if (e.isComposing || e.keyCode === 229) return;
+
 		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			if (e.key === '1') {
 				e.preventDefault();
-				setMode('en');
+				setMode('en', true);
 				return;
 			}
 			if (e.key === '2') {
 				e.preventDefault();
-				setMode('hiragana');
+				setMode('hiragana', true);
 				return;
 			}
 			if (e.key === '3') {
 				e.preventDefault();
-				setMode('katakana');
+				setMode('katakana', true);
 				return;
 			}
 		}
 
-		if (multiline && e.key === 'Enter' && !e.shiftKey && onsubmit) {
-			e.preventDefault();
-			onsubmit();
-			return;
+		if (e.key === 'Enter' && !e.shiftKey) {
+			flushTrailingN();
+			if (multiline && onsubmit) {
+				e.preventDefault();
+				onsubmit();
+				return;
+			}
 		}
 
 		onkeydown?.(e);
@@ -112,7 +131,8 @@
 					name={radioGroupName}
 					value="en"
 					checked={mode === 'en'}
-					onchange={() => setMode('en')}
+					onchange={() => setMode('en', false)}
+					onclick={() => tick().then(() => focus())}
 					{disabled}
 				/>
 				<span>EN</span>
@@ -123,7 +143,8 @@
 					name={radioGroupName}
 					value="hiragana"
 					checked={mode === 'hiragana'}
-					onchange={() => setMode('hiragana')}
+					onchange={() => setMode('hiragana', false)}
+					onclick={() => tick().then(() => focus())}
 					{disabled}
 				/>
 				<span>あ</span>
@@ -134,7 +155,8 @@
 					name={radioGroupName}
 					value="katakana"
 					checked={mode === 'katakana'}
-					onchange={() => setMode('katakana')}
+					onchange={() => setMode('katakana', false)}
+					onclick={() => tick().then(() => focus())}
 					{disabled}
 				/>
 				<span>ア</span>
@@ -156,6 +178,7 @@
 			{value}
 			oninput={handleInput}
 			onkeydown={handleKeydown}
+			onblur={flushTrailingN}
 			placeholder={activePlaceholder}
 			{rows}
 			{disabled}
@@ -171,6 +194,7 @@
 			{value}
 			oninput={handleInput}
 			onkeydown={handleKeydown}
+			onblur={flushTrailingN}
 			placeholder={activePlaceholder}
 			{disabled}
 			autocomplete="off"
@@ -221,6 +245,11 @@
 		cursor: pointer;
 		user-select: none;
 		transition: background 0.14s ease, color 0.14s ease;
+	}
+
+	.ime-radio:has(input:focus-visible) {
+		outline: 2px solid var(--indigo);
+		outline-offset: 2px;
 	}
 
 	.ime-radio input {

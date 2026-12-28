@@ -23,7 +23,6 @@ interface ChatPayload {
 	targetLevel: 4 | 5;
 	difficulty: 'easier' | 'standard' | 'harder';
 	notes: string[];
-	customGatewayKey?: string;
 	completedUnitIds?: string[];
 	currentPathUnitOrder?: number;
 	unlockedKanji?: string[];
@@ -60,22 +59,40 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const teachable = getStageTeachableCapabilities(stage.id, profile.overrides);
 	const stageTeachesPastTense =
-		stage.id === 'verbs-conjugation' &&
+		(stage.id === 'verbs-conjugation' ||
+			stage.id === 'vocab-context' ||
+			stage.id === 'reading-nuance') &&
 		(teachable.includes('politeVerbsPast') || teachable.includes('verbClassesPlain'));
+	const stageTeachesPlainPast =
+		(stage.id === 'verbs-conjugation' || stage.id === 'reading-nuance') &&
+		teachable.includes('verbClassesPlain');
 	const stageTeachesTeForm =
-		stage.id === 'verbs-conjugation' && teachable.includes('teFormAdjectives');
+		(stage.id === 'verbs-conjugation' || stage.id === 'reading-nuance') &&
+		teachable.includes('teFormAdjectives');
 	const stageTeachesAdjectives =
-		stage.id === 'verbs-conjugation' && teachable.includes('teFormAdjectives');
+		(stage.id === 'verbs-conjugation' ||
+			stage.id === 'vocab-context' ||
+			stage.id === 'reading-nuance') &&
+		teachable.includes('teFormAdjectives');
+	const stageTeachesVerbs =
+		stage.id === 'particles-syntax' ||
+		stage.id === 'verbs-conjugation' ||
+		stage.id === 'vocab-context' ||
+		stage.id === 'reading-nuance';
 
 	const scopeGuard = buildScopeGuardConfig(profile, {
 		allowKanji: stage.id === 'kanji-radicals',
 		stageTeachesPastTense,
+		stageTeachesPlainPast,
 		stageTeachesTeForm,
-		stageTeachesAdjectives
+		stageTeachesAdjectives,
+		stageTeachesVerbs
 	});
 
 	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
-		stageTeachesPastTense
+		stageTeachesPastTense,
+		stageTeachesPlainPast,
+		stageTeachesVerbs
 	});
 
 	const rawNotes = Array.isArray(body.notes) ? body.notes : [];
@@ -111,8 +128,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (messages.length === 0) {
 		const openingReminder = stageTeachesPastTense
-			? ' (Check the Learner Knowledge Guidelines — teach any unlearned verb/conjugation rule briefly FIRST before quizzing it.)'
-			: buildOpeningScopeReminder(profile);
+			? ' (Check the Learner Knowledge Guidelines — teach any unlearned concept briefly FIRST before quizzing it.)'
+			: buildOpeningScopeReminder(profile, undefined, { stageTeachesVerbs });
 		messages.push({
 			role: 'user',
 			content: `Begin my Socratic tutoring session for "${stage.title}". Start with the diagnostic placement per the Socratic Tutor protocol.${openingReminder}`
@@ -124,7 +141,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			system,
 			messages,
 			temperature: 0.45,
-			maxOutputTokens: 450,
+			maxOutputTokens: 1200,
 			scopeGuard
 		});
 	} catch (err) {

@@ -23,7 +23,11 @@ function loadStates(prefix: string): Record<string, CardState> {
 
 function saveStates(prefix: string, states: Record<string, CardState>) {
 	if (typeof localStorage === 'undefined') return;
-	localStorage.setItem(`srs:${prefix}`, JSON.stringify(states));
+	try {
+		localStorage.setItem(`srs:${prefix}`, JSON.stringify(states));
+	} catch {
+		// ignore quota errors
+	}
 	notifyStoreChanged(srsPrefixToStoreKey(prefix), states);
 }
 
@@ -33,28 +37,28 @@ function makeDefault(id: string): CardState {
 		easeFactor: DEFAULT_EASE,
 		interval: 0,
 		repetitions: 0,
-		dueDate: Date.now(),
+		dueDate: Date.now()
 	};
 }
 
 /**
  * SM-2 algorithm update.
- * quality: 0-5 (0-3 = incorrect, 4-5 = correct)
- * Returns updated state.
+ * quality: 0-5 (0-2 = incorrect -> immediately due again, 3-5 = correct -> spaced out)
  */
 export function updateCard(state: CardState, quality: number): CardState {
 	let { easeFactor, interval, repetitions } = state;
+	const now = Date.now();
 
 	if (quality < 3) {
 		repetitions = 0;
-		interval = 1;
+		interval = 0;
 	} else {
 		if (repetitions === 0) {
 			interval = 1;
 		} else if (repetitions === 1) {
 			interval = 6;
 		} else {
-			interval = Math.round(interval * easeFactor);
+			interval = Math.max(1, Math.round(interval * easeFactor));
 		}
 		repetitions += 1;
 	}
@@ -69,7 +73,7 @@ export function updateCard(state: CardState, quality: number): CardState {
 		easeFactor,
 		interval,
 		repetitions,
-		dueDate: Date.now() + interval * DAY_MS,
+		dueDate: quality < 3 ? now : now + interval * DAY_MS
 	};
 }
 
@@ -82,8 +86,16 @@ export class SRSDeck {
 		this.states = loadStates(prefix);
 	}
 
+	reload(): void {
+		this.states = loadStates(this.prefix);
+	}
+
 	getState(id: string): CardState {
 		return this.states[id] ?? makeDefault(id);
+	}
+
+	hasReviewed(id: string): boolean {
+		return Boolean(this.states[id]);
 	}
 
 	isDue(id: string): boolean {

@@ -12,6 +12,7 @@
 		subscribeSyncStatus,
 		type SyncSnapshot
 	} from '$lib/cloudSync';
+	import { FLUENCY_PATH } from '$lib/data/path';
 
 	let { data } = $props();
 	let supabase = $derived(data.supabase);
@@ -38,6 +39,12 @@
 	function refreshSummary() {
 		localSummary = getLocalDataSummary();
 	}
+
+	$effect(() => {
+		if (user && syncSnap.status === 'synced' && statusMsg?.includes('syncing')) {
+			statusMsg = null;
+		}
+	});
 
 	onMount(() => {
 		refreshSummary();
@@ -222,7 +229,7 @@
 			<div class="sync-summary-grid">
 				<div class="sum-box">
 					<span class="sum-label">Units Mastered</span>
-					<strong>{localSummary.masteredUnits} / 12</strong>
+					<strong>{localSummary.masteredUnits} / {FLUENCY_PATH.length}</strong>
 				</div>
 				<div class="sum-box">
 					<span class="sum-label">Path SRS Cards</span>
@@ -248,6 +255,8 @@
 				<div class="mode-tabs" role="tablist">
 					<button
 						type="button"
+						role="tab"
+						aria-selected={authMode === 'signin'}
 						class="mode-tab"
 						class:active={authMode === 'signin'}
 						onclick={() => {
@@ -260,6 +269,8 @@
 					</button>
 					<button
 						type="button"
+						role="tab"
+						aria-selected={authMode === 'signup'}
 						class="mode-tab"
 						class:active={authMode === 'signup'}
 						onclick={() => {
@@ -272,6 +283,8 @@
 					</button>
 					<button
 						type="button"
+						role="tab"
+						aria-selected={authMode === 'magic'}
 						class="mode-tab"
 						class:active={authMode === 'magic'}
 						onclick={() => {

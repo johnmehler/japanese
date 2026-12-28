@@ -805,7 +805,7 @@ export const VERB_LIST: VerbEntry[] = [
 		jlpt: 'N5',
 		isSneakyGodan: true,
 		specialNote: 'Sneaky Godan! Conjugates as しります, しらない, しった, しって.',
-		skipForms: ['volitional']
+		skipForms: ['potential', 'volitional']
 	},
 	{
 		id: 'kiru-cut',
@@ -1127,6 +1127,7 @@ export function getAllConjugations(verb: VerbEntry): Record<VerbFormId, Conjugat
 
 function normalizeAnswer(raw: string): string {
 	return raw
+		.replace(/([\u3040-\u30ff])n$/i, '$1ん')
 		.trim()
 		.toLowerCase()
 		.replace(/[。．.！!？?〜～~\s　]/g, '');
@@ -1138,6 +1139,9 @@ function romajiVariants(romaji: string): string[] {
 	out.add(base.replace(/shi/g, 'si'));
 	out.add(base.replace(/chi/g, 'ti'));
 	out.add(base.replace(/tsu/g, 'tu'));
+	out.add(base.replace(/fu/g, 'hu'));
+	out.add(base.replace(/ji/g, 'zi'));
+	out.add(base.replace(/zu/g, 'du'));
 	out.add(base.replace(/ou/g, 'oo'));
 	out.add(base.replace(/oo/g, 'ou'));
 	return [...out];

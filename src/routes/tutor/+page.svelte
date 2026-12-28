@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import {
@@ -23,7 +23,6 @@
 	} from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
-	import { FLUENCY_PATH } from '$lib/data/path';
 	import {
 		createDefaultPathProgress,
 		getUnlockedKanjiSet,
@@ -55,6 +54,13 @@
 	let chatContainer = $state<HTMLDivElement | null>(null);
 	let imeMode = $state<InputMode>('en');
 	let textareaEl = $state<KanaInput | null>(null);
+	let streamAbort: AbortController | null = null;
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onDestroy(() => {
+		streamAbort?.abort();
+		if (copiedTimer) clearTimeout(copiedTimer);
+	});
 
 	let activeStage = $derived(getStageById(tutorState.activeStageId));
 	let messages = $derived(tutorState.sessions[activeStage.id] ?? []);
@@ -80,11 +86,16 @@
 		const urlStage = $page.url.searchParams.get('stage');
 		const urlPrompt = $page.url.searchParams.get('prompt');
 
-		if (urlStage && CURRICULUM.some((s) => s.id === urlStage)) {
+		let stageChangedByUrl = false;
+		if (urlStage && CURRICULUM.some((s) => s.id === urlStage) && loaded.activeStageId !== urlStage) {
 			loaded.activeStageId = urlStage;
+			stageChangedByUrl = true;
 		}
 		tutorState = loaded;
-		saveSocraticState(tutorState);
+		// Only save on mount if URL explicitly changed the active stage (never overwrite cloud with empty default on a new device)
+		if (stageChangedByUrl) {
+			saveSocraticState(tutorState);
+		}
 
 		if (urlPrompt && urlPrompt.trim()) {
 			sendUserMessage(urlPrompt.trim());
@@ -131,7 +142,9 @@
 	}
 
 	function selectStage(stageId: string) {
-		if (isStreaming) return;
+		streamAbort?.abort();
+		isStreaming = false;
+		streamingText = '';
 		errorBanner = null;
 		offlineIndex = 0;
 		offlineAttempts = 0;
@@ -148,7 +161,9 @@
 	}
 
 	function resetCurrentStageSession() {
-		if (isStreaming) return;
+		streamAbort?.abort();
+		isStreaming = false;
+		streamingText = '';
 		errorBanner = null;
 		offlineIndex = 0;
 		offlineAttempts = 0;
@@ -371,6 +386,11 @@
 	}
 
 	async function streamTutorResponse(history: TutorMessage[]) {
+		streamAbort?.abort();
+		const controller = new AbortController();
+		streamAbort = controller;
+		const targetStageId = activeStage.id;
+
 		isStreaming = true;
 		streamingText = '';
 		errorBanner = null;
@@ -390,9 +410,10 @@
 			const res = await fetch(`${base}/api/tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
 					messages: history.map((m) => ({ role: m.role, content: m.content })),
-					stageId: activeStage.id,
+					stageId: targetStageId,
 					levels: tutorState.levels,
 					currentSubskillId: tutorState.currentSubskillId,
 					targetLevel: tutorState.targetLevel,
@@ -417,11 +438,14 @@
 			while (true) {
 				const { value, done } = await reader.read();
 				if (done) break;
+				if (controller.signal.aborted) return;
 				fullRaw += decoder.decode(value, { stream: true });
 				// Hide partial <skill_update> tag while streaming
 				streamingText = fullRaw.replace(/<skill_update>[\s\S]*$/g, '').trim();
 				await scrollToBottom();
 			}
+
+			if (controller.signal.aborted || activeStage.id !== targetStageId) return;
 
 			const { cleanText, updates, focusSubskillId, note } = extractSkillUpdates(fullRaw);
 			const levelChanges: {
@@ -450,7 +474,7 @@
 				notes: nextNotes
 			});
 
-			appendMessage(activeStage.id, {
+			appendMessage(targetStageId, {
 				id: crypto.randomUUID(),
 				role: 'assistant',
 				content: cleanText || 'Let’s continue. What is your reasoning?',
@@ -458,22 +482,19 @@
 				levelChanges: levelChanges.length > 0 ? levelChanges : undefined
 			});
 		} catch (err) {
+			if (controller.signal.aborted) return;
 			const msg = err instanceof Error ? err.message : 'Unable to reach AI Tutor.';
 			errorBanner = `Live AI Tutor unavailable (${msg}). Switched to Offline Socratic Mode so you can keep practicing.`;
 			offlineMode = true;
-			handleOfflineTurn(history.length > 0 ? history[history.length - 1].content : undefined);
+			// Start offline mode cleanly by posing the first offline question (never grade a live-AI answer against an unasked offline prompt)
+			handleOfflineTurn(undefined);
 		} finally {
-			isStreaming = false;
-			streamingText = '';
-			await tick();
-			textareaEl?.focus();
-		}
-	}
-
-	function handleComposerKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && !e.shiftKey) {
-			e.preventDefault();
-			sendUserMessage();
+			if (streamAbort === controller) {
+				isStreaming = false;
+				streamingText = '';
+				await tick();
+				textareaEl?.focus();
+			}
 		}
 	}
 
@@ -481,7 +502,11 @@
 		try {
 			await navigator.clipboard.writeText(asciiMap);
 			copiedAscii = true;
-			setTimeout(() => (copiedAscii = false), 1500);
+			if (copiedTimer) clearTimeout(copiedTimer);
+			copiedTimer = setTimeout(() => {
+				copiedAscii = false;
+				copiedTimer = null;
+			}, 1500);
 		} catch {
 			// Ignore clipboard failures
 		}
@@ -1085,23 +1110,6 @@
 		gap: 0.6rem;
 		align-items: flex-end;
 		background: var(--surface);
-	}
-
-	.composer textarea {
-		flex: 1;
-		resize: none;
-		padding: 0.75rem 0.95rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font-size: 1.08rem;
-		line-height: 1.45;
-		outline: none;
-	}
-
-	.composer textarea:focus {
-		border-color: var(--primary);
 	}
 
 	.send-btn {

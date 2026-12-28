@@ -41,6 +41,7 @@
 		form: VerbFormId;
 		target: ConjugatedForm;
 		choices?: string[];
+		bakedUseKanji?: boolean;
 	}
 
 	interface MissedRecord {
@@ -80,6 +81,7 @@
 
 	// ── Conjugation Drill State ──
 	let conjDeck = $state<SRSDeck | null>(null);
+	let deckVersion = $state(0);
 	let selectedForms = $state<VerbFormId[]>([...ALL_TENSE_FORMS]);
 	let conjPool = $state<DrillPoolFilter>('all');
 	let conjStyle = $state<DrillStyle>('type');
@@ -377,6 +379,7 @@
 	}
 
 	let conjDueCount = $derived.by(() => {
+		void deckVersion;
 		if (!conjDeck) return 0;
 		const verbs = getConjVerbCandidates();
 		let count = 0;
@@ -384,8 +387,7 @@
 			for (const f of selectedForms) {
 				if (v.skipForms?.includes(f)) continue;
 				const cardId = `${v.id}:${f}`;
-				const st = conjDeck.getState(cardId);
-				if (st.repetitions > 0 && conjDeck.isDue(cardId)) count += 1;
+				if (conjDeck.hasReviewed(cardId) && conjDeck.isDue(cardId)) count += 1;
 			}
 		}
 		return count;
@@ -393,16 +395,18 @@
 
 	function buildConjugationCard(verb: VerbEntry, form: VerbFormId): ConjDrillCard {
 		const target = conjugateVerb(verb, form);
+		const useKanji = showKanji;
 		return {
 			id: `${verb.id}:${form}`,
 			verb,
 			form,
 			target,
+			bakedUseKanji: useKanji,
 			choices:
 				conjStyle === 'choice'
 					? shuffle([
-							showKanji ? target.kanji : target.kana,
-							...generateConjugationDistractors(verb, form, showKanji)
+							useKanji ? target.kanji : target.kana,
+							...generateConjugationDistractors(verb, form, useKanji)
 						])
 					: undefined
 		};
@@ -420,13 +424,12 @@
 			for (const f of selectedForms) {
 				if (v.skipForms?.includes(f)) continue;
 				const id = `${v.id}:${f}`;
-				const st = deck.getState(id);
 				allPairs.push({
 					verb: v,
 					form: f,
 					id,
 					due: deck.isDue(id),
-					seen: st.repetitions > 0
+					seen: deck.hasReviewed(id)
 				});
 			}
 		}
@@ -513,7 +516,8 @@
 	function submitChoiceConjugation(choice: string) {
 		if (!conjCurrent || conjFeedback !== 'none') return;
 		conjSelectedChoice = choice;
-		const expected = showKanji ? conjCurrent.target.kanji : conjCurrent.target.kana;
+		const useKanji = conjCurrent.bakedUseKanji ?? showKanji;
+		const expected = useKanji ? conjCurrent.target.kanji : conjCurrent.target.kana;
 		gradeConjugation(choice === expected, choice);
 	}
 
@@ -534,6 +538,7 @@
 		conjSeenIds = nextSeen;
 
 		conjDeck?.review(card.id, ok ? (conjShowHint ? 4 : 5) : 1);
+		deckVersion += 1;
 
 		if (ok) {
 			if (isFirstTry) conjFirstTryCorrect += 1;
@@ -584,6 +589,10 @@
 	}
 
 	function handleWindowKeydown(e: KeyboardEvent) {
+		if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+		const target = e.target as HTMLElement | null;
+		const isButtonFocused = target?.tagName === 'BUTTON' || target?.tagName === 'A';
+
 		if (activeTab === 'classify' && classifyActive && classifyCurrent) {
 			if (classifyFeedback === 'none') {
 				if (e.key === '1') {
@@ -596,7 +605,7 @@
 					e.preventDefault();
 					submitClassifyChoice('irregular');
 				}
-			} else if (e.key === 'Enter' || e.key === ' ') {
+			} else if ((e.key === 'Enter' || e.key === ' ') && !isButtonFocused) {
 				e.preventDefault();
 				advanceClassifyCard();
 			}
@@ -604,7 +613,7 @@
 		}
 
 		if (activeTab === 'conjugate' && conjActive && conjCurrent) {
-			if (conjFeedback !== 'none' && e.key === 'Enter') {
+			if (conjFeedback !== 'none' && e.key === 'Enter' && !isButtonFocused) {
 				e.preventDefault();
 				advanceConjCard();
 				return;
@@ -1198,7 +1207,14 @@
 		{@const negProof = conjugateVerb(classifyCurrent, 'plain_neg')}
 		<section class="drill-shell card">
 			<div class="drill-topbar">
-				<button type="button" class="btn btn-ghost" onclick={() => (classifyActive = false)}>
+				<button
+					type="button"
+					class="btn btn-ghost"
+					onclick={() => {
+						clearAutoAdvance();
+						classifyActive = false;
+					}}
+				>
 					← Setup
 				</button>
 				<div class="drill-progress-wrap">
@@ -1525,7 +1541,14 @@
 		{@const disp = displayForm(conjCurrent.target)}
 		<section class="drill-shell card">
 			<div class="drill-topbar">
-				<button type="button" class="btn btn-ghost" onclick={() => (conjActive = false)}>
+				<button
+					type="button"
+					class="btn btn-ghost"
+					onclick={() => {
+						clearAutoAdvance();
+						conjActive = false;
+					}}
+				>
 					← Setup
 				</button>
 				<div class="drill-progress-wrap">
@@ -1621,7 +1644,8 @@
 				{:else if conjCurrent.choices}
 					<div class="mc-grid">
 						{#each conjCurrent.choices as choice, i}
-							{@const expected = showKanji ? conjCurrent.target.kanji : conjCurrent.target.kana}
+							{@const useKanji = conjCurrent.bakedUseKanji ?? showKanji}
+							{@const expected = useKanji ? conjCurrent.target.kanji : conjCurrent.target.kana}
 							<button
 								type="button"
 								class="mc-btn"

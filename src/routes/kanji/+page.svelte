@@ -1,8 +1,11 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import { KANJI_GROUPS, KANJI_LIST, type KanjiItem } from '$lib/data/kanji';
 	import { SRSDeck } from '$lib/srs';
 	import { speakJapanese } from '$lib/audio';
+	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
+	import { loadMistakeLog, logMistake } from '$lib/masteryStore';
 
 	type ViewMode = 'explore' | 'drill';
 	type DrillType = 'meaning' | 'reading';
@@ -22,6 +25,14 @@
 	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
 	let sessionTotal = $state(0);
 	let sessionCorrect = $state(0);
+
+	onMount(() => {
+		const onSync = () => {
+			deck?.reload();
+		};
+		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
+		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
+	});
 
 	let filteredKanji = $derived(
 		KANJI_LIST.filter(
@@ -49,7 +60,7 @@
 	function startDrill(type: DrillType) {
 		drillType = type;
 		deck = new SRSDeck(`kanji:${type}`);
-		const pool = filteredKanji.length >= 4 ? filteredKanji : KANJI_LIST;
+		const pool = filteredKanji.length > 0 ? filteredKanji : KANJI_LIST;
 		const dueIds = new Set(deck.getDueCards(pool.map((k) => k.id)));
 		const dueItems = pool.filter((k) => dueIds.has(k.id));
 		queue = shuffle(dueItems.length > 0 ? dueItems : pool);
@@ -85,11 +96,21 @@
 		const isRight = choice === correct;
 		feedback = isRight ? 'correct' : 'wrong';
 		sessionTotal += 1;
+		const spoken = current.kunyomi[0]?.replace(/[()（）]/g, '') || current.onyomi[0] || current.char;
+		speakJapanese(spoken);
 		if (isRight) {
 			sessionCorrect += 1;
 			deck?.review(current.id, 5);
 		} else {
 			deck?.review(current.id, 1);
+			logMistake(loadMistakeLog(), {
+				key: `kanji:${current.char}`,
+				label: current.char,
+				expected: correct,
+				category: 'kanji',
+				wrongInput: choice,
+				audioText: spoken
+			});
 		}
 	}
 

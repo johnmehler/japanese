@@ -24,7 +24,7 @@ interface VocabSentencePayload {
 }
 
 const PAST_ONLY_TIME_WORDS_RE =
-	/^(?:きのう|おととい|せんしゅう|せんげつ|きょねん|昨日|一昨日|先週|先月|去年)$/;
+	/^(?:きのう|おととい|せんしゅう|せんげつ|きょねん|ゆうべ|けさ|昨日|一昨日|先週|先月|去年|昨夜|今朝)$/;
 
 export const POST: RequestHandler = async ({ request }) => {
 	let body: VocabSentencePayload;
@@ -37,22 +37,32 @@ export const POST: RequestHandler = async ({ request }) => {
 	const setUnitOrder = typeof body.pathUnitOrder === 'number' ? body.pathUnitOrder : 7;
 	const fallbackOrder =
 		typeof body.learnerPathUnitOrder === 'number'
-			? Math.min(setUnitOrder, body.learnerPathUnitOrder)
-			: setUnitOrder;
+			? Math.max(6, body.learnerPathUnitOrder)
+			: Math.max(6, setUnitOrder);
 
-	const profile = normalizeLearnerProfile(body.learnerProfile, {
+	const rawProfile = normalizeLearnerProfile(body.learnerProfile, {
 		unitOrder: fallbackOrder,
 		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
-		includeCurrentUnit: false,
-		maxUnitOrder: Math.max(setUnitOrder, fallbackOrder)
+		includeCurrentUnit: true,
+		maxUnitOrder: 12
 	});
+
+	// Vocab Stage 4 is explicitly a sentence-use workout; allow basic present copula (A は B です)
+	// even if a Unit 1–5 learner visits /vocab early, while keeping all other unlearned tenses/forms locked.
+	const profile: LearnerKnowledgeProfile = {
+		...rawProfile,
+		capabilities: {
+			...rawProfile.capabilities,
+			copulaPresent: true
+		}
+	};
 
 	const noPastAllowed =
 		!profile.capabilities.copulaPast &&
 		!profile.capabilities.politeVerbsPast &&
 		!profile.capabilities.verbClassesPlain;
 
-	const rawTargets = (body.targetWords ?? []).slice(0, 20);
+	const rawTargets = Array.isArray(body.targetWords) ? body.targetWords.slice(0, 20) : [];
 	const usableTargets = noPastAllowed
 		? rawTargets.filter(
 				(w) => !PAST_ONLY_TIME_WORDS_RE.test(w.kana) && !PAST_ONLY_TIME_WORDS_RE.test(w.word)
@@ -74,16 +84,17 @@ export const POST: RequestHandler = async ({ request }) => {
 			? usableMissed.map((w) => `${w.kana} (${w.meaning})`).join(', ')
 			: 'None — all words were answered cleanly in recognition and recall.';
 
+	const effectiveUnit = Math.max(6, profile.currentUnitOrder);
 	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
 		mode: 'vocab-sentence',
-		unitOrder: profile.currentUnitOrder
+		unitOrder: effectiveUnit
 	});
 	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
-		unitOrder: profile.currentUnitOrder
+		unitOrder: effectiveUnit
 	});
 	const scopeGuard = buildScopeGuardConfig(profile, {
-		unitOrder: profile.currentUnitOrder,
-		allowKanji: profile.unlockedKanji.length > 0
+		unitOrder: effectiveUnit,
+		allowKanji: false
 	});
 
 	const system = `You are a direct, high-standards Japanese teacher running **Stage 4: Sentence Use & Active Mastery** for **${body.setLabel || 'N5 Vocab Set'}**.
@@ -110,14 +121,19 @@ ${guidelinesBlock}
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
-				.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+				.filter(
+					(m) =>
+						(m.role === 'user' || m.role === 'assistant') &&
+						typeof m.content === 'string' &&
+						m.content.trim().length > 0
+				)
 				.map((m) => ({ role: m.role, content: m.content }))
 		: [];
 
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Start Stage 4 (Sentence Use) for ${body.setLabel}. Ask Prompt 1 of 4 directly.${buildOpeningScopeReminder(profile, profile.currentUnitOrder)}`
+			content: `Start Stage 4 (Sentence Use) for ${body.setLabel}. Ask Prompt 1 of 4 directly.${buildOpeningScopeReminder(profile, effectiveUnit)}`
 		});
 	}
 
@@ -126,7 +142,7 @@ ${guidelinesBlock}
 			system,
 			messages,
 			temperature: 0.4,
-			maxOutputTokens: 320,
+			maxOutputTokens: 900,
 			scopeGuard
 		});
 	} catch (err) {

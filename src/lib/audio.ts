@@ -1,40 +1,88 @@
 /**
- * Studio-quality Japanese pronunciation powered by /api/tts (Gemini 3.8 Flash Lite TTS)
- * with client-side Blob URL caching + Vercel CDN caching, and fallback to browser speechSynthesis
- * only if a native ja-JP voice is actually installed.
+ * Studio-quality Japanese pronunciation powered by /api/tts
+ * with client-side Blob URL caching + Vercel CDN caching, monotonic playback sequencing
+ * (preventing out-of-order async playback), and browser speechSynthesis fallback.
  */
 
 import { base } from '$app/paths';
 
+const MAX_CACHE_ENTRIES = 250;
+const MAX_TTS_CHARS = 160;
+
 const audioUrlCache = new Map<string, string>();
 const inflightFetches = new Map<string, Promise<string | null>>();
 let activeAudio: HTMLAudioElement | null = null;
+let playSeq = 0;
+
+function trimTextForTts(text: string): string {
+	const clean = text.trim();
+	if (clean.length <= MAX_TTS_CHARS) return clean;
+	return clean.slice(0, MAX_TTS_CHARS).trim();
+}
+
+function setCachedUrl(key: string, objectUrl: string): void {
+	if (audioUrlCache.has(key)) {
+		audioUrlCache.delete(key);
+	}
+	audioUrlCache.set(key, objectUrl);
+	while (audioUrlCache.size > MAX_CACHE_ENTRIES) {
+		const oldestKey = audioUrlCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		const oldestUrl = audioUrlCache.get(oldestKey);
+		audioUrlCache.delete(oldestKey);
+		if (oldestUrl) {
+			try {
+				URL.revokeObjectURL(oldestUrl);
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
 
 async function fetchTtsUrl(text: string): Promise<string | null> {
-	const cached = audioUrlCache.get(text);
+	const clean = trimTextForTts(text);
+	if (!clean) return null;
+
+	const cached = audioUrlCache.get(clean);
 	if (cached) return cached;
 
-	const existing = inflightFetches.get(text);
+	const existing = inflightFetches.get(clean);
 	if (existing) return existing;
 
 	const promise = (async () => {
 		try {
-			const res = await fetch(`${base}/api/tts?v=3&text=${encodeURIComponent(text)}`);
+			const res = await fetch(`${base}/api/tts?v=3&text=${encodeURIComponent(clean)}`);
 			if (!res.ok) return null;
 			const blob = await res.blob();
 			if (blob.size === 0) return null;
 			const objectUrl = URL.createObjectURL(blob);
-			audioUrlCache.set(text, objectUrl);
+			setCachedUrl(clean, objectUrl);
 			return objectUrl;
 		} catch {
 			return null;
 		} finally {
-			inflightFetches.delete(text);
+			inflightFetches.delete(clean);
 		}
 	})();
 
-	inflightFetches.set(text, promise);
+	inflightFetches.set(clean, promise);
 	return promise;
+}
+
+function cancelActivePlayback(): void {
+	if (activeAudio) {
+		activeAudio.pause();
+		activeAudio.currentTime = 0;
+		activeAudio = null;
+	}
+	if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+		try {
+			window.speechSynthesis.cancel();
+		} catch {
+			// ignore
+		}
+	}
 }
 
 function speakWithBrowserFallback(text: string, rate: number): void {
@@ -42,7 +90,7 @@ function speakWithBrowserFallback(text: string, rate: number): void {
 	try {
 		const voices = window.speechSynthesis.getVoices();
 		const jaVoice = voices.find((v) => v.lang.toLowerCase().startsWith('ja'));
-		if (!jaVoice) return; // Avoid silent failure when OS has no Japanese voice installed
+		if (!jaVoice) return;
 
 		window.speechSynthesis.cancel();
 		const utterance = new SpeechSynthesisUtterance(text);
@@ -57,36 +105,33 @@ function speakWithBrowserFallback(text: string, rate: number): void {
 
 export function speakJapanese(text: string, rate = 0.95): void {
 	if (typeof window === 'undefined') return;
-	const clean = text.trim();
+	const clean = trimTextForTts(text);
 	if (!clean) return;
 
-	if (activeAudio) {
-		activeAudio.pause();
-		activeAudio.currentTime = 0;
-		activeAudio = null;
-	}
+	const seq = ++playSeq;
+	cancelActivePlayback();
 
 	const cachedUrl = audioUrlCache.get(clean);
 	if (cachedUrl) {
-		playUrl(cachedUrl);
+		playUrl(cachedUrl, rate);
 		return;
 	}
 
 	void fetchTtsUrl(clean).then((url) => {
+		if (seq !== playSeq) return; // A newer speech request superseded this one
 		if (url) {
-			playUrl(url);
+			playUrl(url, rate);
 		} else {
 			speakWithBrowserFallback(clean, rate);
 		}
 	});
 }
 
-function playUrl(url: string): void {
+function playUrl(url: string, rate: number): void {
 	try {
-		if (activeAudio) {
-			activeAudio.pause();
-		}
+		cancelActivePlayback();
 		const audio = new Audio(url);
+		audio.playbackRate = Math.max(0.5, Math.min(2, rate));
 		activeAudio = audio;
 		void audio.play().catch(() => {
 			// Ignore autoplay block if triggered outside user gesture
@@ -102,7 +147,7 @@ function playUrl(url: string): void {
  */
 export function preloadJapaneseAudio(texts: string[]): void {
 	if (typeof window === 'undefined') return;
-	const unique = [...new Set(texts.map((t) => t.trim()).filter(Boolean))].filter(
+	const unique = [...new Set(texts.map(trimTextForTts).filter(Boolean))].filter(
 		(t) => !audioUrlCache.has(t)
 	);
 	if (unique.length === 0) return;
@@ -118,8 +163,4 @@ export function preloadJapaneseAudio(texts: string[]): void {
 	for (let i = 0; i < Math.min(concurrency, unique.length); i++) {
 		void runNext();
 	}
-}
-
-export function isSpeechSupported(): boolean {
-	return typeof window !== 'undefined';
 }

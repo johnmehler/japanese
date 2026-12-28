@@ -256,7 +256,20 @@ function mergePayloads(storeKey: string, localVal: unknown, cloudVal: unknown): 
 			.sort((x, y) => Number(y.date ?? 0) - Number(x.date ?? 0))
 			.slice(0, 50);
 
-		const bestByAssessment: Record<string, Record<string, unknown>> = {};
+		const bestByAssessment: Record<string, Record<string, unknown>> = {
+			...((b.bestByAssessment ?? {}) as Record<string, Record<string, unknown>>),
+			...((a.bestByAssessment ?? {}) as Record<string, Record<string, unknown>>)
+		};
+		for (const [id, bBest] of Object.entries(
+			(b.bestByAssessment ?? {}) as Record<string, Record<string, unknown>>
+		)) {
+			const prev = bestByAssessment[id];
+			const score = Number(bBest?.finalPercent ?? 0);
+			const prevScore = Number(prev?.finalPercent ?? -1);
+			if (!prev || score > prevScore || (!prev.passed && Boolean(bBest?.passed))) {
+				bestByAssessment[id] = bBest;
+			}
+		}
 		for (const att of [...attempts].reverse()) {
 			const id = String(att.assessmentId ?? '');
 			if (!id) continue;
@@ -331,8 +344,10 @@ let syncStatus: SyncStatus = 'local-only';
 let lastSyncedAt: number | null = null;
 let lastError: string | null = null;
 let lastPullAt = 0;
+let activeSyncPromise: Promise<void> | null = null;
 
 const pendingPayloads = new Map<string, unknown>();
+const writeGenerations = new Map<string, number>();
 const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<(snap: SyncSnapshot) => void>();
 
@@ -384,6 +399,7 @@ export function notifyStoreChanged(storeKey: string, payload: unknown): void {
 	const meta = loadSyncMeta();
 	meta.dirtyKeys[storeKey] = Date.now();
 	saveSyncMeta(meta);
+	writeGenerations.set(storeKey, (writeGenerations.get(storeKey) ?? 0) + 1);
 
 	if (!activeClient || !activeUserId) {
 		return;
@@ -408,6 +424,9 @@ async function pushSingleStore(storeKey: string): Promise<boolean> {
 	const payload = pendingPayloads.get(storeKey);
 	if (payload === undefined) return true;
 
+	const pushUserId = activeUserId;
+	const pushGen = writeGenerations.get(storeKey) ?? 0;
+
 	pendingPayloads.delete(storeKey);
 	syncStatus = 'syncing';
 	lastError = null;
@@ -416,7 +435,7 @@ async function pushSingleStore(storeKey: string): Promise<boolean> {
 	try {
 		const { error } = await activeClient.from('user_sync_state').upsert(
 			{
-				user_id: activeUserId,
+				user_id: pushUserId,
 				store_key: storeKey,
 				payload
 			},
@@ -425,20 +444,25 @@ async function pushSingleStore(storeKey: string): Promise<boolean> {
 
 		if (error) throw error;
 
-		const meta = loadSyncMeta();
-		delete meta.dirtyKeys[storeKey];
-		meta.lastUserId = activeUserId;
-		meta.lastSyncedAt = Date.now();
-		saveSyncMeta(meta);
+		// Only clear dirty flag if no newer local write occurred while this push was in flight
+		if ((writeGenerations.get(storeKey) ?? 0) === pushGen) {
+			const meta = loadSyncMeta();
+			delete meta.dirtyKeys[storeKey];
+			meta.lastUserId = pushUserId;
+			meta.lastSyncedAt = Date.now();
+			saveSyncMeta(meta);
+			lastSyncedAt = meta.lastSyncedAt;
+		}
 
-		lastSyncedAt = meta.lastSyncedAt;
 		syncStatus = pendingPayloads.size > 0 ? 'syncing' : 'synced';
 		lastError = null;
 		emitSnapshot();
 		return true;
 	} catch (err) {
-		// Re-queue so a later retry / flush persists it
-		pendingPayloads.set(storeKey, payload);
+		// Only re-queue stale payload if no newer write has superseded it and user hasn't signed out
+		if (activeUserId === pushUserId && (writeGenerations.get(storeKey) ?? 0) === pushGen) {
+			pendingPayloads.set(storeKey, payload);
+		}
 		const offline = typeof navigator !== 'undefined' && !navigator.onLine;
 		syncStatus = offline ? 'offline' : 'error';
 		lastError = err instanceof Error ? err.message : 'Sync upload failed.';
@@ -465,12 +489,23 @@ export async function flushPendingSyncs(): Promise<void> {
  */
 export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Promise<void> {
 	if (typeof window === 'undefined' || !activeClient || !activeUserId) return;
+	if (activeSyncPromise) return activeSyncPromise;
 
 	const now = Date.now();
 	if (mode === 'refresh' && now - lastPullAt < 10_000 && pendingPayloads.size === 0) {
 		return;
 	}
 	lastPullAt = now;
+
+	activeSyncPromise = runSyncWithCloud(mode).finally(() => {
+		activeSyncPromise = null;
+	});
+	return activeSyncPromise;
+}
+
+async function runSyncWithCloud(mode: 'initial' | 'refresh'): Promise<void> {
+	if (!activeClient || !activeUserId) return;
+	const syncUserId = activeUserId;
 
 	syncStatus = 'syncing';
 	lastError = null;
@@ -484,9 +519,10 @@ export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Pr
 		const { data, error } = await activeClient
 			.from('user_sync_state')
 			.select('store_key, payload, updated_at')
-			.eq('user_id', activeUserId);
+			.eq('user_id', syncUserId);
 
 		if (error) throw error;
+		if (activeUserId !== syncUserId) return; // User signed out while pulling
 
 		const cloudMap = new Map<string, unknown>();
 		for (const row of data ?? []) {
@@ -496,10 +532,12 @@ export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Pr
 		}
 
 		const meta = loadSyncMeta();
-		const isNewDeviceOrAccount = meta.lastUserId !== activeUserId;
+		const isNewDeviceOrAccount = meta.lastUserId !== syncUserId;
+		const isDifferentPreviousAccount = Boolean(meta.lastUserId && meta.lastUserId !== syncUserId);
 		const allKeys = new Set<string>([...discoverAllLocalStoreKeys(), ...cloudMap.keys()]);
 
 		const toUpload: { user_id: string; store_key: string; payload: unknown }[] = [];
+		const syncedKeys: string[] = [];
 		let changedLocal = false;
 
 		for (const storeKey of allKeys) {
@@ -511,24 +549,60 @@ export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Pr
 			const hasLocal = localVal !== null && hasMeaningfulData(storeKey, localVal);
 			const isDirty = Boolean(meta.dirtyKeys[storeKey]);
 
+			// If switching to a different signed-in account on the same browser, never bleed the prior account's local state into the new account
+			if (isDifferentPreviousAccount) {
+				if (cloudVal !== undefined) {
+					writeLocalJson(storeKey, cloudVal);
+					changedLocal = true;
+				}
+				syncedKeys.push(storeKey);
+				continue;
+			}
+
+			// Respect intentional local clears (e.g. clearing all mistakes -> {}) when dirty on the same account
+			if (isDirty && localVal !== null && !hasLocal && !isNewDeviceOrAccount) {
+				toUpload.push({
+					user_id: syncUserId,
+					store_key: storeKey,
+					payload: localVal
+				});
+				syncedKeys.push(storeKey);
+				continue;
+			}
+
 			if (hasCloud && !hasLocal) {
 				writeLocalJson(storeKey, cloudVal);
 				changedLocal = true;
 			} else if (!hasCloud && hasLocal) {
 				toUpload.push({
-					user_id: activeUserId,
+					user_id: syncUserId,
 					store_key: storeKey,
 					payload: localVal
 				});
 			} else if (hasCloud && hasLocal) {
-				if (isNewDeviceOrAccount || isDirty) {
+				if (isNewDeviceOrAccount) {
 					const merged = mergePayloads(storeKey, localVal, cloudVal);
 					writeLocalJson(storeKey, merged);
 					changedLocal = true;
 					toUpload.push({
-						user_id: activeUserId,
+						user_id: syncUserId,
 						store_key: storeKey,
 						payload: merged
+					});
+				} else if (isDirty) {
+					// On same account, dirty deletion-capable stores (mistakes / socratic overrides) let local win so cleared entries aren't resurrected
+					const resolved =
+						storeKey === 'mistakes' || storeKey === 'socratic'
+							? localVal
+							: mergePayloads(storeKey, localVal, cloudVal);
+					if (resolved !== localVal) {
+						writeLocalJson(storeKey, resolved);
+						changedLocal = true;
+					}
+					toUpload.push({
+						user_id: syncUserId,
+						store_key: storeKey,
+						payload: resolved
 					});
 				} else {
 					const prevStr = JSON.stringify(localVal);
@@ -539,10 +613,10 @@ export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Pr
 					}
 				}
 			} else if (cloudVal !== undefined && localVal === null) {
-				// Cloud explicitly stores an empty object (e.g. cleared mistakes)
 				writeLocalJson(storeKey, cloudVal);
 				changedLocal = true;
 			}
+			syncedKeys.push(storeKey);
 		}
 
 		if (toUpload.length > 0) {
@@ -552,13 +626,19 @@ export async function syncWithCloud(mode: 'initial' | 'refresh' = 'refresh'): Pr
 			if (upsertErr) throw upsertErr;
 		}
 
-		meta.lastUserId = activeUserId;
-		meta.dirtyKeys = {};
-		meta.lastSyncedAt = Date.now();
-		saveSyncMeta(meta);
+		// Clear only dirtyKeys we actually reconciled (never wipe writes made mid-sync!)
+		const latestMeta = loadSyncMeta();
+		for (const k of syncedKeys) {
+			if (!pendingPayloads.has(k)) {
+				delete latestMeta.dirtyKeys[k];
+			}
+		}
+		latestMeta.lastUserId = syncUserId;
+		latestMeta.lastSyncedAt = Date.now();
+		saveSyncMeta(latestMeta);
 
-		lastSyncedAt = meta.lastSyncedAt;
-		syncStatus = 'synced';
+		lastSyncedAt = latestMeta.lastSyncedAt;
+		syncStatus = pendingPayloads.size > 0 ? 'syncing' : 'synced';
 		lastError = null;
 		emitSnapshot();
 
@@ -588,6 +668,11 @@ export function bindCloudSync(client: SupabaseClient | null, userId: string | nu
 	activeUserId = userId;
 
 	if (!client || !userId) {
+		for (const timer of debounceTimers.values()) {
+			clearTimeout(timer);
+		}
+		debounceTimers.clear();
+		pendingPayloads.clear();
 		syncStatus = 'local-only';
 		lastError = null;
 		emitSnapshot();

@@ -76,10 +76,18 @@ export function savePathProgress(progress: PathProgress): void {
 	notifyStoreChanged('path', progress);
 }
 
+function localDateString(offsetDays = 0): string {
+	const d = new Date(Date.now() + offsetDays * 86400000);
+	const y = d.getFullYear();
+	const m = String(d.getMonth() + 1).padStart(2, '0');
+	const day = String(d.getDate()).padStart(2, '0');
+	return `${y}-${m}-${day}`;
+}
+
 export function touchPathStreak(progress: PathProgress): PathProgress {
-	const today = new Date().toISOString().slice(0, 10);
+	const today = localDateString(0);
 	if (progress.lastStudyDate === today) return progress;
-	const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+	const yesterday = localDateString(-1);
 	const streakDays = progress.lastStudyDate === yesterday ? progress.streakDays + 1 : 1;
 	return { ...progress, streakDays, lastStudyDate: today };
 }
@@ -206,20 +214,20 @@ export function completeUnit(
 		}
 	}
 
-	const unitIdx = FLUENCY_PATH.findIndex((u) => u.id === unit.id);
-	const nextIndex =
-		unitIdx >= progress.currentUnitIndex
-			? Math.min(FLUENCY_PATH.length - 1, unitIdx + 1)
-			: progress.currentUnitIndex;
-
 	const prevMastery = progress.unitMastery[unit.id] ?? 0;
+	const nextUnitMastery: Record<string, MasteryLevel> = {
+		...progress.unitMastery,
+		[unit.id]: Math.max(prevMastery, mastery) as MasteryLevel
+	};
+
+	// Advance frontier to the first unmastered unit (so testing out of a future unit doesn't skip earlier unmastered units)
+	const firstUnmastered = FLUENCY_PATH.findIndex((u) => (nextUnitMastery[u.id] ?? 0) < 4);
+	const nextIndex = firstUnmastered === -1 ? FLUENCY_PATH.length - 1 : firstUnmastered;
+
 	const next = touchPathStreak({
 		...progress,
 		currentUnitIndex: nextIndex,
-		unitMastery: {
-			...progress.unitMastery,
-			[unit.id]: Math.max(prevMastery, mastery) as MasteryLevel
-		},
+		unitMastery: nextUnitMastery,
 		lessonsRead: {
 			...progress.lessonsRead,
 			[unit.id]: true

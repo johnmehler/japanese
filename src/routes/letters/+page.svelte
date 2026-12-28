@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import {
 		getKana,
@@ -48,6 +48,18 @@
 	let choices = $state<KanaChar[]>([]);
 	let selectedChoice = $state<string | null>(null);
 	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
+	let autoAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearAutoAdvance() {
+		if (autoAdvanceTimer) {
+			clearTimeout(autoAdvanceTimer);
+			autoAdvanceTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearAutoAdvance();
+	});
 	let sessionTotal = $state(0);
 	let sessionCorrect = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
@@ -224,7 +236,16 @@
 		loadCard();
 	}
 
+	function getScriptPoolForChar(ch: string): KanaChar[] {
+		if (hiraganaYoon.some((k) => k.char === ch)) return hiraganaYoon;
+		if (hiraganaDakuten.some((k) => k.char === ch)) return hiraganaDakuten;
+		if (katakana.some((k) => k.char === ch)) return katakana;
+		if (hiragana.some((k) => k.char === ch)) return hiragana;
+		return getKana(selectedSet);
+	}
+
 	function loadCard() {
+		clearAutoAdvance();
 		if (queue.length === 0) {
 			current = null;
 			return;
@@ -235,9 +256,9 @@
 		feedback = 'none';
 
 		if (direction === 'reverse') {
-			const all = getKana(selectedSet);
+			const scriptPool = getScriptPoolForChar(current.char);
 			const distractors = shuffle(
-				all.filter((k) => k.char !== current?.char && k.romaji !== current?.romaji)
+				scriptPool.filter((k) => k.char !== current?.char && k.romaji !== current?.romaji)
 			).slice(0, 3);
 			choices = shuffle([current, ...distractors]);
 		} else {
@@ -248,14 +269,26 @@
 	function acceptRomaji(typed: string, expected: string): boolean {
 		const clean = typed.trim().toLowerCase();
 		if (clean === expected) return true;
-		if (expected === 'shi' && clean === 'si') return true;
-		if (expected === 'chi' && clean === 'ti') return true;
-		if (expected === 'tsu' && clean === 'tu') return true;
-		if (expected === 'fu' && clean === 'hu') return true;
-		if (expected === 'wo' && clean === 'o') return true;
-		if (expected === 'ji' && (clean === 'zi' || clean === 'di')) return true;
-		if (expected === 'zu' && clean === 'du') return true;
-		return false;
+		const aliases: Record<string, string[]> = {
+			shi: ['si'],
+			chi: ['ti'],
+			tsu: ['tu'],
+			fu: ['hu'],
+			wo: ['o'],
+			n: ['nn'],
+			ji: ['zi', 'di'],
+			zu: ['du', 'dzu'],
+			sha: ['sya'],
+			shu: ['syu'],
+			sho: ['syo'],
+			cha: ['tya', 'cya'],
+			chu: ['tyu', 'cyu'],
+			cho: ['tyo', 'cyo'],
+			ja: ['zya', 'jya'],
+			ju: ['zyu', 'jyu'],
+			jo: ['zyo', 'jyo']
+		};
+		return aliases[expected]?.includes(clean) ?? false;
 	}
 
 	function submitForward() {
@@ -291,21 +324,26 @@
 		speakJapanese(current.char);
 
 		if (ok) {
-			setTimeout(() => advance(), 420);
+			clearAutoAdvance();
+			autoAdvanceTimer = setTimeout(() => advance(), 420);
 		}
 	}
 
 	function advance() {
+		clearAutoAdvance();
 		if (!current) return;
 		const finished = current;
 
 		if (grindFilter === 'endless') {
 			const all = getKana(selectedSet);
-			const next =
-				feedback === 'wrong'
-					? finished
-					: pickWeightedNext(all, finished.char);
-			queue = feedback === 'wrong' ? [pickWeightedNext(all, finished.char), finished] : [next];
+			const remaining = queue.slice(1);
+			if (feedback === 'wrong') {
+				if (remaining.length === 0) {
+					remaining.push(pickWeightedNext(all, finished.char));
+				}
+				remaining.splice(Math.min(1, remaining.length), 0, finished);
+			}
+			queue = remaining.length > 0 ? remaining : [pickWeightedNext(all, finished.char)];
 			loadCard();
 			return;
 		}
@@ -327,7 +365,8 @@
 	}
 
 	function markCurrentKnownAndSkip() {
-		if (!current) return;
+		if (!current || feedback !== 'none') return;
+		clearAutoAdvance();
 		mastery = setManualStatus(mastery, kanaKey(current.char), 'known');
 		queue = queue.slice(1);
 		if (grindFilter === 'endless' && queue.length === 0) {
@@ -342,8 +381,10 @@
 	}
 
 	function handleQuizKey(e: KeyboardEvent) {
-		if (mode !== 'grind') return;
-		if (e.key === 'Enter' && feedback === 'wrong') {
+		if (mode !== 'grind' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+		const target = e.target as HTMLElement | null;
+		const isButtonFocused = target?.tagName === 'BUTTON' || target?.tagName === 'A';
+		if (e.key === 'Enter' && feedback === 'wrong' && !isButtonFocused) {
 			e.preventDefault();
 			advance();
 		}
@@ -367,7 +408,14 @@
 		</p>
 	</div>
 	{#if mode === 'grind'}
-		<button type="button" class="btn" onclick={() => (mode = 'chart')}>
+		<button
+			type="button"
+			class="btn"
+			onclick={() => {
+				clearAutoAdvance();
+				mode = 'chart';
+			}}
+		>
 			← Back to Kana
 		</button>
 	{/if}

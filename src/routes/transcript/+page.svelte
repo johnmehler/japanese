@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import {
 		SYLLABUS_ASSESSMENTS,
@@ -40,6 +40,11 @@
 	let auditText = $state('');
 	let auditing = $state(false);
 	let auditError = $state<string | null>(null);
+	let auditAbort: AbortController | null = null;
+
+	onDestroy(() => {
+		auditAbort?.abort();
+	});
 
 	const totalKana = hiragana.length + katakana.length + hiraganaDakuten.length + hiraganaYoon.length;
 	const totalN5Vocab = n5Vocab.length;
@@ -81,22 +86,34 @@
 		return { known, correct: c, wrong: w, accuracy: acc };
 	});
 
+	const pathVocabKanaById = new Map(
+		FLUENCY_PATH.flatMap((u) => u.items)
+			.filter((it) => it.category === 'vocab')
+			.map((it) => [it.id, it.prompt])
+	);
+	const n5KanaSet = new Set(n5Vocab.map((v) => v.kana || v.word));
+	const vocabKanaById = new Map([...n5Vocab, ...n4Vocab].map((v) => [v.id, v.kana || v.word]));
+
 	let vocabStats = $derived.by(() => {
-		let known = 0;
-		let n5Known = 0;
+		const knownKanas = new Set<string>();
+		const knownN5Kanas = new Set<string>();
 		let c = 0;
 		let w = 0;
 		for (const [k, rec] of Object.entries(mastery)) {
 			if (!k.startsWith('vocab:')) continue;
+			const rawId = k.slice(6);
 			if (rec.status === 'known') {
-				known++;
-				if (k.startsWith('vocab:n5-')) n5Known++;
+				const kana = pathVocabKanaById.get(rawId) ?? vocabKanaById.get(rawId) ?? rawId;
+				knownKanas.add(kana);
+				if (k.startsWith('vocab:n5-') || (pathVocabKanaById.has(rawId) && n5KanaSet.has(kana))) {
+					knownN5Kanas.add(kana);
+				}
 			}
 			c += rec.correct;
 			w += rec.wrong;
 		}
 		const acc = c + w > 0 ? Math.round((c / (c + w)) * 100) : null;
-		return { known, n5Known, correct: c, wrong: w, accuracy: acc };
+		return { known: knownKanas.size, n5Known: knownN5Kanas.size, correct: c, wrong: w, accuracy: acc };
 	});
 
 	let unlockedKanjiCount = $derived(getUnlockedKanjiSet(progress).size);
@@ -166,6 +183,9 @@
 
 	async function runBrutalAudit() {
 		if (auditing) return;
+		auditAbort?.abort();
+		const controller = new AbortController();
+		auditAbort = controller;
 		auditing = true;
 		auditError = null;
 		auditText = '';
@@ -181,6 +201,7 @@
 			const res = await fetch(`${base}/api/transcript-audit`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
 					unitsMastered,
 					totalUnits: FLUENCY_PATH.length,
@@ -209,9 +230,12 @@
 				auditText += decoder.decode(value, { stream: true });
 			}
 		} catch (e) {
+			if (controller.signal.aborted) return;
 			auditError = e instanceof Error ? e.message : 'Unable to generate audit.';
 		} finally {
-			auditing = false;
+			if (auditAbort === controller) {
+				auditing = false;
+			}
 		}
 	}
 

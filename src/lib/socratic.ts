@@ -80,11 +80,19 @@ export function saveSocraticState(state: SocraticState): void {
 	notifyStoreChanged('socratic', state);
 }
 
+function localDateString(offsetDays = 0): string {
+	const d = new Date(Date.now() + offsetDays * 86400000);
+	const y = d.getFullYear();
+	const m = String(d.getMonth() + 1).padStart(2, '0');
+	const day = String(d.getDate()).padStart(2, '0');
+	return `${y}-${m}-${day}`;
+}
+
 export function touchStudyStreak(state: SocraticState): SocraticState {
-	const today = new Date().toISOString().slice(0, 10);
+	const today = localDateString(0);
 	if (state.lastStudyDate === today) return state;
 
-	const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+	const yesterday = localDateString(-1);
 	const nextStreak = state.lastStudyDate === yesterday ? state.streakDays + 1 : 1;
 
 	return {
@@ -139,7 +147,16 @@ export function parseCompactStateBlock(
 
 	const focusMatch = text.match(/focus:\s*([a-z0-9-]+)/i);
 	const targetMatch = text.match(/target:\s*([45])\/5/i);
+	const diffMatch = text.match(/difficulty:\s*(easier|standard|harder)/i);
+	const notesMatch = text.match(/notes:\s*([^\n]+)/i);
 	const stageId = stageMatch ? getStageById(stageMatch[1].trim()).id : current.activeStageId;
+	const parsedNotes =
+		notesMatch && notesMatch[1].trim().toLowerCase() !== 'none'
+			? notesMatch[1]
+					.split('|')
+					.map((n) => n.trim())
+					.filter(Boolean)
+			: current.notes;
 
 	return {
 		stageId,
@@ -149,7 +166,11 @@ export function parseCompactStateBlock(
 			levels: nextLevels,
 			currentSubskillId:
 				focusMatch && focusMatch[1] !== 'diagnostic' ? focusMatch[1].trim() : null,
-			targetLevel: targetMatch ? (Number(targetMatch[1]) as 4 | 5) : current.targetLevel
+			targetLevel: targetMatch ? (Number(targetMatch[1]) as 4 | 5) : current.targetLevel,
+			difficulty: diffMatch
+				? (diffMatch[1].toLowerCase() as 'easier' | 'standard' | 'harder')
+				: current.difficulty,
+			notes: parsedNotes
 		}
 	};
 }
@@ -228,10 +249,10 @@ export function getStageTeachableCapabilities(
 			base = ['numbersTimeKanji'];
 			break;
 		case 'vocab-context':
-			base = ['n5Connectors'];
+			base = ['politeVerbsPresent', 'politeVerbsPast', 'n5Connectors'];
 			break;
 		case 'reading-nuance':
-			base = ['existencePassages'];
+			base = ['politeVerbsPresent', 'politeVerbsPast', 'verbClassesPlain', 'teFormAdjectives', 'n5Connectors', 'existencePassages'];
 			break;
 		default:
 			base = [];
@@ -279,7 +300,9 @@ export function buildSocraticSystemPrompt(params: {
 	const stageTeachable = getStageTeachableCapabilities(stage.id, learnerProfile.overrides);
 	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(learnerProfile, {
 		mode: 'socratic-tutor',
-		stageTeachableCapabilities: stageTeachable
+		stageTeachableCapabilities: stageTeachable,
+		stageId: stage.id,
+		allowKanji: stage.id === 'kanji-radicals'
 	});
 
 	const studiedSummaryBlock = studiedUnitsSummary
@@ -392,53 +415,53 @@ export const OFFLINE_SOCRATIC_BANK: Record<string, FallbackPrompt[]> = {
 		{
 			subskillId: 'wa-vs-ga',
 			question:
-				'Diagnostic Q1: Compare 「私は田中です」 and 「私が田中です」. If someone walks into a room and asks "Which one of you is Tanaka?", which sentence answers them — and why?',
+				'Diagnostic Q1: Compare 「わたしは せんせいです」 and 「わたしが せんせいです」. If someone walks into a room and asks "Which one of you is the teacher?", which sentence answers them — and why?',
 			probeOnWrong:
-				'Ask yourself which piece of information is NEW to the listener: "Tanaka" or "I"? Which particle spotlights new/exhaustive information?',
+				'Ask yourself which piece of information is NEW to the listener: "teacher" or "I"? Which particle spotlights new/exhaustive focus?',
 			explanation:
-				'「私が田中です」. が marks new, focused, or exhaustive information ("*I* am the one who is Tanaka"), whereas は frames a known topic.',
+				'「わたしが せんせいです」. が marks new, focused, or exhaustive information ("*I* am the one who is the teacher"), whereas は frames a known topic.',
 			acceptPatterns: [/が|ga/i]
 		},
 		{
 			subskillId: 'action-location-particles',
 			question:
-				'Diagnostic Q2: A learner writes 「図書館に勉強します」 ("I study at the library"). What is wrong with に here, and which particle should replace it?',
+				'Diagnostic Q2: A learner writes 「としょかんに ほんを よみます」 ("I read a book at the library"). What is wrong with に here, and which particle should replace it?',
 			probeOnWrong:
-				'Think about whether 勉強します is a static state of existence or an active event happening at a venue. Which particle marks the stage where an action takes place?',
+				'Think about whether reading a book is a destination or an active event happening at a venue. Which particle marks the venue where an action takes place?',
 			explanation:
-				'Replace に with で (図書館で勉強します). に marks static existence (いる/ある) or destination, while で marks the location where an action occurs.',
+				'Replace に with で (としょかんで ほんを よみます). に marks destination or static existence, while で marks the venue where an action occurs.',
 			acceptPatterns: [/で|de/i]
 		},
 		{
-			subskillId: 'connecting-particles',
+			subskillId: 'copula-politeness',
 			question:
-				'Diagnostic Q3: You say 「パンと卵を買います」 vs 「パンや卵を買います」. What does the listener infer about your shopping bag in each case?',
+				'Diagnostic Q3: How do you make 「わたしは がくせいです」 ("I am a student") polite negative ("I am not a student"), and why is the topic particle written は instead of わ?',
 			probeOnWrong:
-				'One particle implies "that is the complete list", and the other implies "things like X and Y (among others)". Which is which?',
+				'Replace です with じゃありません or ではありません, and recall why topic "wa" keeps its historical spelling.',
 			explanation:
-				'と is exhaustive (only bread and eggs). や is non-exhaustive (bread, eggs, and other things too).',
-			acceptPatterns: [/exhaustive|complete|only|other|etc|more/i]
+				'わたしは がくせいじゃありません (or ではありません / じゃないです). Particle は is historically written は even though it is pronounced "wa".',
+			acceptPatterns: [/じゃありません|ではありません|じゃない|arimasen|janai/i]
 		}
 	],
 	'verbs-conjugation': [
 		{
 			subskillId: 'verb-classes',
 			question:
-				'Diagnostic Q1: Both 食べる (たべる) and 帰る (かえる) end in -eru. Yet one is Ichidan (る-verb) and one is Godan (う-verb). Which is Godan, and what is its polite ます-form?',
+				'Diagnostic Q1: Both たべる (食べる, to eat) and かえる (帰る, to return home) end in -eru. Yet one is Ichidan (る-verb) and one is Godan (う-verb). Which is Godan, and what is its polite ます-form?',
 			probeOnWrong:
-				'If 帰る were Ichidan, its polite form would be 帰ます (かえます). Does that sound right, or does the る shift to り?',
+				'If かえる were Ichidan, its polite form would be かえます. Does that sound right, or does the る shift to り?',
 			explanation:
-				'帰る is a sneaky Godan verb: its stem shifts る→り, giving 帰ります (かえります), whereas Ichidan 食べる drops る to give 食べます.',
+				'かえる (帰る) is a sneaky Godan verb: its stem shifts る→り, giving かえります (帰ります), whereas Ichidan たべる drops る to give たべます.',
 			acceptPatterns: [/帰る|かえる|かえります|kaeru|kaerimasu/i]
 		},
 		{
 			subskillId: 'te-form-engine',
 			question:
-				'Diagnostic Q2: Someone says 「姉は結婚しています」. A beginner translates this as "My older sister is getting married right now." Why is that translation usually wrong?',
+				'Diagnostic Q2: Someone says 「ともだちは けっこんしています」 (けっこんする = to get married). A beginner translates this as "My friend is getting married right now." Why is that translation usually wrong?',
 			probeOnWrong:
-				'Think about whether 結婚する (to marry) is an ongoing activity like 食べる, or an instantaneous change of state. What does ている express on change-of-state verbs?',
+				'Think about whether けっこんする (to marry) is an ongoing activity like たべる, or an instantaneous change of state. What does ている express on change-of-state verbs?',
 			explanation:
-				'On instantaneous/change-of-state verbs (結婚する, 死ぬ, 知る, 開く), ている expresses the resulting state: "My older sister is married."',
+				'On instantaneous/change-of-state verbs (けっこんする, しる, あく), ている expresses the resulting state: "My friend is married."',
 			acceptPatterns: [/state|married|result|already|change/i]
 		}
 	],
@@ -446,17 +469,17 @@ export const OFFLINE_SOCRATIC_BANK: Record<string, FallbackPrompt[]> = {
 		{
 			subskillId: 'onyomi-kunyomi',
 			question:
-				'Diagnostic Q1: Look at 水 (water): standalone it is read みず, but in 水曜日 (Wednesday) it is read すい. What general rule predicts whether a kanji uses Kunyomi vs Onyomi?',
+				'Diagnostic Q1: Look at 水 (water): standalone it is read みず, but in 水曜日 (すいようび, Wednesday) it is read すい. What general rule predicts whether a kanji uses Kunyomi vs Onyomi?',
 			probeOnWrong:
-				'Compare a single standalone kanji (or kanji + okurigana) against a multi-kanji compound word (熟語). Which tends to use Chinese-derived Onyomi?',
+				'Compare a single standalone kanji (or kanji + okurigana) against a multi-kanji compound word. Which tends to use Chinese-derived Onyomi?',
 			explanation:
-				'Multi-kanji compounds (熟語) usually take Onyomi (すい in 水曜日), while standalone kanji or kanji with okurigana usually take native Kunyomi (みず).',
+				'Multi-kanji compounds usually take Onyomi (すい in 水曜日), while standalone kanji or kanji with okurigana usually take native Kunyomi (みず).',
 			acceptPatterns: [/compound|alone|standalone|okurigana|chinese|native/i]
 		},
 		{
 			subskillId: 'radicals-decomposition',
 			question:
-				'Diagnostic Q2: You see three unfamiliar kanji: 泳, 池, 洗. All share the left radical 氵. Even without knowing their readings, what semantic domain do all three belong to?',
+				'Diagnostic Q2: You see three unfamiliar kanji: 泳 (およぐ, swim), 池 (いけ, pond), 洗 (あらう, wash). All share the left radical 氵. What semantic domain do all three belong to?',
 			probeOnWrong:
 				'Look at the three drops on the left (氵, sanzui). What element in nature do three falling drops represent?',
 			explanation:
@@ -468,11 +491,11 @@ export const OFFLINE_SOCRATIC_BANK: Record<string, FallbackPrompt[]> = {
 		{
 			subskillId: 'transitive-intransitive',
 			question:
-				'Diagnostic Q1: Compare 「ドアを開けた」 and 「ドアが開いた」. Which sentence implies a person intentionally opened the door, and which particle proves it?',
+				'Diagnostic Q1: Compare 「ドアを あけた (開けた)」 and 「ドアが あいた (開いた)」 (ドア = door). Which sentence implies a person intentionally opened the door, and which particle proves it?',
 			probeOnWrong:
-				'Look at the particle before the verb: を vs が. Which one takes a direct object acted upon by an agent?',
+				'Look at the particle before the verb: を vs が. Which one marks a direct object acted upon by an agent?',
 			explanation:
-				'「ドアを開けた」 uses transitive 開ける with を (an agent opened it). 「ドアが開いた」 uses intransitive 開く with が (the door opened on its own / state change).',
+				'「ドアを あけた」 uses transitive あける with を (an agent opened it). 「ドアが あいた」 uses intransitive あく with が (the door opened on its own).',
 			acceptPatterns: [/開けた|あけた|を|o|wo/i]
 		}
 	],
@@ -484,7 +507,7 @@ export const OFFLINE_SOCRATIC_BANK: Record<string, FallbackPrompt[]> = {
 			probeOnWrong:
 				'With と, the result must be an automatic natural consequence (never advice/commands). Which conditional specifically picks up a contextual assumption ("given that...")?',
 			explanation:
-				'なら (日本へ行くなら、京都がいいですよ). なら responds to a contextual topic/assumption and naturally pairs with advice or recommendations.',
+				'なら (日本(にほん)へ 行(い)くなら、京都(きょうと)が いいですよ). なら responds to a contextual assumption and naturally pairs with advice.',
 			acceptPatterns: [/なら|nara/i]
 		}
 	]

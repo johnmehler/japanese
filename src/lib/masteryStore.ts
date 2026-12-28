@@ -184,6 +184,13 @@ export function recordAttempt(map: MasteryMap, key: string, isCorrect: boolean):
 		}
 	};
 	saveMasteryMap(next);
+	// Automatically resolve a tracked mistake once the item reaches Known status (3+ streak)
+	if (nextStatus === 'known') {
+		const log = loadMistakeLog();
+		if (log[key]) {
+			clearMistake(log, key);
+		}
+	}
 	return next;
 }
 
@@ -207,6 +214,12 @@ export function setManualStatus(
 		}
 	};
 	saveMasteryMap(next);
+	if (status === 'known') {
+		const log = loadMistakeLog();
+		if (log[key]) {
+			clearMistake(log, key);
+		}
+	}
 	return next;
 }
 

@@ -32,6 +32,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const def = getAssessmentById(body.assessmentId);
+	if (!def.hasSocraticSection) {
+		return json({ error: 'This assessment does not have a Socratic oral defense section.' }, { status: 400 });
+	}
 	const coveredUnitObjs = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
 	const coveredUnits = coveredUnitObjs
 		.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`)
@@ -75,7 +78,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
 		mode: 'exam',
-		unitOrder: def.unlockAfterUnitOrder
+		unitOrder: def.unlockAfterUnitOrder,
+		allowKanji: def.unlockAfterUnitOrder >= 8
 	});
 	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
 		unitOrder: def.unlockAfterUnitOrder
@@ -122,7 +126,12 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
-				.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+				.filter(
+					(m) =>
+						(m.role === 'user' || m.role === 'assistant') &&
+						typeof m.content === 'string' &&
+						m.content.trim().length > 0
+				)
 				.map((m) => ({ role: m.role, content: m.content }))
 		: [];
 
@@ -138,7 +147,7 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 			system,
 			messages,
 			temperature: 0.35,
-			maxOutputTokens: 360,
+			maxOutputTokens: 1000,
 			scopeGuard
 		});
 	} catch (err) {

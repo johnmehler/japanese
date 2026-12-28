@@ -30,113 +30,18 @@ export interface VocabChapter {
 
 export const n4Vocab: VocabItem[] = parseVocabCsv(n4Csv, 'n4');
 
-const legacyN5Vocab: Omit<VocabItem, 'pathUnit' | 'setLabel' | 'genkiLesson'>[] = [
-	{ id: 'watashi', word: '私', kana: 'わたし', romaji: 'watashi', meaning: 'I, me', unit: 1 },
-	{ id: 'anata', word: 'あなた', kana: 'あなた', romaji: 'anata', meaning: 'you', unit: 1 },
-	{ id: 'kare', word: '彼', kana: 'かれ', romaji: 'kare', meaning: 'he, boyfriend', unit: 1 },
-	{ id: 'kanojo', word: '彼女', kana: 'かのじょ', romaji: 'kanojo', meaning: 'she, girlfriend', unit: 1 },
-	{ id: 'hito', word: '人', kana: 'ひと', romaji: 'hito', meaning: 'person', unit: 1 },
-	{ id: 'ie', word: '家', kana: 'いえ', romaji: 'ie', meaning: 'house, home', unit: 1 },
-	{ id: 'gakkou', word: '学校', kana: 'がっこう', romaji: 'gakkou', meaning: 'school', unit: 1 },
-	{ id: 'sensei', word: '先生', kana: 'せんせい', romaji: 'sensei', meaning: 'teacher', unit: 1 },
-	{ id: 'gakusei', word: '学生', kana: 'がくせい', romaji: 'gakusei', meaning: 'student', unit: 1 },
-	{ id: 'tomodachi', word: '友達', kana: 'ともだち', romaji: 'tomodachi', meaning: 'friend', unit: 1 },
-	{ id: 'hon', word: '本', kana: 'ほん', romaji: 'hon', meaning: 'book', unit: 1 },
-	{ id: 'pen', word: 'ペン', kana: 'ペン', romaji: 'pen', meaning: 'pen', unit: 1 },
-	{ id: 'enpitsu', word: '鉛筆', kana: 'えんぴつ', romaji: 'enpitsu', meaning: 'pencil', unit: 1 },
-	{ id: 'kami', word: '紙', kana: 'かみ', romaji: 'kami', meaning: 'paper', unit: 1 },
-	{ id: 'mizu', word: '水', kana: 'みず', romaji: 'mizu', meaning: 'water', unit: 1 },
-	{ id: 'ocha', word: 'お茶', kana: 'おちゃ', romaji: 'ocha', meaning: 'tea', unit: 1 },
-	{ id: 'kouhi', word: 'コーヒー', kana: 'コーヒー', romaji: 'koohii', meaning: 'coffee', unit: 1 },
-	{ id: 'pan', word: 'パン', kana: 'パン', romaji: 'pan', meaning: 'bread', unit: 1 },
-	{ id: 'gohan', word: 'ご飯', kana: 'ごはん', romaji: 'gohan', meaning: 'rice, meal', unit: 1 },
-	{ id: 'nikku', word: '肉', kana: 'にく', romaji: 'niku', meaning: 'meat', unit: 1 },
-	{ id: 'sakana', word: '魚', kana: 'さかな', romaji: 'sakana', meaning: 'fish', unit: 1 },
-	{ id: 'yasai', word: '野菜', kana: 'やさい', romaji: 'yasai', meaning: 'vegetable', unit: 1 },
-	{ id: 'kudamono', word: '果物', kana: 'くだもの', romaji: 'kudamono', meaning: 'fruit', unit: 1 },
-	{ id: 'ringo', word: 'りんご', kana: 'りんご', romaji: 'ringo', meaning: 'apple', unit: 1 },
-	{ id: 'michi', word: '道', kana: 'みち', romaji: 'michi', meaning: 'road, way', unit: 1 },
-	{ id: 'kuruma', word: '車', kana: 'くるま', romaji: 'kuruma', meaning: 'car', unit: 1 },
-	{ id: 'densha', word: '電車', kana: 'でんしゃ', romaji: 'densha', meaning: 'train', unit: 1 },
-	{ id: 'eki', word: '駅', kana: 'えき', romaji: 'eki', meaning: 'station', unit: 1 },
-	{ id: 'kissaten', word: '喫茶店', kana: 'きっさてん', romaji: 'kissaten', meaning: 'cafe', unit: 1 },
-	{ id: 'byouin', word: '病院', kana: 'びょういん', romaji: 'byouin', meaning: 'hospital', unit: 1 },
-	{ id: 'kaisha', word: '会社', kana: 'かいしゃ', romaji: 'kaisha', meaning: 'company', unit: 1 },
-	{ id: 'heya', word: '部屋', kana: 'へや', romaji: 'heya', meaning: 'room', unit: 1 },
-	{ id: 'tokidoki', word: '時々', kana: 'ときどき', romaji: 'tokidoki', meaning: 'sometimes', unit: 1 },
-	{ id: 'ima', word: '今', kana: 'いま', romaji: 'ima', meaning: 'now', unit: 1 },
-	{ id: 'ashita', word: '明日', kana: 'あした', romaji: 'ashita', meaning: 'tomorrow', unit: 1 },
-	{ id: 'kinou', word: '昨日', kana: 'きのう', romaji: 'kinou', meaning: 'yesterday', unit: 1 },
-	{ id: 'kyou', word: '今日', kana: 'きょう', romaji: 'kyou', meaning: 'today', unit: 1 },
-	{ id: 'asa', word: '朝', kana: 'あさ', romaji: 'asa', meaning: 'morning', unit: 1 },
-	{ id: 'hiru', word: '昼', kana: 'ひる', romaji: 'hiru', meaning: 'daytime, noon', unit: 1 },
-	{ id: 'yoru', word: '夜', kana: 'よる', romaji: 'yoru', meaning: 'night', unit: 1 },
-	{ id: 'gogo', word: '午後', kana: 'ごご', romaji: 'gogo', meaning: 'afternoon', unit: 1 },
-	{ id: 'ban', word: '晩', kana: 'ばん', romaji: 'ban', meaning: 'evening', unit: 1 },
-	{ id: 'nichi', word: '日', kana: 'ひ', romaji: 'hi', meaning: 'day, sun', unit: 1 },
-	{ id: 'shuu', word: '週', kana: 'しゅう', romaji: 'shuu', meaning: 'week', unit: 1 },
-	{ id: 'gatsu', word: '月', kana: 'がつ', romaji: 'gatsu', meaning: 'month', unit: 1 },
-	{ id: 'toshi', word: '年', kana: 'とし', romaji: 'toshi', meaning: 'year', unit: 1 },
-	{ id: 'toki', word: '時', kana: 'とき', romaji: 'toki', meaning: 'time', unit: 1 },
-	{ id: 'eiga', word: '映画', kana: 'えいが', romaji: 'eiga', meaning: 'movie', unit: 1 },
-	{ id: 'ongaku', word: '音楽', kana: 'おんがく', romaji: 'ongaku', meaning: 'music', unit: 1 },
-	{ id: 'tenki', word: '天気', kana: 'てんき', romaji: 'tenki', meaning: 'weather', unit: 1 },
-	{ id: 'ame', word: '雨', kana: 'あめ', romaji: 'ame', meaning: 'rain', unit: 1 },
-	{ id: 'yuki', word: '雪', kana: 'ゆき', romaji: 'yuki', meaning: 'snow', unit: 1 },
-	{ id: 'kaze', word: '風', kana: 'かぜ', romaji: 'kaze', meaning: 'wind, cold', unit: 1 },
-	{ id: 'sora', word: '空', kana: 'そら', romaji: 'sora', meaning: 'sky', unit: 1 },
-	{ id: 'yama', word: '山', kana: 'やま', romaji: 'yama', meaning: 'mountain', unit: 1 },
-	{ id: 'kawa', word: '川', kana: 'かわ', romaji: 'kawa', meaning: 'river', unit: 1 },
-	{ id: 'umi', word: '海', kana: 'うみ', romaji: 'umi', meaning: 'sea, ocean', unit: 1 },
-	{ id: 'ki', word: '木', kana: 'き', romaji: 'ki', meaning: 'tree, wood', unit: 1 },
-	{ id: 'hana', word: '花', kana: 'はな', romaji: 'hana', meaning: 'flower', unit: 1 },
-	{ id: 'inu', word: '犬', kana: 'いぬ', romaji: 'inu', meaning: 'dog', unit: 1 },
-	{ id: 'neko', word: '猫', kana: 'ねこ', romaji: 'neko', meaning: 'cat', unit: 1 },
-	{ id: 'tori', word: '鳥', kana: 'とり', romaji: 'tori', meaning: 'bird', unit: 1 },
-	{ id: 'ookii', word: '大きい', kana: 'おおきい', romaji: 'ookii', meaning: 'big, large', unit: 1 },
-	{ id: 'chiisai', word: '小さい', kana: 'ちいさい', romaji: 'chiisai', meaning: 'small', unit: 1 },
-	{ id: 'atarashii', word: '新しい', kana: 'あたらしい', romaji: 'atarashii', meaning: 'new', unit: 1 },
-	{ id: 'furui', word: '古い', kana: 'ふるい', romaji: 'furui', meaning: 'old (things)', unit: 1 },
-	{ id: 'ii', word: 'いい', kana: 'いい', romaji: 'ii', meaning: 'good', unit: 1 },
-	{ id: 'warui', word: '悪い', kana: 'わるい', romaji: 'warui', meaning: 'bad', unit: 1 },
-	{ id: 'takai', word: '高い', kana: 'たかい', romaji: 'takai', meaning: 'tall, expensive', unit: 1 },
-	{ id: 'yasui', word: '安い', kana: 'やすい', romaji: 'yasui', meaning: 'cheap', unit: 1 },
-	{ id: 'atsui', word: '暑い', kana: 'あつい', romaji: 'atsui', meaning: 'hot (weather)', unit: 1 },
-	{ id: 'samui', word: '寒い', kana: 'さむい', romaji: 'samui', meaning: 'cold (weather)', unit: 1 },
-	{ id: 'omoshiroi', word: '面白い', kana: 'おもしろい', romaji: 'omoshiroi', meaning: 'interesting, funny', unit: 1 },
-	{ id: 'tsumaranai', word: 'つまらない', kana: 'つまらない', romaji: 'tsumaranai', meaning: 'boring', unit: 1 },
-	{ id: 'muzukashii', word: '難しい', kana: 'むずかしい', romaji: 'muzukashii', meaning: 'difficult', unit: 1 },
-	{ id: 'yasashii', word: '易しい', kana: 'やさしい', romaji: 'yasashii', meaning: 'easy', unit: 1 },
-	{ id: 'kau', word: '買う', kana: 'かう', romaji: 'kau', meaning: 'to buy', unit: 1 },
-	{ id: 'uru', word: '売る', kana: 'うる', romaji: 'uru', meaning: 'to sell', unit: 1 },
-	{ id: 'taberu', word: '食べる', kana: 'たべる', romaji: 'taberu', meaning: 'to eat', unit: 1 },
-	{ id: 'nomu', word: '飲む', kana: 'のむ', romaji: 'nomu', meaning: 'to drink', unit: 1 },
-	{ id: 'miru', word: '見る', kana: 'みる', romaji: 'miru', meaning: 'to see, watch', unit: 1 },
-	{ id: 'kiku', word: '聞く', kana: 'きく', romaji: 'kiku', meaning: 'to listen, ask', unit: 1 },
-	{ id: 'yomu', word: '読む', kana: 'よむ', romaji: 'yomu', meaning: 'to read', unit: 1 },
-	{ id: 'kaku', word: '書く', kana: 'かく', romaji: 'kaku', meaning: 'to write', unit: 1 },
-	{ id: 'iku', word: '行く', kana: 'いく', romaji: 'iku', meaning: 'to go', unit: 1 },
-	{ id: 'kuru', word: '来る', kana: 'くる', romaji: 'kuru', meaning: 'to come', unit: 1 },
-	{ id: 'suru', word: 'する', kana: 'する', romaji: 'suru', meaning: 'to do', unit: 1 },
-	{ id: 'miru2', word: '見る', kana: 'みる', romaji: 'miru', meaning: 'to see', unit: 1 },
-	{ id: 'hanasu', word: '話す', kana: 'はなす', romaji: 'hanasu', meaning: 'to speak, talk', unit: 1 },
-	{ id: 'benkyou', word: '勉強', kana: 'べんきょう', romaji: 'benkyou', meaning: 'study', unit: 1 },
-	{ id: 'shigoto', word: '仕事', kana: 'しごと', romaji: 'shigoto', meaning: 'work, job', unit: 1 },
-	{ id: 'yasumi', word: '休み', kana: 'やすみ', romaji: 'yasumi', meaning: 'rest, day off', unit: 1 },
-	{ id: 'kouen', word: '公園', kana: 'こうえん', romaji: 'kouen', meaning: 'park', unit: 1 },
-	{ id: 'toshokan', word: '図書館', kana: 'としょかん', romaji: 'toshokan', meaning: 'library', unit: 1 },
-	{ id: 'byouki', word: '病気', kana: 'びょうき', romaji: 'byouki', meaning: 'illness, sickness', unit: 1 },
-	{ id: 'kenkou', word: '健康', kana: 'けんこう', romaji: 'kenkou', meaning: 'health', unit: 1 },
-	{ id: 'okane', word: 'お金', kana: 'おかね', romaji: 'okane', meaning: 'money', unit: 1 },
-	{ id: 'denwa', word: '電話', kana: 'でんわ', romaji: 'denwa', meaning: 'telephone', unit: 1 },
-	{ id: 'kamera', word: 'カメラ', kana: 'カメラ', romaji: 'kamera', meaning: 'camera', unit: 1 },
-	{ id: 'tokei', word: '時計', kana: 'とけい', romaji: 'tokei', meaning: 'clock, watch', unit: 1 },
-	{ id: 'kagi', word: '鍵', kana: 'かぎ', romaji: 'kagi', meaning: 'key', unit: 1 },
-	{ id: 'kasa', word: '傘', kana: 'かさ', romaji: 'kasa', meaning: 'umbrella', unit: 1 },
-	{ id: 'megane', word: '眼鏡', kana: 'めがね', romaji: 'megane', meaning: 'glasses', unit: 1 },
-	{ id: 'fuku', word: '服', kana: 'ふく', romaji: 'fuku', meaning: 'clothes', unit: 1 },
-	{ id: 'kutsu', word: '靴', kana: 'くつ', romaji: 'kutsu', meaning: 'shoes', unit: 1 },
-];
+function katakanaToHiragana(str: string): string {
+	let out = '';
+	for (let i = 0; i < str.length; i++) {
+		const code = str.charCodeAt(i);
+		if (code >= 0x30a1 && code <= 0x30f6) {
+			out += String.fromCharCode(code - 0x60);
+		} else {
+			out += str[i];
+		}
+	}
+	return out;
+}
 
 export function kanaToRomaji(kana: string): string {
 	const map: Record<string, string> = {
@@ -190,9 +95,16 @@ export function kanaToRomaji(kana: string): string {
 		'リャ':'rya','リュ':'ryu','リョ':'ryo',
 		'ギャ':'gya','ギュ':'gyu','ギョ':'gyo',
 		'ジャ':'ja','ジュ':'ju','ジョ':'jo',
-		'ビャ':'bya','ビュ':'byu','ビょ':'byo',
-		'ピャ':'pya','ピュ':'pyu','ピょ':'pyo',
-		'～':'~', '〜':'~', 'ー':'', ' ':' ', ';':';',
+		'ビャ':'bya','ビュ':'byu','ビョ':'byo',
+		'ピャ':'pya','ピュ':'pyu','ピョ':'pyo',
+		// Extended katakana loanword combos
+		'ティ':'ti','ディ':'di','トゥ':'tu','ドゥ':'du',
+		'ファ':'fa','フィ':'fi','フェ':'fe','フォ':'fo',
+		'チェ':'che','シェ':'she','ジェ':'je',
+		'ウィ':'wi','ウェ':'we','ウォ':'wo',
+		'ヴァ':'va','ヴィ':'vi','ヴェ':'ve','ヴォ':'vo','ヴ':'vu',
+		'ツァ':'tsa','ツェ':'tse','ツォ':'tso',
+		'～':'~', '〜':'~', ' ':' ', ';':';',
 		'ぁ':'a','ぃ':'i','ぅ':'u','ぇ':'e','ぉ':'o',
 		'ァ':'a','ィ':'i','ゥ':'u','ェ':'e','ォ':'o'
 	};
@@ -209,6 +121,13 @@ export function kanaToRomaji(kana: string): string {
 			}
 		}
 		const char = kana[i];
+		if (char === 'ー') {
+			// Double the preceding vowel (e.g. コーヒー -> koohii, タクシー -> takushii)
+			const prevVowel = res.match(/[aeiou]$/)?.[0];
+			if (prevVowel) res += prevVowel;
+			i++;
+			continue;
+		}
 		if (char === 'っ' || char === 'ッ') {
 			if (i + 1 < kana.length) {
 				const nextPair = kana.slice(i + 1, i + 3);
@@ -221,19 +140,35 @@ export function kanaToRomaji(kana: string): string {
 			i++;
 			continue;
 		}
-		res += map[char] || char;
+		res += map[char] ?? char;
 		i++;
 	}
 	return res;
 }
 
 export function normalizeReading(str: string): string {
-	return str
+	// Flush a stray trailing Latin 'n' after kana (common when pressing Enter in IME mode)
+	const flushed = str.replace(/([\u3040-\u30ff])n$/i, '$1ん');
+	return katakanaToHiragana(flushed)
 		.toLowerCase()
 		.trim()
-		.replace(/[～〜~]/g, '')
+		.replace(/[～〜~・\-]/g, '')
 		.replace(/[\(\)（）]/g, '')
 		.replace(/\s+/g, '');
+}
+
+function romajiAliasSet(romaji: string): Set<string> {
+	const base = normalizeReading(romaji);
+	const out = new Set<string>([base]);
+	out.add(base.replace(/shi/g, 'si'));
+	out.add(base.replace(/chi/g, 'ti'));
+	out.add(base.replace(/tsu/g, 'tu'));
+	out.add(base.replace(/fu/g, 'hu'));
+	out.add(base.replace(/ou/g, 'oo'));
+	out.add(base.replace(/oo/g, 'ou'));
+	// Also accept collapsed long vowel for loanwords (e.g. kohi / apato)
+	out.add(base.replace(/([aeiou])\1/g, '$1'));
+	return out;
 }
 
 export function isReadingCorrect(userInput: string, targetKana: string, targetRomaji: string): boolean {
@@ -241,20 +176,38 @@ export function isReadingCorrect(userInput: string, targetKana: string, targetRo
 	if (!cleanInput) return false;
 
 	const cleanKana = normalizeReading(targetKana);
-	const cleanRomaji = normalizeReading(targetRomaji);
+	const cleanKanaNoBar = cleanKana.replace(/ー/g, '');
+	const cleanInputNoBar = cleanInput.replace(/ー/g, '');
 
-	if (cleanInput === cleanKana || cleanInput === cleanRomaji) return true;
+	if (
+		cleanInput === cleanKana ||
+		(cleanKana.includes('ー') && cleanInputNoBar === cleanKanaNoBar) ||
+		romajiAliasSet(targetRomaji).has(cleanInput)
+	) {
+		return true;
+	}
 
 	const kanaWithoutParens = normalizeReading(targetKana.replace(/[\(\（][^\)\）]*[\)\）]/g, ''));
-	const romajiWithoutParens = normalizeReading(targetRomaji.replace(/[\(\（][^\)\）]*[\)\）]/g, ''));
+	const romajiWithoutParens = kanaToRomaji(targetKana.replace(/[\(\（][^\)\）]*[\)\）]/g, ''));
 
-	if (cleanInput === kanaWithoutParens || cleanInput === romajiWithoutParens) return true;
+	if (
+		cleanInput === kanaWithoutParens ||
+		romajiAliasSet(romajiWithoutParens).has(cleanInput)
+	) {
+		return true;
+	}
 
 	const kanaVariants = targetKana.split(/[;；\/]/);
 	for (const variant of kanaVariants) {
 		const normVariantKana = normalizeReading(variant);
-		const normVariantRomaji = normalizeReading(kanaToRomaji(variant));
-		if (cleanInput === normVariantKana || cleanInput === normVariantRomaji) return true;
+		const normVariantRomaji = kanaToRomaji(variant);
+		if (
+			cleanInput === normVariantKana ||
+			(normVariantKana.includes('ー') && cleanInputNoBar === normVariantKana.replace(/ー/g, '')) ||
+			romajiAliasSet(normVariantRomaji).has(cleanInput)
+		) {
+			return true;
+		}
 	}
 
 	return false;

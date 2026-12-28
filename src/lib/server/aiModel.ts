@@ -19,9 +19,30 @@ interface StreamTutorParams {
 	scopeGuard?: ScopeGuardConfig;
 }
 
-async function generateTutorTextOnce(params: {
-	system: string;
-	messages: { role: 'user' | 'assistant'; content: string }[];
+const CONTROL_TAG_RE =
+	/<(unit_check|exam_grade|vocab_check|skill_update)>[\s\S]*?<\/\1>/g;
+
+function preserveTerminalControlTags(original: string, rewritten: string): string {
+	const originalTags = [...original.matchAll(CONTROL_TAG_RE)].map((m) => ({
+		tagName: m[1],
+		full: m[0]
+	}));
+	if (originalTags.length === 0) return rewritten;
+
+	let out = rewritten.trimEnd();
+	for (const { tagName, full } of originalTags) {
+		const presentRe = new RegExp(`<${tagName}>[\\s\\S]*?<\\/${tagName}>`);
+		if (!presentRe.test(out)) {
+			out = `${out}\n${full}`;
+		}
+	}
+	return out;
+}
+
+export async function generateTutorTextOnce(params: {
+	system?: string;
+	messages?: { role: 'user' | 'assistant'; content: string }[];
+	prompt?: string;
 	temperature: number;
 	maxOutputTokens: number;
 }): Promise<{ text: string; provider: 'google-direct' | 'vercel-gateway' }> {
@@ -33,8 +54,8 @@ async function generateTutorTextOnce(params: {
 			const modelId = env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL;
 			const result = await generateText({
 				model: google(modelId),
-				system: params.system,
-				messages: params.messages,
+				...(params.system ? { system: params.system } : {}),
+				...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
 				temperature: params.temperature,
 				maxOutputTokens: params.maxOutputTokens,
 				providerOptions: {
@@ -46,16 +67,16 @@ async function generateTutorTextOnce(params: {
 			if (result.text.trim()) {
 				return { text: result.text, provider: 'google-direct' };
 			}
-		} catch {
-			// Fall through to Vercel AI Gateway
+		} catch (err) {
+			console.warn('[aiModel] Google direct call failed, falling back to Vercel AI Gateway:', err instanceof Error ? err.message : err);
 		}
 	}
 
 	const gatewayModel = env.AI_GATEWAY_MODEL?.trim() || GATEWAY_DEFAULT_MODEL;
 	const fallbackResult = await generateText({
 		model: gatewayModel,
-		system: params.system,
-		messages: params.messages,
+		...(params.system ? { system: params.system } : {}),
+		...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
 		temperature: params.temperature,
 		maxOutputTokens: params.maxOutputTokens,
 		providerOptions: {
@@ -69,6 +90,10 @@ async function generateTutorTextOnce(params: {
 		}
 	});
 
+	if (!fallbackResult.text.trim()) {
+		throw new Error('AI model returned an empty response.');
+	}
+
 	return { text: fallbackResult.text, provider: 'vercel-gateway' };
 }
 
@@ -79,7 +104,8 @@ async function generateTutorTextOnce(params: {
  *
  * When `scopeGuard` is supplied, the draft response is deterministically checked against the
  * learner's locked boundaries (e.g. untaught past tense, て-form, unlearned kanji) BEFORE being
- * sent to the client — and automatically rewritten in a single corrective pass if any violation slips through.
+ * sent to the client — and automatically rewritten (up to 2 passes) if any violation slips through,
+ * while preserving terminal XML control tags (<unit_check>, <exam_grade>, <vocab_check>, <skill_update>).
  */
 export async function streamTutorResponse(params: StreamTutorParams): Promise<Response> {
 	if (params.scopeGuard) {
@@ -91,38 +117,42 @@ export async function streamTutorResponse(params: StreamTutorParams): Promise<Re
 			maxOutputTokens: params.maxOutputTokens
 		});
 
-		const violations = detectScopeViolations(draft.text, params.scopeGuard);
-		let finalText = draft.text;
+		let bestText = draft.text;
+		let bestViolations = detectScopeViolations(draft.text, params.scopeGuard);
 		let provider = draft.provider;
-		let guardStatus: 'clean' | 'rewritten' = 'clean';
+		let guardStatus: 'clean' | 'rewritten' | 'best-effort' =
+			bestViolations.length === 0 ? 'clean' : 'best-effort';
 
-		if (violations.length > 0) {
+		for (let attempt = 0; attempt < 2 && bestViolations.length > 0; attempt++) {
 			try {
-				const rewriteInstruction = buildScopeRewriteInstruction(violations, params.scopeGuard);
+				const rewriteInstruction = buildScopeRewriteInstruction(bestViolations, params.scopeGuard);
 				const corrected = await generateTutorTextOnce({
 					system: guardedSystem,
 					messages: [
 						...params.messages,
-						{ role: 'assistant', content: draft.text },
+						{ role: 'assistant', content: bestText },
 						{ role: 'user', content: rewriteInstruction }
 					],
-					temperature: Math.min(0.25, params.temperature),
+					temperature: Math.min(0.2, params.temperature),
 					maxOutputTokens: params.maxOutputTokens
 				});
 				if (corrected.text.trim()) {
-					const remaining = detectScopeViolations(corrected.text, params.scopeGuard);
-					if (remaining.length <= violations.length) {
-						finalText = corrected.text;
+					const withTags = preserveTerminalControlTags(draft.text, corrected.text);
+					const remaining = detectScopeViolations(withTags, params.scopeGuard);
+					if (remaining.length < bestViolations.length) {
+						bestText = withTags;
+						bestViolations = remaining;
 						provider = corrected.provider;
-						guardStatus = 'rewritten';
+						guardStatus = remaining.length === 0 ? 'rewritten' : 'best-effort';
 					}
 				}
-			} catch {
-				// If rewrite pass fails transiently, still return original response rather than 503
+			} catch (err) {
+				console.warn('[aiModel] Scope rewrite attempt failed:', err instanceof Error ? err.message : err);
+				break;
 			}
 		}
 
-		return new Response(finalText, {
+		return new Response(bestText, {
 			status: 200,
 			headers: {
 				'Content-Type': 'text/plain; charset=utf-8',
@@ -152,14 +182,17 @@ export async function streamTutorResponse(params: StreamTutorParams): Promise<Re
 				}
 			});
 
-			// Await the first chunk so 401/403/429 errors trigger automatic fallback before returning 200
+			// Loop past any empty leading chunks (e.g. while thinking starts) before deciding fallback
 			const iterator = result.textStream[Symbol.asyncIterator]();
-			const first = await iterator.next();
-			if (!first.done && first.value) {
-				return createTextStreamResponse(first.value, iterator);
+			while (true) {
+				const next = await iterator.next();
+				if (next.done) break;
+				if (next.value) {
+					return createTextStreamResponse(next.value, iterator);
+				}
 			}
-		} catch {
-			// Fall through to Vercel AI Gateway
+		} catch (err) {
+			console.warn('[aiModel] Google direct stream failed, falling back to Vercel AI Gateway:', err instanceof Error ? err.message : err);
 		}
 	}
 

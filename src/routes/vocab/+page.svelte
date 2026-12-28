@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import {
@@ -87,6 +87,20 @@
 	let streamingText = $state('');
 	let sentenceSummary = $state<string | null>(null);
 	let sentenceError = $state<string | null>(null);
+	let autoAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+	let streamAbort: AbortController | null = null;
+
+	function clearAutoAdvance() {
+		if (autoAdvanceTimer) {
+			clearTimeout(autoAdvanceTimer);
+			autoAdvanceTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearAutoAdvance();
+		streamAbort?.abort();
+	});
 
 	function vocabKey(id: string): string {
 		return `vocab:${id}`;
@@ -106,18 +120,6 @@
 			activePathUnit = Math.max(6, Math.min(12, currentOrder));
 		}
 
-		const paramSet = $page.url.searchParams.get('set');
-		if (paramSet) {
-			for (const ch of chapters) {
-				const found = ch.sets.find((s) => s.id.toLowerCase() === paramSet.toLowerCase());
-				if (found) {
-					activePathUnit = ch.pathUnit;
-					openStudySet(found);
-					return;
-				}
-			}
-		}
-
 		const onSyncUpdate = () => {
 			if (mode === 'browse') {
 				mastery = loadMasteryMap();
@@ -126,7 +128,17 @@
 		};
 		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
 
-		if ($page.url.searchParams.get('mode') === 'weak') {
+		const paramSet = $page.url.searchParams.get('set');
+		if (paramSet) {
+			for (const ch of chapters) {
+				const found = ch.sets.find((s) => s.id.toLowerCase() === paramSet.toLowerCase());
+				if (found) {
+					activePathUnit = ch.pathUnit;
+					openStudySet(found);
+					break;
+				}
+			}
+		} else if ($page.url.searchParams.get('mode') === 'weak') {
 			startWeakDoubleDown();
 		}
 
@@ -214,6 +226,9 @@
 	}
 
 	function openStudySet(s: VocabSet) {
+		clearAutoAdvance();
+		streamAbort?.abort();
+		isStreaming = false;
 		activeSet = s;
 		activeSetTitle = `Unit ${s.pathUnit} · ${s.label}`;
 		activeSetUnitOrder = s.pathUnit;
@@ -292,6 +307,7 @@
 	}
 
 	function loadNextCard() {
+		clearAutoAdvance();
 		if (drillQueue.length === 0) {
 			currentCard = null;
 			if (setStage === 'recognition') {
@@ -307,6 +323,9 @@
 		feedback = 'none';
 		peekedHint = false;
 		if (setStage === 'recall') {
+			const targetKana = currentCard.item.kana || currentCard.item.word;
+			const isKatakanaWord = /^[\u30a0-\u30ffー・\s]+$/.test(targetKana);
+			recallImeMode = isKatakanaWord ? 'katakana' : 'hiragana';
 			setTimeout(() => recallInputEl?.focus(), 20);
 		}
 	}
@@ -321,7 +340,7 @@
 		if (!currentCard || feedback !== 'none' || !recallInput.trim()) return;
 		const ok =
 			!peekedHint && isReadingCorrect(recallInput, currentCard.item.kana, currentCard.item.romaji);
-		gradeCard(ok, recallInput);
+		gradeCard(ok, peekedHint ? '(peeked hint)' : recallInput);
 	}
 
 	function revealRecallHint() {
@@ -352,11 +371,13 @@
 			});
 		} else {
 			stageDone += 1;
-			setTimeout(() => advanceCard(), 460);
+			clearAutoAdvance();
+			autoAdvanceTimer = setTimeout(() => advanceCard(), 460);
 		}
 	}
 
 	function advanceCard() {
+		clearAutoAdvance();
 		if (!currentCard) return;
 		const rest = drillQueue.slice(1);
 		if (feedback === 'wrong') {
@@ -371,7 +392,8 @@
 	}
 
 	function markCardKnownAndSkip() {
-		if (!currentCard) return;
+		if (!currentCard || feedback !== 'none') return;
+		clearAutoAdvance();
 		mastery = setManualStatus(mastery, vocabKey(currentCard.item.id), 'known');
 		stageDone += 1;
 		drillQueue = drillQueue.slice(1);
@@ -450,6 +472,11 @@
 
 	async function streamSentenceTutor(history: ChatMsg[]) {
 		if (!activeSet) return;
+		streamAbort?.abort();
+		const controller = new AbortController();
+		streamAbort = controller;
+		const targetSetId = activeSet.id;
+
 		isStreaming = true;
 		streamingText = '';
 		sentenceError = null;
@@ -467,6 +494,7 @@
 			const res = await fetch(`${base}/api/vocab-sentence`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
 				body: JSON.stringify({
 					setLabel: activeSetTitle,
 					pathUnitOrder: activeSetUnitOrder,
@@ -492,13 +520,16 @@
 			while (true) {
 				const { value, done } = await reader.read();
 				if (done) break;
+				if (controller.signal.aborted) return;
 				full += decoder.decode(value, { stream: true });
 				streamingText = full
+					.replace(/<(?:vocab_check|mistake)>[\s\S]*?<\/(?:vocab_check|mistake)>/g, '')
 					.replace(/<(?:vocab_check|mistake)>[\s\S]*$/g, '')
-					.replace(/<mistake>[\s\S]*?<\/mistake>/g, '')
 					.trim();
 				await scrollChat();
 			}
+
+			if (controller.signal.aborted || activeSet?.id !== targetSetId || setStage === 'done') return;
 
 			const { clean, passed, summary, mistakes } = parseSentenceOutput(full);
 			for (const m of mistakes) {
@@ -521,17 +552,24 @@
 				finishStudySet();
 			}
 		} catch {
+			if (controller.signal.aborted) return;
 			sentenceError =
 				'AI sentence coach is temporarily unavailable. You can finish this set now and review your words via SM-2.';
 		} finally {
-			isStreaming = false;
-			streamingText = '';
-			await scrollChat();
-			sentenceInputEl?.focus();
+			if (streamAbort === controller) {
+				isStreaming = false;
+				streamingText = '';
+				await scrollChat();
+				sentenceInputEl?.focus();
+			}
 		}
 	}
 
 	function finishStudySet() {
+		if (setStage === 'done') return;
+		clearAutoAdvance();
+		streamAbort?.abort();
+		isStreaming = false;
 		// Promote words that were answered cleanly across Stages 2-3 (not in setMissedIds)
 		if (activeSet) {
 			for (const w of activeSet.words) {
@@ -543,10 +581,19 @@
 		setStage = 'done';
 	}
 
+	function exitToBrowse() {
+		clearAutoAdvance();
+		streamAbort?.abort();
+		isStreaming = false;
+		mode = 'browse';
+	}
+
 	function handleKey(e: KeyboardEvent) {
-		if (mode !== 'study-set') return;
+		if (mode !== 'study-set' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+		const target = e.target as HTMLElement | null;
+		const isButtonFocused = target?.tagName === 'BUTTON' || target?.tagName === 'A';
 		if ((setStage === 'recognition' || setStage === 'recall') && currentCard) {
-			if (e.key === 'Enter' && feedback === 'wrong') {
+			if (e.key === 'Enter' && feedback === 'wrong' && !isButtonFocused) {
 				e.preventDefault();
 				advanceCard();
 			}
@@ -808,7 +855,7 @@
 {:else if mode === 'study-set' && activeSet}
 	<!-- 4-STAGE HIGH-SCHOOL VOCAB FLOW -->
 	<div class="study-topbar">
-		<button type="button" class="btn btn-ghost btn-sm" onclick={() => (mode = 'browse')}>
+		<button type="button" class="btn btn-ghost btn-sm" onclick={exitToBrowse}>
 			← Exit to Chapter Lists
 		</button>
 		<div class="stepper">
@@ -1182,7 +1229,7 @@
 						Double Down on Weak Words Now
 					</button>
 				{/if}
-				<button type="button" class="btn btn-ghost" onclick={() => (mode = 'browse')}>
+				<button type="button" class="btn btn-ghost" onclick={exitToBrowse}>
 					Back to Chapter Lists
 				</button>
 			</div>

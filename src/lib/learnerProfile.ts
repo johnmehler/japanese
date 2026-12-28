@@ -40,7 +40,7 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 		id: 'voicingMora',
 		unitOrder: 4,
 		shortLabel: 'Voicing, Glides & Mora',
-		knownRule: 'Dakuten/handakuten (が/ざ/だ/ば/ぱ), small glides (きゃ/しょ), small っ pause, and long vowel mora beats.',
+		knownRule: 'Dakuten/handakuten (が/ざ/だ/ば/ぱ), small glides (きゃ/しょ/びょ), small っ pause, and long vowel mora beats.',
 		lockedRule: 'Dakuten voicing, small ゃ/ゅ/ょ glides, and small っ pause.',
 		example: 'びょういん vs びよういん・きって'
 	},
@@ -48,16 +48,16 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 		id: 'katakana',
 		unitOrder: 5,
 		shortLabel: 'Katakana & Loanwords',
-		knownRule: 'Katakana reading, long vowel bar ー, and シ/ン vs ツ/ソ distinction.',
+		knownRule: 'Katakana reading (ア–ン), long vowel bar ー, and シ/ン vs ツ/ソ distinction.',
 		lockedRule: 'Katakana script and loanword decoding.',
 		example: 'コーヒー・タクシー・テスト'
 	},
 	{
 		id: 'copulaPresent',
 		unitOrder: 6,
-		shortLabel: 'Present Copula (です / だ)',
-		knownRule: 'Present noun sentences: A は B です / だ, topic particle は ("wa"), subject omission, and present negative (じゃありません / ではありません / じゃない).',
-		lockedRule: 'Noun copula sentences (です/だ), topic particle は, and English vocabulary meanings.',
+		shortLabel: 'Present Copula (です / だ / か)',
+		knownRule: 'Present noun sentences: A は B です / だ, yes/no question particle か (ですか), topic particle は ("wa"), subject omission, and present negative (じゃありません / ではありません / じゃない).',
+		lockedRule: 'Noun copula sentences (です/だ), topic particle は, question particle か, and English vocabulary meanings.',
 		example: 'わたしは がくせいです / じゃありません'
 	},
 	{
@@ -71,10 +71,10 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 	{
 		id: 'coreParticles',
 		unitOrder: 7,
-		shortLabel: 'Core Particles (は・が・を・に・で・と)',
-		knownRule: 'Topic は vs new-focus が, direct object を, companion/list と, destination に, and action venue/means で.',
-		lockedRule: 'Focus が, direct object を, companion と, and に vs で action venue/means.',
-		example: 'としょかんで ほんを よみます'
+		shortLabel: 'Core Particles (は・が・を・に・へ・で・と・の)',
+		knownRule: 'Topic は vs new-focus が, direct object を, companion/list と, possessive の, destination に / へ ("e"), and action venue/means で.',
+		lockedRule: 'Focus が, direct object を, companion と, possessive の, and に/へ vs で action venue/means.',
+		example: 'としょかんで わたしの ほんを よみます'
 	},
 	{
 		id: 'politeVerbsPresent',
@@ -95,8 +95,8 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 	{
 		id: 'numbersTimeKanji',
 		unitOrder: 8,
-		shortLabel: 'Numbers, Time & First 16 Kanji',
-		knownRule: 'Onyomi vs Kunyomi, numbers, irregular clock/money readings (よじ/しちじ/くじ/さんじはん/さんびゃく/ひゃくえん/一日), time words (いま/きょう/あした/きのう/まいにち), and first 16 kanji.',
+		shortLabel: 'Numbers, Time & First 20 Kanji',
+		knownRule: 'Onyomi vs Kunyomi, numbers, irregular clock/money readings (よじ/しちじ/くじ/さんじはん/さんびゃく/ひゃくえん/一日), time words (いま/きょう/あした/きのう/まいにち), and first 20 kanji (一–万, 日, 月, 本, 時, 半, 円, 毎).',
 		lockedRule: 'Onyomi vs Kunyomi terminology, numbers/clock/money readings, and kanji readings.',
 		example: '四時(よじ)・三百円・昨日(きのう)'
 	},
@@ -104,7 +104,7 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 		id: 'verbClassesPlain',
 		unitOrder: 9,
 		shortLabel: 'Godan/Ichidan, Plain Past (〜た) & 〜たい',
-		knownRule: 'Ichidan vs Godan classification (including sneaky かえる/はいる), plain negative (〜ない), plain past (〜た / 〜なかった), and 〜ませんか / 〜ましょう / 〜たい.',
+		knownRule: 'Ichidan vs Godan classification (including sneaky かえる/はいる), plain negative (〜ない), plain past (〜た / 〜なかった, including 行く→行った), 〜ませんか / 〜ましょう / 〜たい, and ともだちに あう.',
 		lockedRule: 'Ichidan vs Godan terminology, plain verb negative (〜ない), plain past (〜た / 〜なかった), 〜たい, 〜ましょう, and 〜ませんか.',
 		example: 'かえる→かえります・のんだ・いきたいです'
 	},
@@ -112,16 +112,16 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 		id: 'teFormAdjectives',
 		unitOrder: 10,
 		shortLabel: 'て-Form & い/な Adjectives',
-		knownRule: 'て-form sound changes (including 行く→行って), てください / ている / てもいい / てはいけません, and い-adj vs な-adj conjugations (including impostor きれい).',
-		lockedRule: 'て-form (てください / ている / てもいい / てはいけません) and い/な adjective conjugations.',
-		example: 'かいてください・よんでいます・高くない・きれいじゃない'
+		knownRule: 'て-form sound changes (including 行く→行って), てください / ている / てもいい / てはいけません, V-て sequential chaining, and い-adj (including 〜くて chaining) vs な-adj conjugations (including impostor きれい).',
+		lockedRule: 'て-form (てください / ている / てもいい / てはいけません / V-て chaining) and い/な adjective conjugations.',
+		example: 'かいてください・よんでいます・大きくて 安い・きれいじゃない'
 	},
 	{
 		id: 'n5Connectors',
 		unitOrder: 11,
 		shortLabel: 'N5 Connectors (から/けど/まえに/あとで/より)',
-		knownRule: 'から (because), けど (but), A より B のほうが〜 / 一番, 〜ことができる, V-る まえに vs V-た あとで, and 〜たり〜たりする.',
-		lockedRule: 'Clausal connectors (から/けど), comparisons (より/のほうが/一番), ことができる, まえに/あとで, and 〜たり〜たり.',
+		knownRule: 'から (because), けど (but), A より B のほうが〜 / いちばん, 〜ことができる, V-る まえに vs V-た あとで, and 〜たり〜たりする.',
+		lockedRule: 'Clausal connectors (から/けど), comparisons (より/のほうが/いちばん), ことができる, まえに/あとで, and 〜たり〜たり.',
 		example: 'たべるまえに / たべたあとで・話すことができます'
 	},
 	{
@@ -130,7 +130,7 @@ export const SKILL_CAPABILITIES: SkillCapabilityMeta[] = [
 		shortLabel: 'Existence (いる / ある) & Passages',
 		knownRule: 'Animate いる vs inanimate ある with static に + が, zero-pronoun tracking, and multi-sentence N5 reading/listening comprehension.',
 		lockedRule: 'いる vs ある animate/inanimate distinction and multi-sentence passage analysis.',
-		example: '駅に 友だちが います / 店が あります'
+		example: '駅に 友だちが います / みせが あります'
 	}
 ];
 
@@ -162,6 +162,8 @@ export interface ComputeProfileOptions {
 	maxUnitOrder?: number;
 	/** Optional user overrides from /tutor ("I know this" / "Don't test this yet"). */
 	overrides?: Partial<Record<SkillCapabilityId, boolean>>;
+	/** When testing out of a future unit or challenging an exam early, assume prerequisite units <= includeUnitOrder are known for that check. */
+	assumePrerequisitesForInclude?: boolean;
 }
 
 export function computeLearnerKnowledgeProfile(
@@ -179,24 +181,45 @@ export function computeLearnerKnowledgeProfile(
 
 	const maxCap = options.maxUnitOrder ?? 12;
 	const includeOrder = options.includeUnitOrder;
+	const assumePrereqs = Boolean(options.assumePrerequisitesForInclude && includeOrder !== undefined);
 
 	const hasUnit = (order: number): boolean => {
 		if (order > maxCap) return false;
-		if (includeOrder !== undefined && order === includeOrder) return true;
+		if (includeOrder !== undefined) {
+			if (assumePrereqs && order <= includeOrder) return true;
+			if (order === includeOrder) return true;
+		}
 		return completedOrders.has(order);
 	};
 
-	const hasLegacyUnit9 = completedOrders.has(9) || completedOrders.has(10) || completedOrders.has(11) || completedOrders.has(12);
-	const drilledCopulaPast = COPULA_PAST_ITEM_IDS.some((id) => Boolean(progress.srsCards[id]));
-	const drilledVerbPast = POLITE_VERB_PAST_ITEM_IDS.some((id) => Boolean(progress.srsCards[id]));
+	const hasLegacyUnit9 =
+		completedOrders.has(9) ||
+		completedOrders.has(10) ||
+		completedOrders.has(11) ||
+		completedOrders.has(12);
+	// Require at least 1 correct repetition so failing 1 catch-up card and exiting early does not unlock past tense
+	const drilledCopulaPast = COPULA_PAST_ITEM_IDS.some(
+		(id) => (progress.srsCards[id]?.repetitions ?? 0) >= 1
+	);
+	const drilledVerbPast = POLITE_VERB_PAST_ITEM_IDS.some(
+		(id) => (progress.srsCards[id]?.repetitions ?? 0) >= 1
+	);
 
 	const rawCopulaPast =
-		maxCap >= 6 && (includeOrder === 6 || hasLegacyUnit9 || drilledCopulaPast);
+		maxCap >= 6 &&
+		(includeOrder === 6 ||
+			(assumePrereqs && (includeOrder ?? 0) >= 6) ||
+			hasLegacyUnit9 ||
+			drilledCopulaPast);
 	const rawPoliteVerbsPast =
-		maxCap >= 7 && (includeOrder === 7 || hasLegacyUnit9 || drilledVerbPast);
+		maxCap >= 7 &&
+		(includeOrder === 7 ||
+			(assumePrereqs && (includeOrder ?? 0) >= 7) ||
+			hasLegacyUnit9 ||
+			drilledVerbPast);
 
 	const baseCapabilities: Record<SkillCapabilityId, boolean> = {
-		hiragana: hasUnit(3) || (includeOrder !== undefined && includeOrder <= 3 && maxCap >= 1),
+		hiragana: hasUnit(3),
 		voicingMora: hasUnit(4),
 		katakana: hasUnit(5),
 		copulaPresent: hasUnit(6),
@@ -236,9 +259,26 @@ export function computeLearnerKnowledgeProfile(
 		}
 	}
 
-	// Unlocked kanji (respecting kana-only ceiling when maxUnitOrder <= 7)
-	const unlockedKanji =
-		maxCap <= 7 ? [] : [...getUnlockedKanjiSet(progress)];
+	// Unlocked kanji (respecting kana-only ceiling when maxUnitOrder <= 7; including target unit's kanji during Unit 8+ test-out/study)
+	let unlockedKanji: string[];
+	if (maxCap <= 7) {
+		unlockedKanji = [];
+	} else {
+		const kanjiSet = new Set(getUnlockedKanjiSet(progress));
+		if (includeOrder !== undefined && includeOrder >= 8) {
+			for (const u of FLUENCY_PATH) {
+				if (
+					u.order <= Math.min(maxCap, includeOrder) &&
+					(u.order === includeOrder || assumePrereqs || completedOrders.has(u.order))
+				) {
+					for (const item of u.items) {
+						if (item.category === 'kanji') kanjiSet.add(item.prompt);
+					}
+				}
+			}
+		}
+		unlockedKanji = [...kanjiSet];
+	}
 
 	// Known vocabulary: all Path vocab from completed/included units (within maxCap)
 	// plus any vocab marked known/practiced in MasteryMap (when not in kana-only phase)
@@ -249,7 +289,12 @@ export function computeLearnerKnowledgeProfile(
 	);
 	if (vocabUnitLimit >= 6) {
 		for (const u of FLUENCY_PATH) {
-			if (u.order <= vocabUnitLimit && (completedOrders.has(u.order) || u.order === includeOrder)) {
+			if (
+				u.order <= vocabUnitLimit &&
+				(completedOrders.has(u.order) ||
+					u.order === includeOrder ||
+					(assumePrereqs && u.order <= (includeOrder ?? 0)))
+			) {
 				for (const item of u.items) {
 					if (item.category === 'vocab' && !vocabByKana.has(item.prompt)) {
 						vocabByKana.set(item.prompt, item.answer);
@@ -311,7 +356,7 @@ export function normalizeLearnerProfile(
 		(completedOrders.has(ord) || (Boolean(fallback.includeCurrentUnit) && ord <= effectiveOrder));
 
 	const defaultCaps: Record<SkillCapabilityId, boolean> = {
-		hiragana: hasOrder(3) || (Boolean(fallback.includeCurrentUnit) && effectiveOrder >= 1),
+		hiragana: hasOrder(3),
 		voicingMora: hasOrder(4),
 		katakana: hasOrder(5),
 		copulaPresent: hasOrder(6),
@@ -345,17 +390,20 @@ export function normalizeLearnerProfile(
 					? fallback.unlockedKanji
 					: [];
 
-	const knownVocab = Array.isArray(raw?.knownVocab)
-		? raw.knownVocab
-				.filter(
-					(v): v is { kana: string; meaning: string } =>
-						Boolean(v) && typeof v.kana === 'string' && typeof v.meaning === 'string'
-				)
-				.slice(0, 140)
-		: FLUENCY_PATH.filter((u) => u.order <= effectiveOrder && u.order >= 6)
-				.flatMap((u) => u.items)
-				.filter((it) => it.category === 'vocab')
-				.map((it) => ({ kana: it.prompt, meaning: it.answer }));
+	const knownVocab =
+		maxCap <= 5
+			? []
+			: Array.isArray(raw?.knownVocab)
+				? raw.knownVocab
+						.filter(
+							(v): v is { kana: string; meaning: string } =>
+								Boolean(v) && typeof v.kana === 'string' && typeof v.meaning === 'string'
+						)
+						.slice(0, 140)
+				: FLUENCY_PATH.filter((u) => u.order <= effectiveOrder && u.order >= 6)
+						.flatMap((u) => u.items)
+						.filter((it) => it.category === 'vocab')
+						.map((it) => ({ kana: it.prompt, meaning: it.answer }));
 
 	return {
 		currentUnitOrder:
@@ -393,7 +441,9 @@ export function getPastTenseCatchUpBundle(missingParts: ('copula' | 'verbs')[]):
 	if (wantCopula && u6) {
 		const l4 = u6.lessons.find((l) => l.id === 'u6-l4');
 		if (l4) lessons.push(l4);
-		items.push(...u6.items.filter((i) => i.id === 'g:u6-copula-past' || i.id === 'g:u6-copula-past-neg'));
+		items.push(
+			...u6.items.filter((i) => i.id === 'g:u6-copula-past' || i.id === 'g:u6-copula-past-neg')
+		);
 	}
 	if (wantVerbs && u7) {
 		const l4 = u7.lessons.find((l) => l.id === 'u7-l4');
@@ -421,16 +471,32 @@ export function formatKnowledgeGuidelinesForPrompt(
 		mode: 'path-check' | 'socratic-tutor' | 'exam' | 'vocab-sentence' | 'planner';
 		/** For standalone /tutor: capabilities that belong to the selected stage's core topic (teach-first if unknown). */
 		stageTeachableCapabilities?: SkillCapabilityId[];
+		/** Optional stage ID for /tutor so N4/N3 off-limits lines don't contradict active stage subskills. */
+		stageId?: string;
 		/** Optional unit ceiling (e.g. Unit 1–5 kana phase). */
 		unitOrder?: number;
+		/** Allow displaying/teaching kanji even if unlockedKanji is empty (e.g. Unit 8 intro or Stage 4 Kanji). */
+		allowKanji?: boolean;
 	}
 ): string {
 	const caps = profile.capabilities;
 	const teachableSet = new Set(options.stageTeachableCapabilities ?? []);
+	const effectiveUnitOrder = options.unitOrder ?? profile.currentUnitOrder;
 
 	const knownLines: string[] = [];
 	const lockedLines: string[] = [];
 	const teachFirstLines: string[] = [];
+
+	// Precise early-hiragana scoping for Units 1–2 so the tutor never thinks all 46 hiragana are known yet
+	if (!caps.hiragana && effectiveUnitOrder === 1) {
+		knownLines.push(
+			'- [KNOWN] Unit 1 Hiragana ONLY: the 5 pure vowels (あ・い・う・え・お), K-row (か・き・く・け・こ), and mora beat counting.'
+		);
+	} else if (!caps.hiragana && effectiveUnitOrder === 2) {
+		knownLines.push(
+			'- [KNOWN] Units 1–2 Hiragana ONLY: vowels + K, S, T, N rows (あ–の), し/ち/つ shifts, and さ/ち & ぬ/ね look-alikes.'
+		);
+	}
 
 	for (const meta of SKILL_CAPABILITIES) {
 		if (caps[meta.id]) {
@@ -444,38 +510,49 @@ export function formatKnowledgeGuidelinesForPrompt(
 		}
 	}
 
-	// Always remind tutors that beyond-N5 grammar is off-limits unless the standalone tutor is explicitly teaching Stages 5–6
-	if (options.mode !== 'socratic-tutor' || !teachableSet.has('existencePassages')) {
+	// Keep beyond-N5 grammar off-limits unless the active standalone /tutor stage explicitly teaches those subskills
+	if (options.mode !== 'socratic-tutor') {
 		lockedLines.push(
 			'- [DO NOT TEST / OFF-LIMITS] N4/N3 Grammar: potential/passive/causative (られる/させる), conditionals (と/ば/たら/なら), keigo, transitive/intransitive pairs, relative clauses, あげる/もらう/くれる, こそあど nominalizer の.'
 		);
+	} else if (options.stageId !== 'reading-nuance') {
+		const extraLocked: string[] = [
+			'potential/passive/causative (られる/させる)',
+			'conditionals (と/ば/たら/なら)',
+			'keigo',
+			'relative clauses'
+		];
+		if (options.stageId !== 'vocab-context') extraLocked.push('transitive/intransitive pairs');
+		if (options.stageId !== 'verbs-conjugation') extraLocked.push('あげる/もらう/くれる');
+		if (options.stageId !== 'particles-syntax') extraLocked.push('こそあど nominalizer の');
+		lockedLines.push(`- [DO NOT TEST / OFF-LIMITS] Advanced N4/N3 Grammar: ${extraLocked.join(', ')}.`);
 	}
 
 	// Build positive safe-template guidance so the model stays cleanly in-bounds without pink-elephant drift
 	const safeTemplates: string[] = [];
-	if (!caps.copulaPresent) {
+	if (!caps.copulaPresent && !(options.mode === 'socratic-tutor' && teachableSet.has('copulaPresent'))) {
 		safeTemplates.push(
 			'Kana-only reading, voicing, glide, and mora-beat prompts (always give English gloss in parentheses if showing a real word).'
 		);
 	} else {
 		if (caps.copulaPast) {
 			safeTemplates.push(
-				'Copula sentences: A は B です / じゃありません / でした / じゃありませんでした (plain: だ / じゃない / だった / じゃなかった).'
+				'Copula sentences: A は B です / じゃありません / でした / じゃありませんでした / ですか (plain: だ / じゃない / だった / じゃなかった).'
 			);
 		} else {
 			safeTemplates.push(
-				'PRESENT-TENSE copula ONLY: A は B です / じゃありません / ではありません (plain: だ / じゃない). ZERO past tense.'
+				'PRESENT-TENSE copula ONLY: A は B です / じゃありません / ではありません / ですか (plain: だ / じゃない). ZERO past tense.'
 			);
 		}
 
 		if (caps.politeVerbsPresent) {
 			if (caps.politeVerbsPast) {
 				safeTemplates.push(
-					'Polite verb sentences (present & past): 〜ます / 〜ません / 〜ました / 〜ませんでした with particles は・が・を・に・で・と.'
+					'Polite verb sentences (present & past): 〜ます / 〜ません / 〜ました / 〜ませんでした with particles は・が・を・に・へ・で・と・の.'
 				);
 			} else {
 				safeTemplates.push(
-					'PRESENT-TENSE polite verbs ONLY: 〜ます / 〜ません with particles は・が・を・に・で・と. ZERO past tense.'
+					'PRESENT-TENSE polite verbs ONLY: 〜ます / 〜ません with particles は・が・を・に・へ・で・と・の. ZERO past tense.'
 				);
 			}
 		}
@@ -488,12 +565,14 @@ export function formatKnowledgeGuidelinesForPrompt(
 	}
 
 	const scriptLine =
-		profile.unlockedKanji.length === 0
+		profile.unlockedKanji.length === 0 && !options.allowKanji
 			? 'SCRIPT RULE (STRICT KANA ONLY): The learner has NOT unlocked kanji yet. Write ALL Japanese in YOUR messages in hiragana/katakana ONLY (zero kanji characters).'
-			: `SCRIPT RULE: Unlocked kanji (${profile.unlockedKanji.length}): ${profile.unlockedKanji.join('・')}. For any kanji NOT in this list, write hiragana or add furigana in parentheses like 食(た)べる.`;
+			: profile.unlockedKanji.length === 0 && options.allowKanji
+				? 'SCRIPT RULE (EARLY KANJI INTRO): Only use kanji being taught right now, and ALWAYS include hiragana readings in parentheses like 四時(よじ) or 水(みず) for any unlearned kanji.'
+				: `SCRIPT RULE: Unlocked kanji (${profile.unlockedKanji.length}): ${profile.unlockedKanji.join('・')}. For any kanji NOT in this list, write hiragana or add furigana in parentheses like 食(た)べる.`;
 
 	const vocabLine =
-		!caps.copulaPresent && (options.unitOrder ?? profile.currentUnitOrder) <= 5
+		!caps.copulaPresent && effectiveUnitOrder <= 5 && options.mode !== 'vocab-sentence'
 			? 'VOCABULARY RULE: Kana phase — NEVER quiz English vocabulary meanings.'
 			: profile.knownVocab.length > 0
 				? `KNOWN VOCABULARY (${profile.knownVocab.length} words — stick to these words; never quiz unlearned vocabulary): ${profile.knownVocab
@@ -507,7 +586,9 @@ export function formatKnowledgeGuidelinesForPrompt(
 		`Learner Fluency Path Frontier: Unit ${profile.currentUnitOrder} of ${FLUENCY_PATH.length}`,
 		'',
 		'### WHAT THIS LEARNER KNOWS (Authorized to test & use in examples)',
-		knownLines.length > 0 ? knownLines.join('\n') : '- [KNOWN] Unit 1 beginner (early hiragana vowels & K-row only).',
+		knownLines.length > 0
+			? knownLines.join('\n')
+			: '- [KNOWN] Unit 1 beginner (early hiragana vowels & K-row only).',
 		'',
 		'### SAFE SENTENCE TEMPLATES FOR THIS LEARNER',
 		safeTemplates.map((t) => `- ${t}`).join('\n')
