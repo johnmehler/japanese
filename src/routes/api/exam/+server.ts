@@ -2,11 +2,17 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAssessmentById } from '$lib/assessments';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt } from '$lib/data/path';
+import {
+	formatKnowledgeGuidelinesForPrompt,
+	normalizeLearnerProfile,
+	type LearnerKnowledgeProfile
+} from '$lib/learnerProfile';
 import { streamTutorResponse } from '$lib/server/aiModel';
 import {
-	buildNoPastTenseConstraint,
-	buildOpeningPresentTenseReminder,
-	filterMistakesForUnit
+	buildNoPastTenseConstraintForProfile,
+	buildOpeningScopeReminder,
+	buildScopeGuardConfig,
+	filterMistakesForProfile
 } from '$lib/server/scopeGuard';
 
 interface ExamPayload {
@@ -14,6 +20,7 @@ interface ExamPayload {
 	messages: { role: 'user' | 'assistant'; content: string }[];
 	writtenMissed: { prompt: string; answer: string; wrongInput: string }[];
 	unlockedKanji: string[];
+	learnerProfile?: Partial<LearnerKnowledgeProfile>;
 }
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -30,13 +37,15 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`)
 		.join('\n');
 
-	const taughtLessonsText = formatUnitLessonsForPrompt(coveredUnitObjs);
+	const profile = normalizeLearnerProfile(body.learnerProfile, {
+		unitOrder: def.unlockAfterUnitOrder,
+		completedUnitIds: coveredUnitObjs.map((u) => u.id),
+		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
+		includeCurrentUnit: true,
+		maxUnitOrder: def.unlockAfterUnitOrder
+	});
 
-	const taughtVocab = coveredUnitObjs
-		.flatMap((u) => u.items)
-		.filter((it) => it.category === 'vocab')
-		.map((it) => `${it.prompt} (${it.answer})`)
-		.join(', ');
+	const taughtLessonsText = formatUnitLessonsForPrompt(coveredUnitObjs);
 
 	const taughtKanji = coveredUnitObjs
 		.flatMap((u) => u.items)
@@ -44,7 +53,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((it) => `${it.prompt}(${it.answer}${it.subprompt ? `, ${it.subprompt}` : ''})`)
 		.join(', ');
 
-	const scopedWrittenMissed = filterMistakesForUnit(
+	const scopedWrittenMissed = filterMistakesForProfile(
 		Array.isArray(body.writtenMissed)
 			? body.writtenMissed.map((m) => ({
 					label: m.prompt,
@@ -52,6 +61,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					wrongInput: m.wrongInput
 				}))
 			: [],
+		profile,
 		def.unlockAfterUnitOrder
 	);
 
@@ -63,29 +73,27 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join('; ')
 			: 'None (perfect written section)';
 
-	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
-	const scriptRule =
-		def.unlockAfterUnitOrder <= 7 && unlockedKanji.length === 0
-			? 'YOUR OUTPUT SCRIPT RULE: Write ALL Japanese in YOUR prompts in hiragana/katakana ONLY (no kanji). Do not fail the student for romaji or minor IME typos if their Japanese answer is clearly right.'
-			: `YOUR OUTPUT SCRIPT RULE: Unlocked kanji: ${unlockedKanji.join('・') || 'none'}. Use hiragana or furigana in parentheses for unlearned kanji in YOUR prompts. Do not penalize minor IME typos.`;
+	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
+		mode: 'exam',
+		unitOrder: def.unlockAfterUnitOrder
+	});
+	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
+		unitOrder: def.unlockAfterUnitOrder
+	});
+	const scopeGuard = buildScopeGuardConfig(profile, {
+		unitOrder: def.unlockAfterUnitOrder,
+		allowKanji: def.unlockAfterUnitOrder >= 8
+	});
 
-	const vocabScopeRule = taughtVocab
-		? `STRICT VOCABULARY SCOPE: The student has ONLY been taught these Japanese vocabulary words so far: ${taughtVocab}. You MUST build your exam sentences and questions strictly using words from this list (and grammar from the covered units). NEVER test or expect the student to know unlearned vocabulary.`
-		: 'STRICT VOCABULARY SCOPE: Kana phase only — do NOT quiz English vocabulary meanings; only test reading, voicing, glides, and mora timing.';
-
-	const grammarScopeRule =
-		def.unlockAfterUnitOrder <= 8
-			? 'STRICT GRAMMAR SCOPE (PRESENT TENSE ONLY — NO PAST TENSE): The student has ONLY learned kana, present-tense copula (A は B です/だ and present negative じゃありません/ではありません/じゃない), and core particles (は・が・を・に・で・と) with basic present-tense verbs. They have NOT learned past tense, verb conjugation rules, 〜たい, 〜て form, or adjectives yet. NEVER ask about past tense or use past-tense Japanese forms!'
-			: def.unlockAfterUnitOrder <= 9
-				? 'STRICT GRAMMAR SCOPE (UNITS 1–9 ONLY): Do NOT test 〜て form, い/な adjective conjugations, or Unit 11 connectors (から/けど/まえに/あとで/ことができる).'
-				: 'STRICT GRAMMAR SCOPE: Only test grammar explicitly listed in the covered units above.';
-
-	const noPastTenseBlock = buildNoPastTenseConstraint(def.unlockAfterUnitOrder);
+	const examHeader =
+		def.unlockAfterUnitOrder <= 7 && profile.unlockedKanji.length === 0
+			? def.title
+			: `${def.title} (${def.jp})`;
 
 	const totalQs = def.socraticQuestionCount || 4;
 
 	const system = `You are a strict university Japanese examiner administering Section II (Oral/Socratic Defense) of:
-**${def.title} (${def.jp})**
+**${examHeader}**
 Total exam questions in this section: **${totalQs}**
 
 Syllabus covered:
@@ -96,10 +104,10 @@ ${taughtLessonsText}
 
 ${taughtKanji ? `Taught kanji on this exam: ${taughtKanji}` : ''}
 Items missed on Section I (Written): ${missedText}
-${scriptRule}
-${vocabScopeRule}
-${grammarScopeRule}
-STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Lesson and drilled item in the covered units above MUST have a fair shot at scoring 100%. NEVER ask about untaught terms, untaught kanji readings, or unlearned words/grammar outside the exact taught syllabus above.
+
+${guidelinesBlock}
+
+STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Lesson and drilled item in the covered units above MUST have a fair shot at scoring 100%. NEVER ask about untaught terms, untaught kanji readings, or unlearned words/grammar outside the exact taught syllabus and Learner Knowledge Guidelines above.
 
 ## Strict Formal Examination Rules
 1. Communicate strictly in **English** (Japanese only for target words/sentences).
@@ -110,7 +118,7 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 <mistake>{"label":"short item/concept","expected":"correct rule/answer","wrongInput":"student answer"}</mistake>
 6. Test synthesis, production, and edge cases across the covered units (and probe anything they missed in Section I).
 7. Immediately after the student answers **Question ${totalQs} of ${totalQs}**, grade their overall Section II performance strictly on a 0–100 scale (be demanding: 90+ requires sharp precision, <70 if multiple errors), state a concise 2-sentence Examiner Critique, and append this EXACT single-line XML tag at the VERY END:
-<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>${noPastTenseBlock}`;
+<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>${hardConstraintBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
@@ -121,7 +129,7 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.${buildOpeningPresentTenseReminder(def.unlockAfterUnitOrder)}`
+			content: `Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.${buildOpeningScopeReminder(profile, def.unlockAfterUnitOrder)}`
 		});
 	}
 
@@ -130,7 +138,8 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 			system,
 			messages,
 			temperature: 0.35,
-			maxOutputTokens: 360
+			maxOutputTokens: 360,
+			scopeGuard
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'Examiner unavailable.';

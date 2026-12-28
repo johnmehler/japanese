@@ -34,6 +34,8 @@
 		type MasteryMap,
 		type MistakeEntry
 	} from '$lib/masteryStore';
+	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
+	import { loadSocraticState } from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
@@ -339,6 +341,11 @@
 					wrongInput: r.userAnswer
 				}));
 
+			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
+				maxUnitOrder: activeDef.unlockAfterUnitOrder,
+				overrides: loadSocraticState().knowledgeOverrides
+			});
+
 			const res = await fetch(`${base}/api/exam`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -346,7 +353,8 @@
 					assessmentId: activeDef.id,
 					messages: history.map((m) => ({ role: m.role, content: m.content })),
 					writtenMissed,
-					unlockedKanji: [...unlockedKanji]
+					unlockedKanji: [...unlockedKanji],
+					learnerProfile
 				})
 			});
 

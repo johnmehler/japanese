@@ -24,11 +24,24 @@
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import { FLUENCY_PATH } from '$lib/data/path';
-	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
+	import {
+		createDefaultPathProgress,
+		getUnlockedKanjiSet,
+		loadPathProgress,
+		type PathProgress
+	} from '$lib/pathStore';
+	import { loadMasteryMap, type MasteryMap } from '$lib/masteryStore';
+	import {
+		SKILL_CAPABILITIES,
+		computeLearnerKnowledgeProfile,
+		type SkillCapabilityId
+	} from '$lib/learnerProfile';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
 	let tutorState = $state<SocraticState>(createDefaultState());
+	let pathProg = $state<PathProgress>(createDefaultPathProgress());
+	let masteryMap = $state<MasteryMap>({});
 	let input = $state('');
 	let isStreaming = $state(false);
 	let streamingText = $state('');
@@ -48,9 +61,22 @@
 	let asciiMap = $derived(
 		renderAsciiSkillMap(activeStage, tutorState.levels, tutorState.currentSubskillId, tutorState.targetLevel)
 	);
+	let learnerProfile = $derived(
+		computeLearnerKnowledgeProfile(pathProg, masteryMap, {
+			overrides: tutorState.knowledgeOverrides
+		})
+	);
+	let hasManualOverrides = $derived(
+		Object.keys(tutorState.knowledgeOverrides ?? {}).length > 0
+	);
+	let knownCapCount = $derived(
+		SKILL_CAPABILITIES.filter((c) => learnerProfile.capabilities[c.id]).length
+	);
 
 	onMount(() => {
 		const loaded = loadSocraticState();
+		pathProg = loadPathProgress();
+		masteryMap = loadMasteryMap();
 		const urlStage = $page.url.searchParams.get('stage');
 		const urlPrompt = $page.url.searchParams.get('prompt');
 
@@ -71,6 +97,8 @@
 		const onSyncUpdate = () => {
 			if (!isStreaming) {
 				tutorState = loadSocraticState();
+				pathProg = loadPathProgress();
+				masteryMap = loadMasteryMap();
 			}
 		};
 		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
@@ -141,6 +169,19 @@
 
 	function setSubskillFocus(subskillId: string) {
 		persist({ ...tutorState, currentSubskillId: subskillId });
+	}
+
+	function toggleKnowledgeOverride(capId: SkillCapabilityId) {
+		const currentVal = learnerProfile.capabilities[capId];
+		const nextOverrides: Partial<Record<SkillCapabilityId, boolean>> = {
+			...(tutorState.knowledgeOverrides ?? {}),
+			[capId]: !currentVal
+		};
+		persist({ ...tutorState, knowledgeOverrides: nextOverrides });
+	}
+
+	function resetKnowledgeOverrides() {
+		persist({ ...tutorState, knowledgeOverrides: {} });
 	}
 
 	function handleOfflineTurn(userText?: string) {
@@ -335,13 +376,16 @@
 		errorBanner = null;
 
 		try {
-			const pathProg = loadPathProgress();
-			const completedUnitIds = FLUENCY_PATH.filter(
-				(u) => (pathProg.unitMastery[u.id] ?? 0) >= 4
-			).map((u) => u.id);
-			const currentPathUnitOrder =
-				(FLUENCY_PATH[pathProg.currentUnitIndex] ?? FLUENCY_PATH[0]).order;
-			const unlockedKanji = [...getUnlockedKanjiSet(pathProg)];
+			const freshPath = loadPathProgress();
+			const freshMastery = loadMasteryMap();
+			pathProg = freshPath;
+			masteryMap = freshMastery;
+			const freshProfile = computeLearnerKnowledgeProfile(freshPath, freshMastery, {
+				overrides: tutorState.knowledgeOverrides
+			});
+			const completedUnitIds = freshProfile.completedUnitIds;
+			const currentPathUnitOrder = freshProfile.currentUnitOrder;
+			const unlockedKanji = [...getUnlockedKanjiSet(freshPath)];
 
 			const res = await fetch(`${base}/api/tutor`, {
 				method: 'POST',
@@ -356,7 +400,8 @@
 					notes: tutorState.notes,
 					completedUnitIds,
 					currentPathUnitOrder,
-					unlockedKanji
+					unlockedKanji,
+					learnerProfile: freshProfile
 				})
 			});
 
@@ -715,6 +760,46 @@
 					Open Companion Practice Lab →
 				</a>
 			{/if}
+		</div>
+
+		<div class="card sidebar-card">
+			<div class="side-head">
+				<h3>Tutor Knowledge Guidelines</h3>
+				<div class="side-head-right">
+					<span class="badge badge-indigo">Unit {learnerProfile.currentUnitOrder}</span>
+					{#if hasManualOverrides}
+						<button type="button" class="btn btn-ghost btn-xs" onclick={resetKnowledgeOverrides}>
+							Reset
+						</button>
+					{/if}
+				</div>
+			</div>
+			<p class="scope-hint">
+				{knownCapCount}/{SKILL_CAPABILITIES.length} skills active · synced from your Path. Click any skill to tell the tutor what you do or don’t know yet.
+			</p>
+			{#if learnerProfile.needsPastTenseCatchUp}
+				<a href={`${base}/?catchup=past`} class="catchup-inline-link">
+					Polite past tense moved to Units 6–7 — take the 2-min catch-up on Path →
+				</a>
+			{/if}
+			<div class="cap-grid">
+				{#each SKILL_CAPABILITIES as cap (cap.id)}
+					{@const known = learnerProfile.capabilities[cap.id]}
+					{@const isOverridden = tutorState.knowledgeOverrides?.[cap.id] !== undefined}
+					<button
+						type="button"
+						class="cap-pill"
+						class:known
+						class:overridden={isOverridden}
+						onclick={() => toggleKnowledgeOverride(cap.id)}
+						title={`${known ? 'KNOWN (tutor may quiz)' : 'NOT LEARNED YET (off-limits)'} — ${cap.example}. Click to toggle.`}
+					>
+						<span class="cap-mark" aria-hidden="true">{known ? '✓' : '✗'}</span>
+						<span class="cap-label">{cap.shortLabel}</span>
+						<span class="cap-unit mono">U{cap.unitOrder}</span>
+					</button>
+				{/each}
+			</div>
 		</div>
 
 		{#if tutorState.notes.length > 0}
@@ -1121,6 +1206,93 @@
 	.drill-link {
 		width: 100%;
 		margin-top: 0.2rem;
+	}
+
+	.side-head-right {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+
+	.scope-hint {
+		font-size: 0.74rem;
+		color: var(--text-secondary);
+		line-height: 1.4;
+	}
+
+	.catchup-inline-link {
+		display: block;
+		padding: 0.48rem 0.65rem;
+		border-radius: var(--radius-sm);
+		background: var(--primary-soft);
+		border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+		color: var(--primary);
+		font-size: 0.76rem;
+		font-weight: 600;
+		line-height: 1.35;
+	}
+
+	.catchup-inline-link:hover {
+		background: color-mix(in srgb, var(--primary-soft) 80%, var(--primary) 12%);
+	}
+
+	.cap-grid {
+		display: flex;
+		flex-direction: column;
+		gap: 0.34rem;
+	}
+
+	.cap-pill {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		text-align: left;
+		padding: 0.38rem 0.55rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		color: var(--text-muted);
+		font-size: 0.75rem;
+		transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+	}
+
+	.cap-pill:hover {
+		border-color: var(--border-strong);
+		color: var(--text);
+	}
+
+	.cap-pill.known {
+		background: color-mix(in srgb, var(--success) 10%, var(--surface));
+		border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+		color: var(--text);
+	}
+
+	.cap-pill.overridden {
+		border-style: dashed;
+	}
+
+	.cap-mark {
+		width: 1rem;
+		text-align: center;
+		font-weight: 700;
+		flex-shrink: 0;
+		color: var(--text-muted);
+	}
+
+	.cap-pill.known .cap-mark {
+		color: var(--success);
+	}
+
+	.cap-label {
+		flex: 1;
+		min-width: 0;
+		line-height: 1.25;
+	}
+
+	.cap-unit {
+		font-size: 0.68rem;
+		color: var(--text-muted);
+		flex-shrink: 0;
 	}
 
 	.notes-list {

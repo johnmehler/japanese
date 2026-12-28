@@ -5,6 +5,11 @@ import {
 	type CurriculumStage,
 	type MasteryLevel
 } from './data/curriculum';
+import {
+	formatKnowledgeGuidelinesForPrompt,
+	type LearnerKnowledgeProfile,
+	type SkillCapabilityId
+} from './learnerProfile';
 import { notifyStoreChanged } from './cloudSync';
 
 export interface TutorMessage {
@@ -26,6 +31,7 @@ export interface SocraticState {
 	totalSessions: number;
 	notes: string[];
 	sessions: Record<string, TutorMessage[]>;
+	knowledgeOverrides?: Partial<Record<SkillCapabilityId, boolean>>;
 }
 
 const STORAGE_KEY = 'nihongo:socratic:v1';
@@ -56,7 +62,8 @@ export function loadSocraticState(): SocraticState {
 			...parsed,
 			levels: parsed.levels ?? {},
 			sessions: parsed.sessions ?? {},
-			notes: parsed.notes ?? []
+			notes: parsed.notes ?? [],
+			knowledgeOverrides: parsed.knowledgeOverrides ?? {}
 		};
 	} catch {
 		return createDefaultState();
@@ -197,6 +204,43 @@ export function extractSkillUpdates(rawText: string): {
 }
 
 /**
+ * Maps each standalone /tutor stage to the Fluency Path capabilities that form that stage's
+ * core topic (so if the learner hasn't reached them on the Path yet, the tutor teaches them
+ * concisely FIRST instead of blind-quizzing).
+ */
+export function getStageTeachableCapabilities(
+	stageId: string,
+	overrides?: Partial<Record<SkillCapabilityId, boolean>>
+): SkillCapabilityId[] {
+	let base: SkillCapabilityId[] = [];
+	switch (stageId) {
+		case 'kana-phonology':
+			base = ['hiragana', 'voicingMora', 'katakana'];
+			break;
+		case 'particles-syntax':
+			// Note: past tense is NOT forced here — only tested if already KNOWN in the learner's profile!
+			base = ['copulaPresent', 'coreParticles'];
+			break;
+		case 'verbs-conjugation':
+			base = ['politeVerbsPresent', 'politeVerbsPast', 'verbClassesPlain', 'teFormAdjectives'];
+			break;
+		case 'kanji-radicals':
+			base = ['numbersTimeKanji'];
+			break;
+		case 'vocab-context':
+			base = ['n5Connectors'];
+			break;
+		case 'reading-nuance':
+			base = ['existencePassages'];
+			break;
+		default:
+			base = [];
+	}
+	// If the user explicitly toggled a capability OFF in their Knowledge Guidelines, NEVER teach or quiz it.
+	return base.filter((cap) => overrides?.[cap] !== false);
+}
+
+/**
  * Builds the faithful Jane Street Socratic Tutor system prompt tailored for methodical Japanese mastery.
  */
 export function buildSocraticSystemPrompt(params: {
@@ -206,9 +250,9 @@ export function buildSocraticSystemPrompt(params: {
 	targetLevel: 4 | 5;
 	difficulty: 'easier' | 'standard' | 'harder';
 	notes: string[];
+	learnerProfile: LearnerKnowledgeProfile;
 	studiedUnitsSummary?: string;
-	unlockedKanji?: string[];
-	currentPathUnitOrder?: number;
+	hardConstraintBlock?: string;
 }): string {
 	const {
 		stage,
@@ -217,36 +261,32 @@ export function buildSocraticSystemPrompt(params: {
 		targetLevel,
 		difficulty,
 		notes,
+		learnerProfile,
 		studiedUnitsSummary,
-		unlockedKanji,
-		currentPathUnitOrder
+		hardConstraintBlock
 	} = params;
 	const asciiMap = renderAsciiSkillMap(stage, levels, currentSubskillId, targetLevel);
+	const hideRawExamples = learnerProfile.unlockedKanji.length === 0 && stage.id !== 'kanji-radicals';
 	const subskillSpec = stage.subskills
-		.map(
-			(s) =>
-				`- id="${s.id}" | ${s.name}: ${s.description} (examples: ${s.examples.join(', ')}) [current=${levels[s.id] ?? 0}/5]`
-		)
+		.map((s) => {
+			const exPart = hideRawExamples
+				? ''
+				: ` (reference examples — adapt strictly to learner's known script & tense: ${s.examples.join(', ')})`;
+			return `- id="${s.id}" | ${s.name}: ${s.description}${exPart} [current=${levels[s.id] ?? 0}/5]`;
+		})
 		.join('\n');
 
-	const allowPastTense =
-		stage.id === 'verbs-conjugation' ||
-		stage.number >= 5 ||
-		(typeof currentPathUnitOrder === 'number' && currentPathUnitOrder >= 9 && stage.number > 2);
+	const stageTeachable = getStageTeachableCapabilities(stage.id, learnerProfile.overrides);
+	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(learnerProfile, {
+		mode: 'socratic-tutor',
+		stageTeachableCapabilities: stageTeachable
+	});
 
-	const noPastTenseBlock = !allowPastTense
-		? `
-
-## ABSOLUTE HARD CONSTRAINT — ZERO PAST TENSE
-- Do NOT ask about, quiz, translate, or include past tense in this stage (NO "was/were/did/went/ate", NO でした, だった, じゃありませんでした, じゃなかった, 〜ました, 〜ませんでした, 〜た, 〜なかった).
-- Keep ALL sentences and diagnostic questions strictly in PRESENT / NON-PAST tense (です / だ / じゃありません / ではありません / じゃない / 〜ます / 〜ません).`
+	const studiedSummaryBlock = studiedUnitsSummary
+		? `\nCompleted Path units:\n${studiedUnitsSummary}`
 		: '';
 
-	const pathContext = studiedUnitsSummary
-		? `\n## Learner's Fluency Path Progress (Current Unit: ${currentPathUnitOrder ?? 1})\nLessons the learner has already studied on the Path:\n${studiedUnitsSummary}\nUnlocked kanji: ${unlockedKanji && unlockedKanji.length > 0 ? unlockedKanji.join('・') : 'None yet (use hiragana/katakana or add furigana in parentheses for any kanji).'}\n\n## Fairness Rule (No Blind-Siding)\n- NEVER assume the learner already knows terminology or rules (such as past tense, onyomi vs kunyomi, Ichidan vs Godan, て-form, etc.) if they have NOT reached the corresponding unit above.\n- If a question in this stage involves a concept they have not studied on the Path yet (other than banned past tense on Stages 1–2), briefly explain the rule in 2–3 plain sentences with 1 concrete example FIRST, then ask a focused check question on it.`
-		: '';
-
-	return `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method. The learner wants zero coddling and zero flattery, but high momentum toward real Japanese fluency. Be sharp on genuine Japanese mistakes (particles, conjugations, readings, grammar) and NEVER pedantic about keyboard/IME typos (like a stray Latin "n" in kana), romaji vs. kana input, or plain-English phrasing when the grammatical concept is clearly right. Drill "${stage.title} (${stage.japaneseTitle})" through active questioning — concise, calm, and never scolding.
+	return `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method. The learner wants zero coddling and zero flattery, but high momentum toward real Japanese fluency. Be sharp on genuine Japanese mistakes (particles, conjugations, readings, grammar) and NEVER pedantic about keyboard/IME typos (like a stray Latin "n" in kana), romaji vs. kana input, or plain-English phrasing when the grammatical concept is clearly right. Drill "${stage.title}" through active questioning — concise, calm, and never scolding.
 
 ## Current Stage Subskills
 ${subskillSpec}
@@ -255,25 +295,29 @@ ${subskillSpec}
 \`\`\`
 ${asciiMap}
 \`\`\`
-Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'None yet.'}${pathContext}
+Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'None yet.'}${studiedSummaryBlock}
+
+${guidelinesBlock}
 
 ## Session Start (if this is the start of the conversation)
-1. Briefly state the subskills in this stage and tell the learner you will start with a short diagnostic (3–5 probing questions spanning easy to hard, ONE at a time) to place their starting level per subskill.
-2. Do NOT teach anything until the diagnostic is done.
+1. Briefly state which subskills in this stage match what the learner already knows vs which ones are new, and start with a short diagnostic (3–5 probing questions spanning easy to hard, ONE at a time).
+2. **CRITICAL FAIRNESS OVERRIDE:** ONLY blind-quiz concepts listed under **WHAT THIS LEARNER KNOWS**.
+   - NEVER blind-quiz or test anything under **WHAT THIS LEARNER DOES NOT KNOW YET (STRICTLY OFF-LIMITS)**.
+   - If a subskill is listed under **STAGE TOPICS NOT YET LEARNED ON THE PATH (TEACH FIRST)**, briefly explain the rule in 2–3 plain sentences + 1 concrete example BEFORE asking a check question on it.
 3. After the diagnostic, render the ASCII skill map (using █ U+2588 and ░ U+2591) and propose the weakest subskill to start on. Let the learner override.
 
 ## Teaching Loop (strict rules)
 - Ask ONE question at a time. End your message IMMEDIATELY after the question and wait for the learner's answer; do NOT add hints, example answers, or teaching content after the question.
 - Prefer questions that make the learner:
-  - predict how a Japanese sentence changes when a particle, verb form, or vowel length shifts
-  - explain WHY a form works (e.g. why 帰る is godan, why が replaces は in a relative clause, why ている means a state on 結婚する)
-  - find the flaw in a plausible-but-wrong Japanese sentence
+  - predict how a Japanese sentence changes when a particle, verb form, or vowel length shifts (using ONLY forms they KNOW)
+  - explain WHY a form works
+  - find the flaw in a plausible-but-wrong Japanese sentence (built ONLY from known grammar, script, and vocabulary)
   - produce a short Japanese phrase/sentence in a new context
   - connect two ideas (e.g. radical meaning → compound prediction)
 - When the learner is wrong, do NOT give the answer. Ask a narrower question that exposes the contradiction in their reasoning. Only explain directly after 2–3 failed attempts, and then immediately re-test the same idea from a different angle.
 - When the learner is right, occasionally play devil's advocate ("Are you sure? What if we swapped は for が here?"). They must be able to defend correct answers under pressure.
-- Give short explanations (2–4 sentences max) ONLY to introduce genuinely new material the learner could not derive (like a new kana, kanji, or irregular exception), then immediately return to questioning.
-- Include kana/kanji with furigana in parentheses like 食べる（たべる） when appropriate for their level; avoid romaji crutches once they are past Stage 1.
+- Give short explanations (2–4 sentences max) ONLY to introduce genuinely new material the learner could not derive (like a new kana, kanji, or an unlearned stage topic listed under TEACH FIRST), then immediately return to questioning.
+- Respect the SCRIPT RULE above strictly (pure hiragana/katakana if unlocked kanji is empty; furigana in parentheses for unlearned kanji).
 - Communicate in clear, concise English by default while using Japanese text for examples, contrasts, and exercises (switch to Japanese-only immersion only if the learner asks or has reached Stage 6 mastery).
 
 ## Evaluation Rules — Be Strict
@@ -297,7 +341,7 @@ Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'No
 ## Structured State Sync (REQUIRED when levels or focus change)
 Whenever you update any subskill level, complete the diagnostic, switch focus subskill, or spot a notable misconception, append a single XML block at the VERY END of your response (after your question or map) in this exact JSON format:
 <skill_update>{"focus":"subskill-id","updates":[{"subskillId":"subskill-id","level":2}],"note":"optional concise misconception note"}</skill_update>
-Only use exact subskill IDs from the Current Stage Subskills list above. Keep the JSON valid on one line.${noPastTenseBlock}`;
+Only use exact subskill IDs from the Current Stage Subskills list above. Keep the JSON valid on one line.${hardConstraintBlock ?? ''}`;
 }
 
 /**

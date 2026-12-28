@@ -1,12 +1,18 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt, getUnitById } from '$lib/data/path';
+import {
+	formatKnowledgeGuidelinesForPrompt,
+	normalizeLearnerProfile,
+	type LearnerKnowledgeProfile
+} from '$lib/learnerProfile';
 import { streamTutorResponse } from '$lib/server/aiModel';
 import {
-	buildNoPastTenseConstraint,
-	buildOpeningPresentTenseReminder,
-	filterMistakesForUnit,
-	sanitizeSocraticBrief
+	buildNoPastTenseConstraintForProfile,
+	buildOpeningScopeReminder,
+	buildScopeGuardConfig,
+	filterMistakesForProfile,
+	sanitizeSocraticBriefForProfile
 } from '$lib/server/scopeGuard';
 
 interface PathTutorPayload {
@@ -20,6 +26,7 @@ interface PathTutorPayload {
 	weakVocab?: string[];
 	chronicMistakes?: { label: string; expected: string; missCount: number; lastWrongInput: string }[];
 	isTestOut?: boolean;
+	learnerProfile?: Partial<LearnerKnowledgeProfile>;
 }
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -31,10 +38,19 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const unit = getUnitById(body.unitId);
-	const scopedMissedItems = filterMistakesForUnit(
+	const profile = normalizeLearnerProfile(body.learnerProfile, {
+		unitOrder: unit.order,
+		completedUnitIds: Array.isArray(body.completedUnitIds) ? body.completedUnitIds : [],
+		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
+		includeCurrentUnit: true,
+		maxUnitOrder: unit.order
+	});
+
+	const scopedMissedItems = filterMistakesForProfile(
 		Array.isArray(body.missedItems)
 			? body.missedItems.map((m) => ({ label: m.prompt, expected: m.answer }))
 			: [],
+		profile,
 		unit.order
 	);
 	const missedList =
@@ -42,9 +58,9 @@ export const POST: RequestHandler = async ({ request }) => {
 			? scopedMissedItems.map((m) => `${m.label} (${m.expected})`).join(', ')
 			: 'None (perfect drill score)';
 
-	const priorUnitObjs = Array.isArray(body.completedUnitIds)
-		? FLUENCY_PATH.filter((u) => body.completedUnitIds.includes(u.id) && u.order < unit.order)
-		: [];
+	const priorUnitObjs = FLUENCY_PATH.filter(
+		(u) => profile.completedUnitIds.includes(u.id) && u.order < unit.order
+	);
 
 	const priorUnits = priorUnitObjs
 		.slice(-3)
@@ -59,15 +75,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join('\n')
 			: 'None yet (first unit)';
 
-	const sampleItems = unit.items
-		.map((i) => `${i.prompt}=${i.answer}`)
-		.join(', ');
-
-	const taughtVocab = FLUENCY_PATH.filter((u) => u.order <= unit.order)
-		.flatMap((u) => u.items)
-		.filter((i) => i.category === 'vocab')
-		.map((i) => `${i.prompt}=${i.answer}`)
-		.join(', ');
+	const sampleItems = unit.items.map((i) => `${i.prompt}=${i.answer}`).join(', ');
 
 	const taughtKanji = FLUENCY_PATH.filter((u) => u.order <= unit.order)
 		.flatMap((u) => u.items)
@@ -75,27 +83,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((i) => `${i.prompt}(${i.answer}${i.subprompt ? `, ${i.subprompt}` : ''})`)
 		.join(', ');
 
-	const unlockedKanji = Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [];
-	const kanjiPolicy =
-		unit.order <= 7 && unlockedKanji.length === 0
-			? 'YOUR OUTPUT SCRIPT RULE: The learner has NOT started kanji yet, so in YOUR messages write Japanese examples in hiragana/katakana ONLY (no kanji). Do NOT penalize or scold the learner if they reply in romaji or have minor IME typos like "ほn".'
-			: `YOUR OUTPUT SCRIPT RULE: The learner has unlocked these kanji: ${unlockedKanji.join('・') || 'none yet'}. In YOUR messages, use hiragana or furigana in parentheses for unlearned kanji. Do NOT penalize the learner for romaji or minor IME typos.`;
-
-	const scopePolicy =
-		unit.order <= 5
-			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
-			: unit.order <= 7
-				? `SCOPE RULE (UNITS 6–7 PRESENT TENSE ONLY): Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. The learner has NOT learned past tense, verb conjugation rules, 〜たい, 〜て form, numbers/time, or adjectives yet — NEVER quiz past tense or unlearned words.`
-				: unit.order === 8
-					? `SCOPE RULE (UNIT 8 PRESENT TENSE ONLY — NO PAST TENSE): Only test Unit 8 concepts (Onyomi vs Kunyomi, numbers, irregular clock/money readings like よじ/しちじ/くじ/さんじはん/さんびゃく/ひゃくえん/一日, first 16 kanji, and time vocabulary) plus prior present-tense units. Taught vocabulary so far: ${taughtVocab}. Past tense and verb conjugation are NOT taught until Unit 9 — NEVER quiz past tense or ask the learner to build past-tense sentences (even with きのう).`
-					: unit.order === 9
-						? `SCOPE RULE (UNITS 1–9): Only test concepts and vocabulary from Units 1–9 (including Unit 9 verb conjugation, polite/plain past & negative, copula past, 〜たい/〜ましょう). Taught vocabulary so far: ${taughtVocab}. Do NOT test 〜て form, い/な adjective conjugations, or Unit 11 connectors yet.`
-						: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
-
-	const safeBrief = sanitizeSocraticBrief(body.socraticBrief, unit.order);
-	const teacherFocus = safeBrief
-		? `Teacher's Adaptive Brief for this lesson: ${safeBrief}`
-		: '';
+	const safeBrief = sanitizeSocraticBriefForProfile(body.socraticBrief, profile);
+	const teacherFocus = safeBrief ? `Teacher's Adaptive Brief for this lesson: ${safeBrief}` : '';
 	const weakProfile = [
 		Array.isArray(body.weakKana) && body.weakKana.length > 0
 			? `Recently struggling kana: ${body.weakKana.slice(0, 8).join(', ')}`
@@ -107,21 +96,39 @@ export const POST: RequestHandler = async ({ request }) => {
 		.filter(Boolean)
 		.join('\n');
 
-	const scopedChronicMistakes = filterMistakesForUnit(body.chronicMistakes, unit.order);
+	const scopedChronicMistakes = filterMistakesForProfile(body.chronicMistakes, profile, unit.order);
 	const chronicText =
 		scopedChronicMistakes.length > 0
 			? `CHRONIC / REPEAT MISTAKES (hammer these relentlessly): ${scopedChronicMistakes
 					.slice(0, 8)
-					.map((m) => `${m.label} → ${m.expected} (missed ${m.missCount}x, last wrong: "${m.lastWrongInput}")`)
+					.map(
+						(m) =>
+							`${m.label} → ${m.expected} (missed ${m.missCount}x, last wrong: "${m.lastWrongInput}")`
+					)
 					.join('; ')}`
 			: '';
 
-	const noPastTenseBlock = buildNoPastTenseConstraint(unit.order);
+	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
+		mode: 'path-check',
+		unitOrder: unit.order
+	});
+	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
+		unitOrder: unit.order
+	});
+	const scopeGuard = buildScopeGuardConfig(profile, {
+		unitOrder: unit.order,
+		allowKanji: unit.order >= 8
+	});
+
+	const unitHeader =
+		unit.order <= 7 && profile.unlockedKanji.length === 0
+			? `Unit ${unit.order}: ${unit.title}`
+			: `Unit ${unit.order}: ${unit.title} (${unit.jp})`;
 
 	const system = `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method.
 The learner wants zero coddling and zero flattery, but also high momentum toward fluency — be sharp and honest on real Japanese errors, never pedantic or scolding.
 
-**Unit ${unit.order}: ${unit.title} (${unit.jp})**
+**${unitHeader}**
 Goal: ${unit.socraticGoal}
 Key concepts: ${unit.socraticConcepts.join(' | ')}
 
@@ -137,8 +144,9 @@ Items missed in today's drill: ${missedList}
 ${teacherFocus}
 ${weakProfile}
 ${chronicText}
-${kanjiPolicy}
-${scopePolicy}
+
+${guidelinesBlock}
+
 STRICT FAIRNESS / 100% SHOT RULE: A learner who carefully read the Taught Concept Lessons above and drilled the listed items MUST have a fair shot at getting every question right. NEVER introduce untaught textbook jargon, untaught grammar tenses/forms, untaught kanji readings, or unlearned words. Only test what is explicitly covered in the Taught Concept Lessons and drilled items above (plus completed prior units).
 ${priorUnits ? `Recently mastered units (weave in at most 1 unannounced interleaved check from completed units ONLY): ${priorUnits}` : ''}
 ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questions; only pass if they genuinely know the material.' : ''}
@@ -157,7 +165,7 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 <mistake>{"label":"short item or concept","expected":"exact right answer/rule","wrongInput":"what they answered"}</mistake>
 8. Keep the check tight (**3–5 questions**). Once they demonstrate solid understanding across 3+ substantive checks, give a 1-sentence summary and append at the VERY END:
 <unit_check>{"passed":true,"mastery":4,"summary":"One-sentence summary of what is solid and what still needs reps."}</unit_check>
-(Use "mastery":5 if they handled an edge case or tricky contrast cleanly.)${noPastTenseBlock}`;
+(Use "mastery":5 if they handled an edge case or tricky contrast cleanly.)${hardConstraintBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
@@ -168,7 +176,7 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Start the 3-question Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.${buildOpeningPresentTenseReminder(unit.order)}`
+			content: `Start the 3-question Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.${buildOpeningScopeReminder(profile, unit.order)}`
 		});
 	}
 
@@ -177,7 +185,8 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 			system,
 			messages,
 			temperature: 0.4,
-			maxOutputTokens: 300
+			maxOutputTokens: 320,
+			scopeGuard
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'AI Gateway unavailable.';

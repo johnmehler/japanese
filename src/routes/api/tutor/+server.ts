@@ -2,9 +2,18 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
 import { FLUENCY_PATH } from '$lib/data/path';
-import { buildSocraticSystemPrompt } from '$lib/socratic';
+import {
+	normalizeLearnerProfile,
+	type LearnerKnowledgeProfile
+} from '$lib/learnerProfile';
+import { buildSocraticSystemPrompt, getStageTeachableCapabilities } from '$lib/socratic';
 import { streamTutorResponse } from '$lib/server/aiModel';
-import { containsPastTense } from '$lib/server/scopeGuard';
+import {
+	buildNoPastTenseConstraintForProfile,
+	buildOpeningScopeReminder,
+	buildScopeGuardConfig,
+	isMistakeAllowedForProfile
+} from '$lib/server/scopeGuard';
 
 interface ChatPayload {
 	messages: { role: 'user' | 'assistant'; content: string }[];
@@ -18,6 +27,7 @@ interface ChatPayload {
 	completedUnitIds?: string[];
 	currentPathUnitOrder?: number;
 	unlockedKanji?: string[];
+	learnerProfile?: Partial<LearnerKnowledgeProfile>;
 }
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -30,7 +40,17 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const stage = getStageById(body.stageId || 'kana-phonology');
 	const completedIds = Array.isArray(body.completedUnitIds) ? body.completedUnitIds : [];
-	const studiedUnits = FLUENCY_PATH.filter((u) => completedIds.includes(u.id));
+	const currentPathUnitOrder =
+		typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 1;
+
+	const profile = normalizeLearnerProfile(body.learnerProfile, {
+		unitOrder: currentPathUnitOrder,
+		completedUnitIds: completedIds,
+		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
+		includeCurrentUnit: false
+	});
+
+	const studiedUnits = FLUENCY_PATH.filter((u) => profile.completedUnitIds.includes(u.id));
 	const studiedUnitsSummary =
 		studiedUnits.length > 0
 			? studiedUnits
@@ -38,15 +58,30 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join('\n')
 			: 'None completed yet (early beginner on Unit 1).';
 
-	const currentPathUnitOrder =
-		typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 1;
-	const allowPastTense =
-		stage.id === 'verbs-conjugation' ||
-		stage.number >= 5 ||
-		(currentPathUnitOrder >= 9 && stage.number > 2);
+	const teachable = getStageTeachableCapabilities(stage.id, profile.overrides);
+	const stageTeachesPastTense =
+		stage.id === 'verbs-conjugation' &&
+		(teachable.includes('politeVerbsPast') || teachable.includes('verbClassesPlain'));
+	const stageTeachesTeForm =
+		stage.id === 'verbs-conjugation' && teachable.includes('teFormAdjectives');
+	const stageTeachesAdjectives =
+		stage.id === 'verbs-conjugation' && teachable.includes('teFormAdjectives');
+
+	const scopeGuard = buildScopeGuardConfig(profile, {
+		allowKanji: stage.id === 'kanji-radicals',
+		stageTeachesPastTense,
+		stageTeachesTeForm,
+		stageTeachesAdjectives
+	});
+
+	const hardConstraintBlock = buildNoPastTenseConstraintForProfile(profile, {
+		stageTeachesPastTense
+	});
 
 	const rawNotes = Array.isArray(body.notes) ? body.notes : [];
-	const filteredNotes = allowPastTense ? rawNotes : rawNotes.filter((n) => !containsPastTense(n));
+	const filteredNotes = rawNotes.filter((n) =>
+		isMistakeAllowedForProfile({ label: n, expected: n }, profile)
+	);
 
 	const system = buildSocraticSystemPrompt({
 		stage,
@@ -58,9 +93,9 @@ export const POST: RequestHandler = async ({ request }) => {
 				? body.difficulty
 				: 'standard',
 		notes: filteredNotes,
+		learnerProfile: profile,
 		studiedUnitsSummary,
-		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
-		currentPathUnitOrder
+		hardConstraintBlock
 	});
 
 	const messages = Array.isArray(body.messages)
@@ -75,9 +110,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		: [];
 
 	if (messages.length === 0) {
+		const openingReminder = stageTeachesPastTense
+			? ' (Check the Learner Knowledge Guidelines — teach any unlearned verb/conjugation rule briefly FIRST before quizzing it.)'
+			: buildOpeningScopeReminder(profile);
 		messages.push({
 			role: 'user',
-			content: `Begin my Socratic tutoring session for "${stage.title} (${stage.japaneseTitle})". Start with the diagnostic placement per the Socratic Tutor protocol.${!allowPastTense ? ' (Strictly PRESENT tense only — do NOT ask about or use past tense.)' : ''}`
+			content: `Begin my Socratic tutoring session for "${stage.title}". Start with the diagnostic placement per the Socratic Tutor protocol.${openingReminder}`
 		});
 	}
 
@@ -86,7 +124,8 @@ export const POST: RequestHandler = async ({ request }) => {
 			system,
 			messages,
 			temperature: 0.45,
-			maxOutputTokens: 450
+			maxOutputTokens: 450,
+			scopeGuard
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'AI Gateway request failed.';

@@ -633,13 +633,13 @@ export const FLUENCY_PATH: PathUnit[] = [
 	{
 		id: 'u6-copula-core-vocab',
 		order: 6,
-		title: 'First Sentences: Copula & Core N5 Nouns',
-		jp: 'だ・ですと基本語彙',
+		title: 'First Sentences: Copula (Present & Past) & Core N5 Nouns',
+		jp: 'だ・です（現在・過去）と基本語彙',
 		stageLabel: 'Phase 2 · Kana-First Grammar',
 		pillars: ['vocab', 'grammar'],
 		estimatedMin: 8,
-		brief: 'Build your first real Japanese sentences in pure hiragana using A は B です (polite) and だ (plain), paired with 18 essential N5 nouns for people, places, and everyday food & drink.',
-		keyPoint: 'Japanese is verb-final: です/だ closes the sentence. We stay kana-first here — kanji will substitute in automatically once you learn them.',
+		brief: 'Build your first real Japanese sentences in pure hiragana using the complete 4-way copula grid (です/じゃありません/でした/じゃありませんでした and plain だ/じゃない/だった/じゃなかった), paired with 18 essential N5 nouns.',
+		keyPoint: 'Japanese puts the copula at the end of the sentence — master all 4 cells (present/past × affirmative/negative) right away in pure kana.',
 		lessons: [
 			{
 				id: 'u6-l1',
@@ -676,7 +676,21 @@ export const FLUENCY_PATH: PathUnit[] = [
 					{ jp: 'わたしは がくせいじゃありません。', meaning: 'I am not a student. (polite)', audio: 'わたしは がくせいじゃありません。' },
 					{ jp: 'ともだちは にほんじんじゃない。', meaning: 'My friend is not Japanese. (plain)', audio: 'ともだちは にほんじんじゃない。' }
 				],
-				watchOut: 'Stick to present tense in this unit — affirmative (です / だ) and negative (ではありません / じゃありません / じゃない) only.'
+				watchOut: 'In everyday conversation じゃありません (or じゃないです) is standard polite; ではありません is more formal/written.'
+			},
+			{
+				id: 'u6-l4',
+				title: 'Past Tense Copula: でした / じゃありませんでした (Plain: だった / じゃなかった)',
+				pillar: 'grammar',
+				summary:
+					'To say "A WAS B", swap です → でした (polite) or だ → だった (plain). To say "A WAS NOT B", add でした to the polite negative (じゃありませんでした / ではありませんでした) or swap じゃない → じゃなかった (plain). Together, these 4 forms complete the entire noun copula grid.',
+				examples: [
+					{ jp: 'わたしは がくせいでした。', meaning: 'I was a student. (polite past)', audio: 'わたしは がくせいでした。' },
+					{ jp: 'わたしは せんせいじゃありませんでした。', meaning: 'I was not a teacher. (polite past negative)', audio: 'わたしは せんせいじゃありませんでした。' },
+					{ jp: 'ともだちは がくせいだった。', meaning: 'My friend was a student. (plain past)', audio: 'ともだちは がくせいだった。' },
+					{ jp: 'ともだちは にほんじんじゃなかった。', meaning: 'My friend was not Japanese. (plain past negative)', audio: 'ともだちは にほんじんじゃなかった。' }
+				],
+				watchOut: 'Never say ですした or だったです — polite past is always でした, and plain past is always だった.'
 			}
 		],
 		items: [
@@ -734,29 +748,59 @@ export const FLUENCY_PATH: PathUnit[] = [
 				acceptedAnswers: ['がくせいじゃない'],
 				audioText: '',
 				distractors: ['がくせいです', 'がくせいだない', 'がくせいじゃだ']
+			},
+			{
+				id: 'g:u6-copula-past',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'Turn 「わたしは がくせいです」 into polite past ("I was a student").',
+				subprompt: 'Past polite form of です.',
+				answer: 'わたしは がくせいでした',
+				acceptedAnswers: ['わたしは がくせいでした'],
+				audioText: 'わたしは がくせいでした',
+				distractors: [
+					'わたしは がくせいだったです',
+					'わたしは がくせいですした',
+					'わたしは がくせいじゃありません'
+				]
+			},
+			{
+				id: 'g:u6-copula-past-neg',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'How do you say "I was not a teacher" in polite past negative?',
+				subprompt: 'Add でした onto the polite negative.',
+				answer: 'わたしは せんせいじゃありませんでした',
+				acceptedAnswers: ['わたしは せんせいじゃありませんでした'],
+				audioText: 'わたしは せんせいじゃありませんでした',
+				distractors: [
+					'わたしは せんせいじゃありません',
+					'わたしは せんせいでしたない',
+					'わたしは せんせいじゃないでした'
+				]
 			}
 		],
-		socraticGoal: 'Verify forming present affirmative (A は B です/だ) and present negative (じゃない/ではありません/じゃありません) noun sentences in kana, subject omission, and why topic は is written は but read "wa". Do NOT test past tense yet.',
-		socraticConcepts: ['A は B です / だ (present affirmative)', 'Negative じゃない / じゃありません / ではありません', 'Topic particle は (pronounced "wa")', 'Omission of obvious subjects'],
+		socraticGoal: 'Verify the complete 4-way copula grid in kana: present affirmative (です/だ), present negative (じゃありません/ではありません/じゃない), past affirmative (でした/だった), and past negative (じゃありませんでした/ではありませんでした/じゃなかった), plus topic は and subject omission. Do NOT quiz action verbs or other particles yet.',
+		socraticConcepts: ['A は B です / だ (present affirmative)', 'Present negative: じゃありません / ではありません / じゃない', 'Past copula: でした / だった & じゃありませんでした / じゃなかった', 'Topic particle は (pronounced "wa") & subject omission'],
 		offlineQuestions: [
 			{
-				q: 'Turn 「わたしは がくせいです」 ("I am a student") into polite negative ("I am not a student"). Why is the particle written は instead of わ?',
-				probe: 'Replace です with じゃありません or ではありません.',
-				explain: 'わたしは がくせいではありません (or じゃありません / じゃないです). Particle は is historically preserved as は even though it is pronounced "wa".',
-				accept: [/ではありません|じゃありません|じゃない/i]
+				q: 'Turn 「わたしは がくせいです」 ("I am a student") into polite past ("I was a student") AND polite past negative ("I was not a student").',
+				probe: 'Swap です → でした for past, and add でした onto じゃありません (or ではありません) for past negative.',
+				explain: 'わたしは がくせいでした (was a student) and わたしは がくせいじゃありませんでした / ではありませんでした (was not a student).',
+				accept: [/でした/i]
 			}
 		]
 	},
 	{
 		id: 'u7-particles-core',
 		order: 7,
-		title: 'Core Particles (は・が・を・に・で) & First Verbs',
-		jp: '助詞と基本動詞',
+		title: 'Core Particles & First Polite Verbs (Present & Past)',
+		jp: '助詞と基本動詞（ます・ました）',
 		stageLabel: 'Phase 2 · Kana-First Grammar',
 		pillars: ['vocab', 'grammar'],
-		estimatedMin: 8,
-		brief: 'Master topic は vs focus が, direct object を, companion と, and static/destination に vs action venue/means で using 12 essential N5 verbs and 6 everyday nouns in kana.',
-		keyPoint: 'は frames a known topic; が spotlights new focus. に marks static location/destination; で marks where an action takes place or the means (e.g., でんしゃで).',
+		estimatedMin: 9,
+		brief: 'Master topic は vs focus が, direct object を, companion と, destination に vs action venue/means で, AND the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) using 12 starter N5 verbs in kana.',
+		keyPoint: 'は frames a topic; が spotlights focus; に marks destination; で marks action venue/means. All polite verbs end in the same 4 tense endings: 〜ます, 〜ません, 〜ました, 〜ませんでした.',
 		lessons: [
 			{
 				id: 'u7-l1',
@@ -793,6 +837,20 @@ export const FLUENCY_PATH: PathUnit[] = [
 					{ jp: 'でんしゃで えきに いきます。', meaning: 'I go to the station by train. (means → で)', audio: 'でんしゃで えきに いきます。' }
 				],
 				watchOut: 'Never use に for an active venue: "としょかんに ほんを よみます" is wrong — reading is an action, so it MUST take で!'
+			},
+			{
+				id: 'u7-l4',
+				title: 'Polite Verb 4-Way Grid: 〜ます / 〜ません / 〜ました / 〜ませんでした',
+				pillar: 'grammar',
+				summary:
+					'Japanese verbs do not change for "I/you/he/we" — they change at the end for tense (present/future vs past) and polarity (affirmative vs negative). Every polite verb uses the exact same 4 endings on its ます-stem: 〜ます (do / will do), 〜ません (do not), 〜ました (did), and 〜ませんでした (did not).',
+				examples: [
+					{ jp: 'たべます / たべません / たべました / たべませんでした', reading: 'from たべる (to eat)', meaning: 'eat / don’t eat / ate / didn’t eat', audio: 'たべました' },
+					{ jp: 'としょかんで ほんを よみました。', reading: 'よむ → よみ + ました', meaning: 'I read a book at the library. (past)', audio: 'としょかんで ほんを よみました。' },
+					{ jp: 'でんしゃで がっこうに いきました。', reading: 'いく → いき + ました', meaning: 'I went to school by train. (past)', audio: 'でんしゃで がっこうに いきました。' },
+					{ jp: 'コーヒーを のみませんでした。', reading: 'のむ → のみ + ませんでした', meaning: 'I did not drink coffee. (past negative)', audio: 'コーヒーを のみませんでした。' }
+				],
+				watchOut: 'Starter ます-stems for this unit’s 12 verbs: たべる→たべ, みる→み, のむ→のみ, よむ→よみ, いく→いき, かく→かき, かう→かい, きく→きき, はなす→はなし, する→し, べんきょうする→べんきょうし, くる→き. (Full Godan/Ichidan rules and plain past た-form come in Unit 9!)'
 			}
 		],
 		items: [
@@ -861,16 +919,61 @@ export const FLUENCY_PATH: PathUnit[] = [
 				acceptedAnswers: ['を'],
 				audioText: '',
 				distractors: ['は', 'に', 'で']
+			},
+			{
+				id: 'g:u7-verb-pres-neg',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'How do you say "I do not drink coffee" (polite present negative of のむ)?',
+				subprompt: 'Swap 〜ます → 〜ません.',
+				answer: 'コーヒーを のみません',
+				acceptedAnswers: ['コーヒーを のみません'],
+				audioText: 'コーヒーを のみません',
+				distractors: [
+					'コーヒーを のみませんでした',
+					'コーヒーを のむません',
+					'コーヒーを のみじゃない'
+				]
+			},
+			{
+				id: 'g:u7-verb-past',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'Turn 「ほんを よみます」 into polite past ("I read a book [past]").',
+				subprompt: 'Swap 〜ます → 〜ました.',
+				answer: 'ほんを よみました',
+				acceptedAnswers: ['ほんを よみました'],
+				audioText: 'ほんを よみました',
+				distractors: [
+					'ほんを よみません',
+					'ほんを よむました',
+					'ほんを よみでした'
+				]
+			},
+			{
+				id: 'g:u7-verb-past-neg',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'How do you say "I did not go to school" (polite past negative of いく)?',
+				subprompt: 'Swap 〜ます → 〜ませんでした.',
+				answer: 'がっこうに いきませんでした',
+				acceptedAnswers: ['がっこうに いきませんでした'],
+				audioText: 'がっこうに いきませんでした',
+				distractors: [
+					'がっこうに いきません',
+					'がっこうに いきました',
+					'がっこうに いくませんでした'
+				]
 			}
 		],
-		socraticGoal: 'Test は vs が focus contrast, を direct object, と companion, and に vs で location/means errors using kana-only sentences.',
-		socraticConcepts: ['は topic vs が new focus', 'を direct object & と companion', 'で action venue & means vs に static existence/destination'],
+		socraticGoal: 'Test は vs が focus contrast, を direct object, と companion, に vs で location/means, and the polite 4-way verb tense grid (〜ます / 〜ません / 〜ました / 〜ませんでした) on Unit 7 starter verbs in kana-only sentences. Do NOT test plain past (〜た), Ichidan/Godan terminology, or kanji yet.',
+		socraticConcepts: ['は topic vs が new focus', 'を direct object & と companion', 'で action venue & means vs に destination', 'Polite verb 4-way grid: 〜ます / 〜ません / 〜ました / 〜ませんでした'],
 		offlineQuestions: [
 			{
-				q: 'A learner writes 「がっこうに ほんを よみます」 ("I read a book at school"). Why is に wrong here, and which particle should replace it?',
-				probe: 'Is reading an active event taking place at a venue, or static existence?',
-				explain: 'Use で (がっこうで ほんを よみます). で marks the location where an action happens.',
-				accept: [/で|de/i]
+				q: 'A learner writes 「がっこうに ほんを よみました」 ("I read a book at school"). Why is に wrong here, and how would you make the sentence negative ("I did not read a book at school")?',
+				probe: 'Reading is an action at a venue (で, not に), and polite past negative replaces 〜ました with 〜ませんでした.',
+				explain: 'Use で for action venue and 〜ませんでした for polite past negative: がっこうで ほんを よみませんでした.',
+				accept: [/で.*ませんでした|ませんでした.*で|で/i]
 			}
 		]
 	},
@@ -909,9 +1012,10 @@ export const FLUENCY_PATH: PathUnit[] = [
 					{ jp: '四時 / 七時 / 九時', reading: 'よじ / しちじ / くじ', meaning: '4:00 / 7:00 / 9:00 (NOT よんじ or きゅうじ)', audio: 'よじ' },
 					{ jp: '三時半', reading: 'さんじはん', meaning: '3:30 (half past 3)', audio: 'さんじはん' },
 					{ jp: '百円 / 三百 / 六百 / 八百', reading: 'ひゃくえん / さんびゃく / ろっぴゃく / はっぴゃく', meaning: '100 yen / 300 / 600 / 800', audio: 'さんびゃく' },
-					{ jp: '一日', reading: 'ついたち (1st of month) / いちにち (1 day)', meaning: 'two distinct readings depending on meaning', audio: 'いちにち' }
+					{ jp: '一日', reading: 'ついたち (1st of month) / いちにち (1 day)', meaning: 'two distinct readings depending on meaning', audio: 'いちにち' },
+					{ jp: 'きのう 七時に 本を よみました。', reading: 'きのう しちじに ほんを よみました', meaning: 'Yesterday I read a book at 7:00. (clock time takes に; きのう takes no に)', audio: 'きのう しちじに ほんを よみました。' }
 				],
-				watchOut: '4 o’clock is always よじ (never よんじ), and 9 o’clock is always くじ (never きゅうじ).'
+				watchOut: '4 o’clock is always よじ (never よんじ), and 9 o’clock is always くじ (never きゅうじ). Specific clock times take に (七時に), while relative days (きょう・あした・きのう・まいにち) do NOT take に.'
 			}
 		],
 		items: [
@@ -984,8 +1088,8 @@ export const FLUENCY_PATH: PathUnit[] = [
 				distractors: ['3:00', '3:15', '300 yen']
 			}
 		],
-		socraticGoal: 'Test Onyomi vs Kunyomi intuition (standalone 日 ひ / 月 つき vs compounds 日本 / 毎日, plus 本 exception) and irregular time/money readings (四時 よじ, 九時 くじ, 三時半 さんじはん, 三百 さんびゃく, 百円 ひゃくえん, 一日). Strictly present tense only — do NOT ask past-tense sentences or conjugations (even for きのう).',
-		socraticConcepts: ['Onyomi (compounds) vs Kunyomi (standalone/okurigana)', 'Time/money readings (よじ, しちじ, くじ, さんじはん, さんびゃく, ひゃくえん)', 'Reading 日本, 本, 一日'],
+		socraticGoal: 'Test Onyomi vs Kunyomi intuition (standalone 日 ひ / 月 つき vs compounds 日本 / 毎日, plus 本 exception), irregular time/money readings (四時 よじ, 九時 くじ, 三時半 さんじはん, 三百 さんびゃく, 百円 ひゃくえん, 一日), and time expressions (きのう/きょう/あした/まいにち). Use only polite present/past forms taught in Units 6–7 (if known) — NEVER test plain past (〜た), Ichidan/Godan rules, 〜たい, 〜て form, or adjectives yet.',
+		socraticConcepts: ['Onyomi (compounds) vs Kunyomi (standalone/okurigana)', 'Time/money readings (よじ, しちじ, くじ, さんじはん, さんびゃく, ひゃくえん)', 'Reading 日本, 本, 一日', 'Clock time + に vs relative day words (きのう/きょう/あした) with no に'],
 		offlineQuestions: [
 			{
 				q: 'How is 「四時」 (4 o’clock) read in hiragana, and why is it NOT 「よんじ」?',
@@ -1004,20 +1108,20 @@ export const FLUENCY_PATH: PathUnit[] = [
 	{
 		id: 'u9-verbs-conjugation',
 		order: 9,
-		title: 'N5 Verb Engine & Action Kanji',
-		jp: 'N5動詞活用と漢字②',
+		title: 'N5 Verb Engine (Godan/Ichidan, Plain Past & 〜たい) & Action Kanji',
+		jp: 'N5動詞活用（五段・一段・普通形）と漢字②',
 		stageLabel: 'Phase 3 · JLPT N5 Grammar & Kanji',
 		pillars: ['kanji', 'vocab', 'grammar'],
 		estimatedMin: 9,
-		brief: 'Master N5 past tense & verb conjugation (Ichidan vs Godan, ます/ません/ました/ませんでした, copula past でした/だった, plain ない, 〜ませんか/ましょう, 〜たい) plus 14 core N5 action kanji and 8 daily-routine verbs.',
-		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます/たい, u → a for ない). Past tense uses ました/ませんでした for verbs and でした/だった for nouns.',
+		brief: 'Master how Japanese verb stems actually work: Ichidan vs Godan classification (including sneaky かえる/はいる), plain verb forms (〜ない, 〜た, 〜なかった), invitations/desires (〜ませんか/ましょう/たい), plus 14 core N5 action kanji and 8 daily-routine verbs.',
+		keyPoint: 'Ichidan drops る; Godan shifts the final vowel row (u → i for ます/たい, u → a for ない). Plain past た-form uses the exact same sound changes you will reuse for て-form in Unit 10.',
 		lessons: [
 			{
 				id: 'u9-l1',
 				title: 'Ichidan (る-Verbs) vs Godan (う-Verbs)',
 				pillar: 'grammar',
 				summary:
-					'To build the polite ます-stem: Ichidan verbs (ending in -iru/-eru) simply drop る. Godan verbs shift their final u-row kana to the matching i-row kana (く→き, む→み, す→し, る→り, う→い). Two irregulars: する→します, くる→きます.',
+					'Now unlock the system behind the ます-stems you started using in Unit 7: Ichidan verbs (ending in -iru/-eru) simply drop る. Godan verbs shift their final u-row kana to the matching i-row kana (く→き, む→み, す→し, る→り, う→い). Two irregulars: する→します, くる→きます.',
 				examples: [
 					{ jp: '食べる → 食べます', reading: 'たべる → たべます (Ichidan: drop る)', meaning: 'to eat', audio: 'たべます' },
 					{ jp: '飲む → 飲みます', reading: 'のむ → のみます (Godan: む→み)', meaning: 'to drink', audio: 'のみます' },
@@ -1028,15 +1132,17 @@ export const FLUENCY_PATH: PathUnit[] = [
 			},
 			{
 				id: 'u9-l2',
-				title: 'Polite Past & Negative + Copula Past',
+				title: 'Plain Verb Forms: 〜ない (Negative) & 〜た / 〜なかった (Plain Past)',
 				pillar: 'grammar',
 				summary:
-					'On any verb’s ます-stem: ます (present), ません (negative), ました (past), ませんでした (past negative). For nouns (copula past): でした (polite past) / じゃありませんでした (polite past neg), and だった / じゃなかった (plain). For plain negative verbs (〜ない): Ichidan drops る+ない (たべない); Godan shifts u→a+ない (のまない, いかない; う→わ as in かわない).',
+					'For plain negative (〜ない): Ichidan drops る+ない (たべない); Godan shifts u→a+ない (のまない, いかない; final う shifts to わ as in かわない). For plain past negative, swap 〜ない → 〜なかった (たべなかった, いかなかった). For plain past (〜た): Ichidan drops る+た (たべた); Godan shifts う/つ/る→った (かった, かえった), む/ぶ/ぬ→んだ (のんだ, よんだ), く→いた (かいた; exception 行く→行った), す→した (はなした); irregulars する→した, 来る→きた.',
 				examples: [
-					{ jp: '昨日 ほんを 読みました。', reading: 'きのう ほんを よみました', meaning: 'I read a book yesterday.', audio: 'きのう ほんを よみました。' },
-					{ jp: '昨日は 行きませんでした。', reading: 'きのうは いきませんでした', meaning: 'I did not go yesterday.', audio: 'きのうは いきませんでした。' },
-					{ jp: '昨日は やすみでした。', reading: 'きのうは やすみでした', meaning: 'Yesterday was a day off. (copula past)', audio: 'きのうは やすみでした。' }
-				]
+					{ jp: '食べる → 食べない / 食べた / 食べなかった', reading: 'たべる → たべない / たべた / たべなかった', meaning: 'eat → don’t eat / ate / didn’t eat (plain)', audio: 'たべた' },
+					{ jp: '飲む → 飲まない / 飲んだ', reading: 'のむ → のまない / のんだ', meaning: 'drink → don’t drink / drank (plain)', audio: 'のんだ' },
+					{ jp: '買う → 買わない / 買った', reading: 'かう → かわない / かった (う→わ before ない)', meaning: 'buy → don’t buy / bought (plain)', audio: 'かわない' },
+					{ jp: '行く → 行かない / 行った', reading: 'いく → いかない / いった (key た-form exception!)', meaning: 'go → don’t go / went (plain)', audio: 'いった' }
+				],
+				watchOut: 'Two classic traps: う-ending Godan verbs take わ before ない (買う → 買わない, never 買あない), and 行く becomes 行った (never 行いた)!'
 			},
 			{
 				id: 'u9-l3',
@@ -1108,10 +1214,32 @@ export const FLUENCY_PATH: PathUnit[] = [
 				acceptedAnswers: ['みずを のみたいです'],
 				audioText: '',
 				distractors: ['みずを のむたいです', 'みずを のまたいです', 'みずを のみましょう']
+			},
+			{
+				id: 'g:u9-plain-neg',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'What is the plain negative (〜ない) of 「買う (かう)」 ("don’t buy")?',
+				subprompt: 'Watch the う-ending Godan rule.',
+				answer: '買わない (かわない)',
+				acceptedAnswers: ['買わない (かわない)'],
+				audioText: 'かわない',
+				distractors: ['買あない (かあない)', '買いない (かいない)', '買ない (かない)']
+			},
+			{
+				id: 'g:u9-plain-past',
+				kind: 'choice',
+				category: 'grammar',
+				prompt: 'What is the plain past (た-form) of 「飲む (のむ)」 ("drank")?',
+				subprompt: 'Godan む / ぶ / ぬ sound change.',
+				answer: '飲んだ (のんだ)',
+				acceptedAnswers: ['飲んだ (のんだ)'],
+				audioText: 'のんだ',
+				distractors: ['飲た (のた)', '飲いた (のいた)', '飲った (のった)']
 			}
 		],
-		socraticGoal: 'Test N5 verb classes (たべる vs かえる/はいる), forming polite past/negative (ました/ませんでした and copula past でした/だった), plain 〜ない, 〜ましょう (let’s), and 〜たい (want to).',
-		socraticConcepts: ['Ichidan vs Godan (including sneaky かえる/はいる)', 'ます / ません / ました / ませんでした', 'Copula past でした / だった', 'Plain negative 〜ない', '〜ませんか / 〜ましょう / 〜たい'],
+		socraticGoal: 'Test N5 verb classes (たべる vs かえる/はいる), plain negative (〜ない, including 買う→買わない), plain past (〜た / 〜なかった, including 飲む→飲んだ & 行く→行った), and 〜ませんか / 〜ましょう / 〜たい.',
+		socraticConcepts: ['Ichidan vs Godan (including sneaky かえる/はいる)', 'Plain negative 〜ない (including う→わ)', 'Plain past 〜た / 〜なかった (including 行く→行った)', '〜ませんか / 〜ましょう / 〜たい'],
 		offlineQuestions: [
 			{
 				q: 'Both たべる (eat) and かえる (return home) end in -eru. What is the polite ます-form of かえる, and how do you say "I want to return home" using 〜たい?',

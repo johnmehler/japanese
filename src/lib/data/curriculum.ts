@@ -89,8 +89,8 @@ export const CURRICULUM: CurriculumStage[] = [
 				id: 'copula-politeness',
 				name: 'Copula & Politeness (だ・です)',
 				shortName: 'Copula & register',
-				description: 'Plain vs polite noun/na-adj predicates in present affirmative and negative.',
-				examples: ['学生です / 学生だ', 'じゃない / じゃありません / ではありません']
+				description: 'Plain vs polite noun/na-adj predicates in present and past (affirmative and negative).',
+				examples: ['学生です / 学生でした', 'じゃない / じゃありません / じゃありませんでした']
 			},
 			{
 				id: 'wa-vs-ga',

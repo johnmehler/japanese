@@ -296,12 +296,18 @@ function mergePayloads(storeKey: string, localVal: unknown, cloudVal: unknown): 
 		const bDate = typeof b.lastStudyDate === 'string' ? b.lastStudyDate : null;
 		const lastStudyDate = aDate && bDate ? (aDate >= bDate ? aDate : bDate) : (aDate ?? bDate);
 
+		const knowledgeOverrides = {
+			...((b.knowledgeOverrides ?? {}) as Record<string, boolean>),
+			...((a.knowledgeOverrides ?? {}) as Record<string, boolean>)
+		};
+
 		return {
 			...b,
 			...a,
 			levels,
 			notes,
 			sessions,
+			knowledgeOverrides,
 			streakDays: Math.max(Number(a.streakDays ?? 0), Number(b.streakDays ?? 0)),
 			totalSessions: Math.max(Number(a.totalSessions ?? 0), Number(b.totalSessions ?? 0)),
 			lastStudyDate

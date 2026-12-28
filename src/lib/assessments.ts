@@ -103,7 +103,7 @@ export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = [
 		hasSocraticSection: true,
 		socraticQuestionCount: 4,
 		description:
-			'Two-part cumulative exam: 18 written & listening questions (kana + N5 vocab) followed by a 4-question graded Socratic oral defense on copula and particles.'
+			'Two-part cumulative exam: 18 written & listening questions (kana + N5 vocab + core grammar) followed by a 4-question graded Socratic oral defense on copula, particles, and polite present/past verbs.'
 	},
 	{
 		id: 'quiz-3-kanji-verbs',

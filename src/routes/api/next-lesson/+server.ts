@@ -7,9 +7,14 @@ import { FLUENCY_PATH, type PathItem } from '$lib/data/path';
 import { getKana } from '$lib/data/kana';
 import { n5Vocab, n4Vocab } from '$lib/data/vocab';
 import {
-	buildNoPastTenseConstraint,
-	filterMistakesForUnit,
-	sanitizeSocraticBrief
+	formatKnowledgeGuidelinesForPrompt,
+	normalizeLearnerProfile,
+	type LearnerKnowledgeProfile
+} from '$lib/learnerProfile';
+import {
+	buildNoPastTenseConstraintForProfile,
+	filterMistakesForProfile,
+	sanitizeSocraticBriefForProfile
 } from '$lib/server/scopeGuard';
 
 const DIRECT_GOOGLE_MODEL = 'gemini-3.8-flash';
@@ -33,6 +38,7 @@ interface NextLessonRequest {
 	knownKeys: string[];
 	dueItemIds: string[];
 	unlockedKanji: string[];
+	learnerProfile?: Partial<LearnerKnowledgeProfile>;
 }
 
 export interface AdaptiveLessonPlan {
@@ -161,6 +167,14 @@ export const POST: RequestHandler = async ({ request }) => {
 	const fallback = buildLocalFallbackPlan(body);
 	const unit = FLUENCY_PATH[body.currentUnitIndex] ?? FLUENCY_PATH[0];
 
+	const profile = normalizeLearnerProfile(body.learnerProfile, {
+		unitOrder: unit.order,
+		completedUnitIds: body.completedUnitIds,
+		unlockedKanji: body.unlockedKanji,
+		includeCurrentUnit: true,
+		maxUnitOrder: unit.order
+	});
+
 	const weakKanaText =
 		body.weakKana.length > 0
 			? body.weakKana
@@ -177,7 +191,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join(', ')
 			: 'None';
 
-	const scopedChronic = filterMistakesForUnit(body.chronicMistakes, unit.order);
+	const scopedChronic = filterMistakesForProfile(body.chronicMistakes, profile, unit.order);
 	const chronicText =
 		scopedChronic.length > 0
 			? scopedChronic
@@ -186,12 +200,16 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join(', ')
 			: 'None';
 
-	const noPastRule = buildNoPastTenseConstraint(unit.order);
+	const guidelinesBlock = formatKnowledgeGuidelinesForPrompt(profile, {
+		mode: 'planner',
+		unitOrder: unit.order
+	});
+	const noPastRule = buildNoPastTenseConstraintForProfile(profile, { unitOrder: unit.order });
 
 	const prompt = `You are an extremely rigorous, no-nonsense 1-on-1 Japanese tutor planning the learner's very next 5–8 minute lesson for maximum fluency speed. Zero fluff or encouragement.
 
 Learner Profile:
-- Next unit on pathway: Unit ${unit.order} — ${unit.title} (${unit.jp})
+- Next unit on pathway: Unit ${unit.order} — ${unit.title}
 - Unit concept lessons taught in this unit: ${unit.lessons.map((l) => l.title).join(' | ')}
 - Unit goal: ${unit.socraticGoal}
 - Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
@@ -199,20 +217,23 @@ Learner Profile:
 - Weak / not-sticking kana: ${weakKanaText}
 - Weak / missed vocab: ${unit.order >= 6 ? weakVocabText : 'Ignore vocab until Unit 6 (kana phase)'}
 - Already marked Known: ${body.knownKeys.length} items
-- Unlocked kanji: ${body.unlockedKanji.length > 0 ? body.unlockedKanji.join('・') : 'None yet (stay kana-only)'}
+
+${guidelinesBlock}
 ${noPastRule}
 
 Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 {
   "title": "Short crisp lesson title (4-8 words)",
   "teacherNote": "1-2 blunt, direct sentences stating exactly what repeat mistakes we're eliminating first and what new unit lessons/items come next. No cheerleading.",
-  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and concepts from THIS unit's listed lessons to hammer (STRICTLY stay within this unit's lessons and completed units; never quiz untaught terms, untaught tenses, or unlearned vocab)."
+  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and concepts from THIS unit's listed lessons to hammer (STRICTLY stay within this unit's lessons and the learner's KNOWN guidelines; never quiz untaught terms, untaught tenses, or unlearned vocab)."
 }`;
 
 	try {
 		const googleKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
 		const model = googleKey
-			? createGoogleGenerativeAI({ apiKey: googleKey })(env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL)
+			? createGoogleGenerativeAI({ apiKey: googleKey })(
+					env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL
+				)
 			: GATEWAY_FALLBACK_MODEL;
 
 		const { text } = await generateText({
@@ -232,7 +253,7 @@ Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 			socraticBrief?: string;
 		};
 
-		const safeSocraticBrief = sanitizeSocraticBrief(parsed.socraticBrief, unit.order);
+		const safeSocraticBrief = sanitizeSocraticBriefForProfile(parsed.socraticBrief, profile);
 		const plan: AdaptiveLessonPlan = {
 			...fallback,
 			title: parsed.title?.trim() || fallback.title,

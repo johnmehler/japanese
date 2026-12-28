@@ -24,6 +24,8 @@
 		type MasteryMap
 	} from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
+	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
+	import { loadSocraticState } from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import KanaInput from '$lib/components/KanaInput.svelte';
@@ -457,7 +459,11 @@
 			.map((w) => ({ kana: w.kana, word: w.word, meaning: w.meaning }));
 
 		try {
-			const learnerPathUnitOrder = loadPathProgress().currentUnitIndex + 1;
+			const pathProg = loadPathProgress();
+			const learnerPathUnitOrder = pathProg.currentUnitIndex + 1;
+			const learnerProfile = computeLearnerKnowledgeProfile(pathProg, mastery, {
+				overrides: loadSocraticState().knowledgeOverrides
+			});
 			const res = await fetch(`${base}/api/vocab-sentence`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -472,7 +478,8 @@
 					})),
 					missedWords,
 					unlockedKanji: [...unlockedKanji],
-					messages: history.map((m) => ({ role: m.role, content: m.content }))
+					messages: history.map((m) => ({ role: m.role, content: m.content })),
+					learnerProfile
 				})
 			});
 

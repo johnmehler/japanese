@@ -8,8 +8,15 @@
 		getAllGrammarItems,
 		resolveItemDisplay,
 		type PathItem,
-		type PathUnit
+		type PathUnit,
+		type UnitLesson
 	} from '$lib/data/path';
+	import {
+		computeLearnerKnowledgeProfile,
+		getPastTenseCatchUpBundle,
+		type SkillCapabilityId
+	} from '$lib/learnerProfile';
+	import { loadSocraticState } from '$lib/socratic';
 	import {
 		calibrateStartUnit,
 		completeUnit,
@@ -67,11 +74,16 @@
 	let mastery = $state<MasteryMap>({});
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
+	let socraticOverrides = $state<Partial<Record<SkillCapabilityId, boolean>>>({});
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let showSkillMap = $state(false);
 	let showStudyGuide = $state(false);
 	let expandedNotesUnitId = $state<string | null>(null);
+	let isPastCatchUp = $state(false);
+	let catchUpLessons = $state<UnitLesson[]>([]);
+	let catchUpItems = $state<PathItem[]>([]);
+	let catchUpNotice = $state<string | null>(null);
 
 	const totalKanaCount =
 		hiragana.length + katakana.length + hiraganaDakuten.length + hiraganaYoon.length;
@@ -113,6 +125,42 @@
 	let masteredCount = $derived(getMasteredUnitCount(progress));
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
+	let homeLearnerProfile = $derived(
+		computeLearnerKnowledgeProfile(progress, mastery, { overrides: socraticOverrides })
+	);
+	let sessionLearnerProfile = $derived(
+		computeLearnerKnowledgeProfile(progress, mastery, {
+			includeUnitOrder: sessionUnit.order,
+			maxUnitOrder: sessionUnit.order,
+			overrides: socraticOverrides
+		})
+	);
+	let sessionScopeBadges = $derived.by(() => {
+		const caps = sessionLearnerProfile.capabilities;
+		const badges: string[] = [];
+		if (sessionUnit.order <= 5) {
+			badges.push('Kana reading & mora only');
+			badges.push('No vocab meanings or grammar');
+		} else {
+			if (sessionLearnerProfile.unlockedKanji.length === 0) {
+				badges.push('Kana-only output');
+			} else {
+				badges.push(`${sessionLearnerProfile.unlockedKanji.length} kanji unlocked`);
+			}
+			if (!caps.copulaPast && !caps.politeVerbsPast && !caps.verbClassesPlain) {
+				badges.push('Present tense only (no past)');
+			} else if (caps.copulaPast && !caps.politeVerbsPast && !caps.verbClassesPlain) {
+				badges.push('Copula present & past (no verbs)');
+			} else if (!caps.verbClassesPlain) {
+				badges.push('Polite present & past (no plain た-form)');
+			} else if (!caps.teFormAdjectives) {
+				badges.push('Plain & polite verbs (no て-form/adj)');
+			} else {
+				badges.push(`Scoped through Unit ${sessionUnit.order}`);
+			}
+		}
+		return badges;
+	});
 
 	let kanaKnownCount = $derived(
 		Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && r.status === 'known').length
@@ -158,7 +206,14 @@
 		mastery = loadMasteryMap();
 		mistakeLog = loadMistakeLog();
 		transcript = loadTranscript();
+		socraticOverrides = loadSocraticState().knowledgeOverrides ?? {};
 		mounted = true;
+
+		const catchupParam = $page.url.searchParams.get('catchup');
+		if (catchupParam === 'past') {
+			startPastTenseCatchUp();
+			return;
+		}
 
 		const unitParam = $page.url.searchParams.get('unit');
 		if (unitParam) {
@@ -186,6 +241,7 @@
 				mastery = loadMasteryMap();
 				mistakeLog = loadMistakeLog();
 				transcript = loadTranscript();
+				socraticOverrides = loadSocraticState().knowledgeOverrides ?? {};
 			}
 		};
 		window.addEventListener(SYNC_UPDATED_EVENT, onSyncUpdate);
@@ -279,6 +335,12 @@
 			const completedIds = FLUENCY_PATH.filter(
 				(u) => (progress.unitMastery[u.id] ?? 0) >= 4
 			).map((u) => u.id);
+			const nextUnitOrder = currentUnit.order;
+			const plannerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
+				includeUnitOrder: nextUnitOrder,
+				maxUnitOrder: nextUnitOrder,
+				overrides: socraticOverrides
+			});
 
 			const res = await fetch(`${base}/api/next-lesson`, {
 				method: 'POST',
@@ -291,7 +353,8 @@
 					chronicMistakes: runningMistakes.slice(0, 10),
 					knownKeys,
 					dueItemIds: dueItems.map((d) => d.id),
-					unlockedKanji: [...unlockedKanji]
+					unlockedKanji: [...unlockedKanji],
+					learnerProfile: plannerProfile
 				})
 			});
 
@@ -312,6 +375,7 @@
 	}
 
 	function launchSessionWithPlan(unit: PathUnit, plan: AdaptiveLessonPlan) {
+		isPastCatchUp = false;
 		sessionUnit = unit;
 		isTestOut = false;
 		missedInSession = [];
@@ -343,8 +407,49 @@
 		}
 	}
 
+	function startPastTenseCatchUp() {
+		const bundle = getPastTenseCatchUpBundle(homeLearnerProfile.missingPastCatchUpParts);
+		if (bundle.items.length === 0) return;
+		isPastCatchUp = true;
+		catchUpLessons = bundle.lessons;
+		catchUpItems = bundle.items;
+		activePlan = null;
+		isTestOut = false;
+		missedInSession = [];
+		checkPassed = null;
+		socraticMsgs = [];
+		screen = 'preview';
+		preloadJapaneseAudio([
+			...bundle.lessons.flatMap((l) => l.examples.map((e) => e.audio ?? '')),
+			...bundle.items.map((i) => i.audioText)
+		].filter(Boolean));
+	}
+
+	function markPastTenseAlreadyKnown() {
+		const bundle = getPastTenseCatchUpBundle(homeLearnerProfile.missingPastCatchUpParts);
+		const nextCards = { ...progress.srsCards };
+		const sixDaysMs = 6 * 24 * 60 * 60 * 1000;
+		let nextMastery = mastery;
+		for (const item of bundle.items) {
+			nextCards[item.id] = {
+				id: item.id,
+				easeFactor: 2.5,
+				interval: 6,
+				repetitions: 2,
+				dueDate: Date.now() + sixDaysMs
+			};
+			nextMastery = setManualStatus(nextMastery, itemMasteryKey(item), 'known');
+		}
+		mastery = nextMastery;
+		progress = { ...progress, srsCards: nextCards };
+		savePathProgress(progress);
+		catchUpNotice =
+			'Polite past tense (でした / 〜ました) is now marked known and unlocked across all Socratic tutors.';
+	}
+
 	// Start the unified 3-phase guided session for a specific unit
 	function startGuidedSession(unit: PathUnit = currentUnit, testOut = false) {
+		isPastCatchUp = false;
 		activePlan = null;
 		sessionUnit = unit;
 		isTestOut = testOut;
@@ -374,6 +479,14 @@
 	}
 
 	function startNewMaterialDrill() {
+		if (isPastCatchUp) {
+			drillQueue = shuffle(catchUpItems);
+			phaseTotal = catchUpItems.length;
+			phaseDone = 0;
+			screen = 'drill';
+			loadNextDrillItem();
+			return;
+		}
 		progress = markUnitLessonsRead(progress, sessionUnit.id);
 		const itemsToDrill =
 			activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items;
@@ -390,7 +503,14 @@
 			if (screen === 'reviews') {
 				screen = 'preview';
 			} else if (screen === 'drill') {
-				enterSocraticPhase();
+				if (isPastCatchUp) {
+					isPastCatchUp = false;
+					screen = 'home';
+					catchUpNotice =
+						'Past tense catch-up complete — polite past tense (でした / 〜ました) is now unlocked across all Socratic tutors.';
+				} else {
+					enterSocraticPhase();
+				}
 			}
 			return;
 		}
@@ -643,6 +763,11 @@
 			).map((u) => u.id);
 
 			const { weakKana, weakVocab } = gatherWeakProfile();
+			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
+				includeUnitOrder: sessionUnit.order,
+				maxUnitOrder: sessionUnit.order,
+				overrides: socraticOverrides
+			});
 			const res = await fetch(`${base}/api/path-tutor`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -656,7 +781,8 @@
 					weakKana: weakKana.map((w) => `${w.label} (${w.answer})`),
 					weakVocab: weakVocab.map((w) => `${w.label} (${w.answer})`),
 					chronicMistakes: runningMistakes.slice(0, 8),
-					isTestOut
+					isTestOut,
+					learnerProfile
 				})
 			});
 
@@ -908,6 +1034,35 @@
 		</section>
 	{/if}
 
+	{#if catchUpNotice}
+		<section class="catchup-done-banner card">
+			<span>{catchUpNotice}</span>
+			<button type="button" class="btn btn-ghost btn-xs" onclick={() => (catchUpNotice = null)}>
+				Dismiss
+			</button>
+		</section>
+	{/if}
+
+	{#if homeLearnerProfile.needsPastTenseCatchUp}
+		<section class="catchup-banner card">
+			<div class="catchup-copy">
+				<span class="badge badge-primary">CURRICULUM UPDATE · UNITS 6–7</span>
+				<h2>Polite Past Tense Moved Earlier (でした / 〜ました)</h2>
+				<p>
+					Polite past tense is now taught in Units 6–7 so it pairs naturally with verbs, particles, and time words like <strong>きのう</strong>. Until you complete this 2-minute catch-up, all Socratic tutors will keep past tense strictly off-limits.
+				</p>
+			</div>
+			<div class="catchup-actions">
+				<button type="button" class="btn btn-primary" onclick={startPastTenseCatchUp}>
+					Learn & Drill Past Tense (2 min) →
+				</button>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={markPastTenseAlreadyKnown}>
+					I already know polite past
+				</button>
+			</div>
+		</section>
+	{/if}
+
 	{#if dueAssessment}
 		<section class="exam-due-banner card">
 			<div>
@@ -1146,7 +1301,7 @@
 							>
 								{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}
 							</button>
-							{#if (unit.order === 9 || unit.order === 10) && !isLocked}
+							{#if unit.order >= 7 && unit.order <= 10 && !isLocked}
 								<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">
 									Verb Lab →
 								</a>
@@ -1283,29 +1438,49 @@
 {:else}
 	<!-- ACTIVE GUIDED SESSION SHELL -->
 	<div class="session-topbar">
-		<button type="button" class="btn btn-ghost btn-sm" onclick={() => (screen = 'home')}>
+		<button
+			type="button"
+			class="btn btn-ghost btn-sm"
+			onclick={() => {
+				isPastCatchUp = false;
+				screen = 'home';
+			}}
+		>
 			← Exit to Path
 		</button>
 
-		<div class="stepper">
-			<span class="step-pill" class:active={screen === 'reviews'} class:done={screen !== 'reviews'}>
-				1. Reviews
-			</span>
-			<span class="step-sep">›</span>
-			<span
-				class="step-pill"
-				class:active={screen === 'preview' || screen === 'drill'}
-				class:done={screen === 'socratic' || screen === 'complete'}
-			>
-				2. Unit {sessionUnit.order}
-			</span>
-			<span class="step-sep">›</span>
-			<span class="step-pill" class:active={screen === 'socratic'}>
-				3. Socratic Check
-			</span>
-		</div>
+		{#if isPastCatchUp}
+			<div class="stepper">
+				<span class="step-pill" class:active={screen === 'preview'} class:done={screen === 'drill'}>
+					1. Lessons
+				</span>
+				<span class="step-sep">›</span>
+				<span class="step-pill" class:active={screen === 'drill'}>
+					2. Quick Drill
+				</span>
+			</div>
+			<span class="mono session-unit-tag">でした・ました</span>
+		{:else}
+			<div class="stepper">
+				<span class="step-pill" class:active={screen === 'reviews'} class:done={screen !== 'reviews'}>
+					1. Reviews
+				</span>
+				<span class="step-sep">›</span>
+				<span
+					class="step-pill"
+					class:active={screen === 'preview' || screen === 'drill'}
+					class:done={screen === 'socratic' || screen === 'complete'}
+				>
+					2. Unit {sessionUnit.order}
+				</span>
+				<span class="step-sep">›</span>
+				<span class="step-pill" class:active={screen === 'socratic'}>
+					3. Socratic Check
+				</span>
+			</div>
 
-		<span class="mono session-unit-tag">{sessionUnit.jp}</span>
+			<span class="mono session-unit-tag">{sessionUnit.jp}</span>
+		{/if}
 	</div>
 
 	{#if activePlan?.teacherNote}
@@ -1316,21 +1491,42 @@
 	{/if}
 
 	{#if screen === 'preview'}
-		{@const previewItems = activePlan && activePlan.newItems.length > 0 ? activePlan.newItems : sessionUnit.items}
+		{@const previewLessons = isPastCatchUp ? catchUpLessons : sessionUnit.lessons}
+		{@const previewItems = isPastCatchUp
+			? catchUpItems
+			: activePlan && activePlan.newItems.length > 0
+				? activePlan.newItems
+				: sessionUnit.items}
 		{@const cardPreviewItems = previewItems.filter((it) => it.category !== 'grammar')}
 		{@const conceptDrillCount = previewItems.filter((it) => it.category === 'grammar').length}
 		<section class="preview-card card">
-			<span class="badge badge-primary">Step 2 of 3 · Learn Concepts & Preview Cards</span>
-			<h1 class="jp-serif">{activePlan?.title ?? `Unit ${sessionUnit.order}: ${sessionUnit.title}`}</h1>
-			<p class="key-point">{sessionUnit.keyPoint}</p>
+			<span class="badge badge-primary">
+				{isPastCatchUp
+					? 'Past Tense Catch-Up · Units 6–7'
+					: 'Step 2 of 3 · Learn Concepts & Preview Cards'}
+			</span>
+			<h1 class="jp-serif">
+				{isPastCatchUp
+					? 'Polite Past Tense: でした & 〜ました'
+					: (activePlan?.title ?? `Unit ${sessionUnit.order}: ${sessionUnit.title}`)}
+			</h1>
+			<p class="key-point">
+				{isPastCatchUp
+					? 'Master the 4-way copula grid (です / じゃありません / でした / じゃありませんでした) and the 4-way polite verb grid (〜ます / 〜ません / 〜ました / 〜ませんでした) in pure kana.'
+					: sessionUnit.keyPoint}
+			</p>
 
 			<div class="preview-section-head">
-				<h2>Concept Lessons ({sessionUnit.lessons.length})</h2>
-				<span class="preview-guarantee">Everything tested in your Socratic Check is taught right here.</span>
+				<h2>Concept Lessons ({previewLessons.length})</h2>
+				<span class="preview-guarantee">
+					{isPastCatchUp
+						? 'Completing this short drill unlocks polite past tense across all Socratic tutors.'
+						: 'Everything tested in your Socratic Check is taught right here.'}
+				</span>
 			</div>
 
 			<div class="lesson-stack">
-				{#each sessionUnit.lessons as lesson, idx}
+				{#each previewLessons as lesson, idx}
 					<article class="lesson-card">
 						<div class="lesson-card-head">
 							<span class="badge badge-indigo">
@@ -1407,18 +1603,22 @@
 
 			<div class="preview-footer">
 				<button type="button" class="btn btn-primary btn-xl" onclick={startNewMaterialDrill}>
-					I’ve Read the Lessons — Start Drill ({previewItems.length} items) →
+					{isPastCatchUp
+						? `I’ve Read the Lessons — Start Quick Drill (${previewItems.length} items) →`
+						: `I’ve Read the Lessons — Start Drill (${previewItems.length} items) →`}
 				</button>
-				<button
-					type="button"
-					class="btn btn-ghost"
-					onclick={() => {
-						progress = markUnitLessonsRead(progress, sessionUnit.id);
-						enterSocraticPhase();
-					}}
-				>
-					Skip straight to Socratic Check
-				</button>
+				{#if !isPastCatchUp}
+					<button
+						type="button"
+						class="btn btn-ghost"
+						onclick={() => {
+							progress = markUnitLessonsRead(progress, sessionUnit.id);
+							enterSocraticPhase();
+						}}
+					>
+						Skip straight to Socratic Check
+					</button>
+				{/if}
 			</div>
 		</section>
 	{:else if screen === 'reviews' || screen === 'drill'}
@@ -1426,7 +1626,11 @@
 			{#if currentItem}
 				<div class="drill-head">
 					<span class="badge badge-indigo">
-						{screen === 'reviews' ? 'Step 1 · Due SRS Review' : `Step 2 · Unit ${sessionUnit.order} Recall`}
+						{screen === 'reviews'
+							? 'Step 1 · Due SRS Review'
+							: isPastCatchUp
+								? 'Past Tense Catch-Up Drill'
+								: `Step 2 · Unit ${sessionUnit.order} Recall`}
 					</span>
 					<span class="mono drill-count">
 						{phaseDone}/{phaseTotal} · {drillQueue.length} left
@@ -1545,6 +1749,12 @@
 				<div>
 					<span class="badge badge-primary">Step 3 of 3 · Jane Street Socratic Mastery Check</span>
 					<h2 class="jp-serif">Unit {sessionUnit.order}: {sessionUnit.title}</h2>
+					<div class="scope-strip">
+						<span class="scope-strip-label">Tutor scope:</span>
+						{#each sessionScopeBadges as b}
+							<span class="scope-chip">{b}</span>
+						{/each}
+					</div>
 				</div>
 				<span class="badge" class:badge-success={!offlineSocratic}>
 					{offlineSocratic ? 'Offline Check' : 'Live AI Socratic'}
@@ -2045,6 +2255,81 @@
 		align-items: center;
 		flex-wrap: wrap;
 		margin-top: 0.2rem;
+	}
+
+	.catchup-done-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.75rem 1.1rem;
+		margin-bottom: 1rem;
+		border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+		background: color-mix(in srgb, var(--success) 10%, var(--surface));
+		font-size: 0.86rem;
+		font-weight: 500;
+	}
+
+	.catchup-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1.25rem;
+		flex-wrap: wrap;
+		padding: 1.25rem 1.45rem;
+		margin-bottom: 1.25rem;
+		border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+		background: color-mix(in srgb, var(--primary-soft) 45%, var(--surface));
+	}
+
+	.catchup-copy {
+		flex: 1;
+		min-width: 240px;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+
+	.catchup-copy h2 {
+		font-size: 1.12rem;
+	}
+
+	.catchup-copy p {
+		font-size: 0.86rem;
+		color: var(--text-secondary);
+		line-height: 1.5;
+		max-width: 64ch;
+	}
+
+	.catchup-actions {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 0.4rem;
+		flex-shrink: 0;
+	}
+
+	.scope-strip {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+		margin-top: 0.45rem;
+	}
+
+	.scope-strip-label {
+		font-size: 0.72rem;
+		font-weight: 600;
+		color: var(--text-muted);
+	}
+
+	.scope-chip {
+		padding: 0.14rem 0.5rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface-alt);
+		font-size: 0.72rem;
+		color: var(--text-secondary);
 	}
 
 	.btn-xl {
