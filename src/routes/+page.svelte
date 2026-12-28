@@ -1146,6 +1146,11 @@
 							>
 								{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}
 							</button>
+							{#if (unit.order === 9 || unit.order === 10) && !isLocked}
+								<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">
+									Verb Lab →
+								</a>
+							{/if}
 							{#if chVocab.length > 0 && !isLocked}
 								<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">
 									Vocab Lists →

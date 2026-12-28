@@ -2,6 +2,12 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt, getUnitById } from '$lib/data/path';
 import { streamTutorResponse } from '$lib/server/aiModel';
+import {
+	buildNoPastTenseConstraint,
+	buildOpeningPresentTenseReminder,
+	filterMistakesForUnit,
+	sanitizeSocraticBrief
+} from '$lib/server/scopeGuard';
 
 interface PathTutorPayload {
 	unitId: string;
@@ -25,9 +31,15 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const unit = getUnitById(body.unitId);
+	const scopedMissedItems = filterMistakesForUnit(
+		Array.isArray(body.missedItems)
+			? body.missedItems.map((m) => ({ label: m.prompt, expected: m.answer }))
+			: [],
+		unit.order
+	);
 	const missedList =
-		Array.isArray(body.missedItems) && body.missedItems.length > 0
-			? body.missedItems.map((m) => `${m.prompt} (${m.answer})`).join(', ')
+		scopedMissedItems.length > 0
+			? scopedMissedItems.map((m) => `${m.label} (${m.expected})`).join(', ')
 			: 'None (perfect drill score)';
 
 	const priorUnitObjs = Array.isArray(body.completedUnitIds)
@@ -73,30 +85,38 @@ export const POST: RequestHandler = async ({ request }) => {
 		unit.order <= 5
 			? 'IMPORTANT SCOPE RULE (KANA PHASE): The learner has NOT started vocabulary or grammar yet. ONLY test character recognition, romaji reading, voicing rules, glides, and mora beat counting. NEVER ask the learner to guess the English meaning of a Japanese word — if you use a real word as a reading example, always include its English meaning in parentheses (or just ask how to read it).'
 			: unit.order <= 7
-				? `SCOPE RULE (UNITS 6–7 PRESENT TENSE ONLY): Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. The learner has NOT learned past tense (でした/だった/〜ました/〜た), verb conjugation rules, 〜たい, 〜て form, or adjectives yet — NEVER quiz past tense or unlearned words.`
-				: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
+				? `SCOPE RULE (UNITS 6–7 PRESENT TENSE ONLY): Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. The learner has NOT learned past tense, verb conjugation rules, 〜たい, 〜て form, numbers/time, or adjectives yet — NEVER quiz past tense or unlearned words.`
+				: unit.order === 8
+					? `SCOPE RULE (UNIT 8 PRESENT TENSE ONLY — NO PAST TENSE): Only test Unit 8 concepts (Onyomi vs Kunyomi, numbers, irregular clock/money readings like よじ/しちじ/くじ/さんじはん/さんびゃく/ひゃくえん/一日, first 16 kanji, and time vocabulary) plus prior present-tense units. Taught vocabulary so far: ${taughtVocab}. Past tense and verb conjugation are NOT taught until Unit 9 — NEVER quiz past tense or ask the learner to build past-tense sentences (even with きのう).`
+					: unit.order === 9
+						? `SCOPE RULE (UNITS 1–9): Only test concepts and vocabulary from Units 1–9 (including Unit 9 verb conjugation, polite/plain past & negative, copula past, 〜たい/〜ましょう). Taught vocabulary so far: ${taughtVocab}. Do NOT test 〜て form, い/な adjective conjugations, or Unit 11 connectors yet.`
+						: `SCOPE RULE: Only test concepts and vocabulary from this unit or earlier completed units. Taught vocabulary so far: ${taughtVocab}. Never quiz the learner on unlearned words.`;
 
-	const teacherFocus = body.socraticBrief?.trim()
-		? `Teacher's Adaptive Brief for this lesson: ${body.socraticBrief.trim()}`
+	const safeBrief = sanitizeSocraticBrief(body.socraticBrief, unit.order);
+	const teacherFocus = safeBrief
+		? `Teacher's Adaptive Brief for this lesson: ${safeBrief}`
 		: '';
 	const weakProfile = [
 		Array.isArray(body.weakKana) && body.weakKana.length > 0
 			? `Recently struggling kana: ${body.weakKana.slice(0, 8).join(', ')}`
 			: '',
-		Array.isArray(body.weakVocab) && body.weakVocab.length > 0
+		unit.order >= 6 && Array.isArray(body.weakVocab) && body.weakVocab.length > 0
 			? `Recently struggling vocab: ${body.weakVocab.slice(0, 8).join(', ')}`
 			: ''
 	]
 		.filter(Boolean)
 		.join('\n');
 
+	const scopedChronicMistakes = filterMistakesForUnit(body.chronicMistakes, unit.order);
 	const chronicText =
-		Array.isArray(body.chronicMistakes) && body.chronicMistakes.length > 0
-			? `CHRONIC / REPEAT MISTAKES (hammer these relentlessly): ${body.chronicMistakes
+		scopedChronicMistakes.length > 0
+			? `CHRONIC / REPEAT MISTAKES (hammer these relentlessly): ${scopedChronicMistakes
 					.slice(0, 8)
 					.map((m) => `${m.label} → ${m.expected} (missed ${m.missCount}x, last wrong: "${m.lastWrongInput}")`)
 					.join('; ')}`
 			: '';
+
+	const noPastTenseBlock = buildNoPastTenseConstraint(unit.order);
 
 	const system = `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method.
 The learner wants zero coddling and zero flattery, but also high momentum toward fluency — be sharp and honest on real Japanese errors, never pedantic or scolding.
@@ -137,7 +157,7 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 <mistake>{"label":"short item or concept","expected":"exact right answer/rule","wrongInput":"what they answered"}</mistake>
 8. Keep the check tight (**3–5 questions**). Once they demonstrate solid understanding across 3+ substantive checks, give a 1-sentence summary and append at the VERY END:
 <unit_check>{"passed":true,"mastery":4,"summary":"One-sentence summary of what is solid and what still needs reps."}</unit_check>
-(Use "mastery":5 if they handled an edge case or tricky contrast cleanly.)`;
+(Use "mastery":5 if they handled an edge case or tricky contrast cleanly.)${noPastTenseBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
@@ -148,7 +168,7 @@ ${body.isTestOut ? 'TEST-OUT ATTEMPT: Be thorough across 3–4 diagnostic questi
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Start the 3-question Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.`
+			content: `Start the 3-question Socratic Mastery Check for Unit ${unit.order}: ${unit.title}. Ask Question 1 directly.${buildOpeningPresentTenseReminder(unit.order)}`
 		});
 	}
 

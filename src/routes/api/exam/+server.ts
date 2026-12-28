@@ -3,6 +3,11 @@ import type { RequestHandler } from './$types';
 import { getAssessmentById } from '$lib/assessments';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt } from '$lib/data/path';
 import { streamTutorResponse } from '$lib/server/aiModel';
+import {
+	buildNoPastTenseConstraint,
+	buildOpeningPresentTenseReminder,
+	filterMistakesForUnit
+} from '$lib/server/scopeGuard';
 
 interface ExamPayload {
 	assessmentId: string;
@@ -39,11 +44,22 @@ export const POST: RequestHandler = async ({ request }) => {
 		.map((it) => `${it.prompt}(${it.answer}${it.subprompt ? `, ${it.subprompt}` : ''})`)
 		.join(', ');
 
+	const scopedWrittenMissed = filterMistakesForUnit(
+		Array.isArray(body.writtenMissed)
+			? body.writtenMissed.map((m) => ({
+					label: m.prompt,
+					expected: m.answer,
+					wrongInput: m.wrongInput
+				}))
+			: [],
+		def.unlockAfterUnitOrder
+	);
+
 	const missedText =
-		Array.isArray(body.writtenMissed) && body.writtenMissed.length > 0
-			? body.writtenMissed
+		scopedWrittenMissed.length > 0
+			? scopedWrittenMissed
 					.slice(0, 8)
-					.map((m) => `${m.prompt} → ${m.answer} (wrote "${m.wrongInput}")`)
+					.map((m) => `${m.label} → ${m.expected} (wrote "${m.wrongInput}")`)
 					.join('; ')
 			: 'None (perfect written section)';
 
@@ -58,11 +74,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		: 'STRICT VOCABULARY SCOPE: Kana phase only — do NOT quiz English vocabulary meanings; only test reading, voicing, glides, and mora timing.';
 
 	const grammarScopeRule =
-		def.unlockAfterUnitOrder <= 7
-			? 'STRICT GRAMMAR SCOPE (UNITS 1–7 ONLY): The student has ONLY learned kana, present-tense copula (A は B です/だ and negative じゃありません/ではありません), and core particles (は・が・を・に・で・と) with basic present-tense verbs. They have NOT learned past tense (でした/だった/〜ました/〜ませんでした/〜た), verb conjugation rules, 〜たい, 〜て form, adjectives, or clock/calendar numbers yet. NEVER ask about past tense or use past-tense Japanese forms!'
+		def.unlockAfterUnitOrder <= 8
+			? 'STRICT GRAMMAR SCOPE (PRESENT TENSE ONLY — NO PAST TENSE): The student has ONLY learned kana, present-tense copula (A は B です/だ and present negative じゃありません/ではありません/じゃない), and core particles (は・が・を・に・で・と) with basic present-tense verbs. They have NOT learned past tense, verb conjugation rules, 〜たい, 〜て form, or adjectives yet. NEVER ask about past tense or use past-tense Japanese forms!'
 			: def.unlockAfterUnitOrder <= 9
 				? 'STRICT GRAMMAR SCOPE (UNITS 1–9 ONLY): Do NOT test 〜て form, い/な adjective conjugations, or Unit 11 connectors (から/けど/まえに/あとで/ことができる).'
 				: 'STRICT GRAMMAR SCOPE: Only test grammar explicitly listed in the covered units above.';
+
+	const noPastTenseBlock = buildNoPastTenseConstraint(def.unlockAfterUnitOrder);
 
 	const totalQs = def.socraticQuestionCount || 4;
 
@@ -92,7 +110,7 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 <mistake>{"label":"short item/concept","expected":"correct rule/answer","wrongInput":"student answer"}</mistake>
 6. Test synthesis, production, and edge cases across the covered units (and probe anything they missed in Section I).
 7. Immediately after the student answers **Question ${totalQs} of ${totalQs}**, grade their overall Section II performance strictly on a 0–100 scale (be demanding: 90+ requires sharp precision, <70 if multiple errors), state a concise 2-sentence Examiner Critique, and append this EXACT single-line XML tag at the VERY END:
-<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>`;
+<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>${noPastTenseBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
@@ -103,7 +121,7 @@ STRICT FAIRNESS / 100% SHOT RULE: A student who mastered every Taught Concept Le
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.`
+			content: `Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.${buildOpeningPresentTenseReminder(def.unlockAfterUnitOrder)}`
 		});
 	}
 

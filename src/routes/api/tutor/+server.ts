@@ -4,6 +4,7 @@ import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
 import { FLUENCY_PATH } from '$lib/data/path';
 import { buildSocraticSystemPrompt } from '$lib/socratic';
 import { streamTutorResponse } from '$lib/server/aiModel';
+import { containsPastTense } from '$lib/server/scopeGuard';
 
 interface ChatPayload {
 	messages: { role: 'user' | 'assistant'; content: string }[];
@@ -37,6 +38,16 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join('\n')
 			: 'None completed yet (early beginner on Unit 1).';
 
+	const currentPathUnitOrder =
+		typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 1;
+	const allowPastTense =
+		stage.id === 'verbs-conjugation' ||
+		stage.number >= 5 ||
+		(currentPathUnitOrder >= 9 && stage.number > 2);
+
+	const rawNotes = Array.isArray(body.notes) ? body.notes : [];
+	const filteredNotes = allowPastTense ? rawNotes : rawNotes.filter((n) => !containsPastTense(n));
+
 	const system = buildSocraticSystemPrompt({
 		stage,
 		levels: body.levels ?? {},
@@ -46,11 +57,10 @@ export const POST: RequestHandler = async ({ request }) => {
 			body.difficulty === 'easier' || body.difficulty === 'harder'
 				? body.difficulty
 				: 'standard',
-		notes: Array.isArray(body.notes) ? body.notes : [],
+		notes: filteredNotes,
 		studiedUnitsSummary,
 		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
-		currentPathUnitOrder:
-			typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 1
+		currentPathUnitOrder
 	});
 
 	const messages = Array.isArray(body.messages)
@@ -67,7 +77,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Begin my Socratic tutoring session for "${stage.title} (${stage.japaneseTitle})". Start with the diagnostic placement per the Socratic Tutor protocol.`
+			content: `Begin my Socratic tutoring session for "${stage.title} (${stage.japaneseTitle})". Start with the diagnostic placement per the Socratic Tutor protocol.${!allowPastTense ? ' (Strictly PRESENT tense only — do NOT ask about or use past tense.)' : ''}`
 		});
 	}
 

@@ -1,10 +1,15 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { streamTutorResponse } from '$lib/server/aiModel';
+import {
+	buildNoPastTenseConstraint,
+	buildOpeningPresentTenseReminder
+} from '$lib/server/scopeGuard';
 
 interface VocabSentencePayload {
 	setLabel: string;
 	pathUnitOrder: number;
+	learnerPathUnitOrder?: number;
 	targetWords: { kana: string; word: string; meaning: string }[];
 	missedWords: { kana: string; word: string; meaning: string }[];
 	unlockedKanji: string[];
@@ -19,7 +24,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({ error: 'Invalid JSON request.' }, { status: 400 });
 	}
 
-	const unitOrder = typeof body.pathUnitOrder === 'number' ? body.pathUnitOrder : 7;
+	const setUnitOrder = typeof body.pathUnitOrder === 'number' ? body.pathUnitOrder : 7;
+	const unitOrder =
+		typeof body.learnerPathUnitOrder === 'number'
+			? Math.min(setUnitOrder, body.learnerPathUnitOrder)
+			: setUnitOrder;
 	const targetList = (body.targetWords ?? [])
 		.slice(0, 20)
 		.map((w) => `${w.kana} (${w.meaning})`)
@@ -41,10 +50,14 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const grammarRule =
 		unitOrder <= 7
-			? 'GRAMMAR SCOPE (UNITS 1–7 PRESENT TENSE ONLY): Use ONLY present-tense copula (A は B です/だ, negative じゃありません/ではありません) and core particles (は・が・を・に・で・と) with basic present-tense verbs. NEVER require or use past tense (でした/だった/〜ました/〜た), 〜たい, 〜て form, or unlearned grammar!'
-			: unitOrder <= 9
-				? 'GRAMMAR SCOPE (UNITS 1–9): Present/past polite & plain verbs, copula, core particles, numbers/time, 〜たい/〜ましょう. Do NOT require 〜て form or Unit 11 connectors.'
-				: 'GRAMMAR SCOPE: JLPT N5 grammar (particles, polite/plain verbs, 〜て form, adjectives, connectors).';
+			? 'GRAMMAR SCOPE (UNITS 1–7 PRESENT TENSE ONLY): Use ONLY present-tense copula (A は B です/だ, present negative じゃありません/ではありません/じゃない) and core particles (は・が・を・に・で・と) with basic present-tense verbs. NEVER require or use past tense, 〜たい, 〜て form, or unlearned grammar!'
+			: unitOrder === 8
+				? 'GRAMMAR SCOPE (UNITS 1–8 PRESENT TENSE ONLY — NO PAST TENSE): Use ONLY present-tense copula, core particles, basic present-tense verbs, and numbers/time expressions. Past tense and verb conjugation are NOT taught until Unit 9 — NEVER require or use past tense, 〜たい, 〜ましょう, 〜て form, or adjectives!'
+				: unitOrder === 9
+					? 'GRAMMAR SCOPE (UNITS 1–9): Present/past polite & plain verbs, copula, core particles, numbers/time, 〜たい/〜ましょう. Do NOT require 〜て form or Unit 11 connectors.'
+					: 'GRAMMAR SCOPE: JLPT N5 grammar (particles, polite/plain verbs, 〜て form, adjectives, connectors).';
+
+	const noPastTenseBlock = buildNoPastTenseConstraint(unitOrder);
 
 	const system = `You are a direct, high-standards Japanese teacher running **Stage 4: Sentence Use & Active Mastery** for **${body.setLabel || 'N5 Vocab Set'}**.
 The student just completed Stage 1 (Vocab List), Stage 2 (Rote Recognition), and Stage 3 (Active Recall Typing). Now your job is to lock these words into real memory by making the student USE them in sentences — especially doubling down on words they missed.
@@ -66,7 +79,7 @@ ${grammarRule}
 5. On every genuine vocabulary or grammar error, append at the end:
 <mistake>{"label":"short kana/word","expected":"correct meaning or usage","wrongInput":"student answer"}</mistake>
 6. Immediately after the student completes **Prompt 4 of 4**, give a 1-sentence summary of what stuck and which words (if any) need another SRS pass, and append at the VERY END:
-<vocab_check>{"passed":true,"summary":"One-sentence clinical summary."}</vocab_check>`;
+<vocab_check>{"passed":true,"summary":"One-sentence clinical summary."}</vocab_check>${noPastTenseBlock}`;
 
 	const messages = Array.isArray(body.messages)
 		? body.messages
@@ -77,7 +90,7 @@ ${grammarRule}
 	if (messages.length === 0) {
 		messages.push({
 			role: 'user',
-			content: `Start Stage 4 (Sentence Use) for ${body.setLabel}. Ask Prompt 1 of 4 directly.`
+			content: `Start Stage 4 (Sentence Use) for ${body.setLabel}. Ask Prompt 1 of 4 directly.${buildOpeningPresentTenseReminder(unitOrder)}`
 		});
 	}
 

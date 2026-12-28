@@ -229,8 +229,21 @@ export function buildSocraticSystemPrompt(params: {
 		)
 		.join('\n');
 
+	const allowPastTense =
+		stage.id === 'verbs-conjugation' ||
+		stage.number >= 5 ||
+		(typeof currentPathUnitOrder === 'number' && currentPathUnitOrder >= 9 && stage.number > 2);
+
+	const noPastTenseBlock = !allowPastTense
+		? `
+
+## ABSOLUTE HARD CONSTRAINT — ZERO PAST TENSE
+- Do NOT ask about, quiz, translate, or include past tense in this stage (NO "was/were/did/went/ate", NO でした, だった, じゃありませんでした, じゃなかった, 〜ました, 〜ませんでした, 〜た, 〜なかった).
+- Keep ALL sentences and diagnostic questions strictly in PRESENT / NON-PAST tense (です / だ / じゃありません / ではありません / じゃない / 〜ます / 〜ません).`
+		: '';
+
 	const pathContext = studiedUnitsSummary
-		? `\n## Learner's Fluency Path Progress (Current Unit: ${currentPathUnitOrder ?? 1})\nLessons the learner has already studied on the Path:\n${studiedUnitsSummary}\nUnlocked kanji: ${unlockedKanji && unlockedKanji.length > 0 ? unlockedKanji.join('・') : 'None yet (use hiragana/katakana or add furigana in parentheses for any kanji).'}\n\n## Fairness Rule (No Blind-Siding)\n- NEVER assume the learner already knows terminology or rules (such as onyomi vs kunyomi, Ichidan vs Godan, て-form, etc.) if they have NOT reached the corresponding unit above.\n- If a question in this stage involves a concept they have not studied on the Path yet, briefly explain the rule in 2–3 plain sentences with 1 concrete example FIRST, then ask a focused check question on it.`
+		? `\n## Learner's Fluency Path Progress (Current Unit: ${currentPathUnitOrder ?? 1})\nLessons the learner has already studied on the Path:\n${studiedUnitsSummary}\nUnlocked kanji: ${unlockedKanji && unlockedKanji.length > 0 ? unlockedKanji.join('・') : 'None yet (use hiragana/katakana or add furigana in parentheses for any kanji).'}\n\n## Fairness Rule (No Blind-Siding)\n- NEVER assume the learner already knows terminology or rules (such as past tense, onyomi vs kunyomi, Ichidan vs Godan, て-form, etc.) if they have NOT reached the corresponding unit above.\n- If a question in this stage involves a concept they have not studied on the Path yet (other than banned past tense on Stages 1–2), briefly explain the rule in 2–3 plain sentences with 1 concrete example FIRST, then ask a focused check question on it.`
 		: '';
 
 	return `You are a direct, high-standards one-on-one Japanese tutor using the Jane Street Socratic method. The learner wants zero coddling and zero flattery, but high momentum toward real Japanese fluency. Be sharp on genuine Japanese mistakes (particles, conjugations, readings, grammar) and NEVER pedantic about keyboard/IME typos (like a stray Latin "n" in kana), romaji vs. kana input, or plain-English phrasing when the grammatical concept is clearly right. Drill "${stage.title} (${stage.japaneseTitle})" through active questioning — concise, calm, and never scolding.
@@ -284,7 +297,7 @@ Learner notes/misconceptions so far: ${notes.length > 0 ? notes.join('; ') : 'No
 ## Structured State Sync (REQUIRED when levels or focus change)
 Whenever you update any subskill level, complete the diagnostic, switch focus subskill, or spot a notable misconception, append a single XML block at the VERY END of your response (after your question or map) in this exact JSON format:
 <skill_update>{"focus":"subskill-id","updates":[{"subskillId":"subskill-id","level":2}],"note":"optional concise misconception note"}</skill_update>
-Only use exact subskill IDs from the Current Stage Subskills list above. Keep the JSON valid on one line.`;
+Only use exact subskill IDs from the Current Stage Subskills list above. Keep the JSON valid on one line.${noPastTenseBlock}`;
 }
 
 /**
@@ -355,7 +368,7 @@ export const OFFLINE_SOCRATIC_BANK: Record<string, FallbackPrompt[]> = {
 		{
 			subskillId: 'connecting-particles',
 			question:
-				'Diagnostic Q3: You say 「パンと卵を買いました」 vs 「パンや卵を買いました」. What does the listener infer about your shopping bag in each case?',
+				'Diagnostic Q3: You say 「パンと卵を買います」 vs 「パンや卵を買います」. What does the listener infer about your shopping bag in each case?',
 			probeOnWrong:
 				'One particle implies "that is the complete list", and the other implies "things like X and Y (among others)". Which is which?',
 			explanation:

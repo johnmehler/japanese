@@ -676,7 +676,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 					{ jp: 'わたしは がくせいじゃありません。', meaning: 'I am not a student. (polite)', audio: 'わたしは がくせいじゃありません。' },
 					{ jp: 'ともだちは にほんじんじゃない。', meaning: 'My friend is not Japanese. (plain)', audio: 'ともだちは にほんじんじゃない。' }
 				],
-				watchOut: 'Only present tense is covered here — past tense (でした / だった) comes later in Unit 9.'
+				watchOut: 'Stick to present tense in this unit — affirmative (です / だ) and negative (ではありません / じゃありません / じゃない) only.'
 			}
 		],
 		items: [
@@ -984,7 +984,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				distractors: ['3:00', '3:15', '300 yen']
 			}
 		],
-		socraticGoal: 'Test Onyomi vs Kunyomi intuition (standalone 日 ひ / 月 つき vs compounds 日本 / 毎日, plus 本 exception) and irregular time/money readings (四時 よじ, 九時 くじ, 三時半 さんじはん, 三百 さんびゃく, 百円 ひゃくえん, 一日).',
+		socraticGoal: 'Test Onyomi vs Kunyomi intuition (standalone 日 ひ / 月 つき vs compounds 日本 / 毎日, plus 本 exception) and irregular time/money readings (四時 よじ, 九時 くじ, 三時半 さんじはん, 三百 さんびゃく, 百円 ひゃくえん, 一日). Strictly present tense only — do NOT ask past-tense sentences or conjugations (even for きのう).',
 		socraticConcepts: ['Onyomi (compounds) vs Kunyomi (standalone/okurigana)', 'Time/money readings (よじ, しちじ, くじ, さんじはん, さんびゃく, ひゃくえん)', 'Reading 日本, 本, 一日'],
 		offlineQuestions: [
 			{
@@ -1491,7 +1491,7 @@ export function formatUnitLessonsForPrompt(units: PathUnit[]): string {
 			const lessonLines = u.lessons
 				.map(
 					(l) =>
-						`  - ${l.title}: ${l.summary}${l.watchOut ? ` [Trap: ${l.watchOut}]` : ''}`
+						`  - ${l.title}: ${l.summary}${l.watchOut ? ` [Note: ${l.watchOut}]` : ''}`
 				)
 				.join('\n');
 			return `Unit ${u.order} (${u.title}):\n${lessonLines}`;

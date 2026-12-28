@@ -25,6 +25,7 @@
 		{ href: '/', label: 'Path' },
 		{ href: '/letters', label: 'Kana' },
 		{ href: '/vocab', label: 'Vocab' },
+		{ href: '/verbs', label: 'Verbs' },
 		{ href: '/kanji', label: 'Kanji' },
 		{ href: '/tutor', label: 'Tutor' },
 		{ href: '/exam', label: 'Exams' },

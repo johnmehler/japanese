@@ -6,6 +6,11 @@ import type { RequestHandler } from './$types';
 import { FLUENCY_PATH, type PathItem } from '$lib/data/path';
 import { getKana } from '$lib/data/kana';
 import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+import {
+	buildNoPastTenseConstraint,
+	filterMistakesForUnit,
+	sanitizeSocraticBrief
+} from '$lib/server/scopeGuard';
 
 const DIRECT_GOOGLE_MODEL = 'gemini-3.8-flash';
 const GATEWAY_FALLBACK_MODEL = 'google/gemini-2.5-flash-lite';
@@ -172,13 +177,16 @@ export const POST: RequestHandler = async ({ request }) => {
 					.join(', ')
 			: 'None';
 
+	const scopedChronic = filterMistakesForUnit(body.chronicMistakes, unit.order);
 	const chronicText =
-		Array.isArray(body.chronicMistakes) && body.chronicMistakes.length > 0
-			? body.chronicMistakes
+		scopedChronic.length > 0
+			? scopedChronic
 					.slice(0, 8)
 					.map((m) => `${m.label} (${m.expected}, missed ${m.missCount}x)`)
 					.join(', ')
 			: 'None';
+
+	const noPastRule = buildNoPastTenseConstraint(unit.order);
 
 	const prompt = `You are an extremely rigorous, no-nonsense 1-on-1 Japanese tutor planning the learner's very next 5–8 minute lesson for maximum fluency speed. Zero fluff or encouragement.
 
@@ -189,15 +197,16 @@ Learner Profile:
 - Recently mastered units: ${body.completedUnitIds.length} of ${FLUENCY_PATH.length}
 - Repeat / chronic mistakes (top priority to eliminate): ${chronicText}
 - Weak / not-sticking kana: ${weakKanaText}
-- Weak / missed vocab: ${weakVocabText}
+- Weak / missed vocab: ${unit.order >= 6 ? weakVocabText : 'Ignore vocab until Unit 6 (kana phase)'}
 - Already marked Known: ${body.knownKeys.length} items
 - Unlocked kanji: ${body.unlockedKanji.length > 0 ? body.unlockedKanji.join('・') : 'None yet (stay kana-only)'}
+${noPastRule}
 
 Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 {
   "title": "Short crisp lesson title (4-8 words)",
   "teacherNote": "1-2 blunt, direct sentences stating exactly what repeat mistakes we're eliminating first and what new unit lessons/items come next. No cheerleading.",
-  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and concepts from THIS unit's listed lessons to hammer (STRICTLY stay within this unit's lessons and completed units; never quiz untaught terms or unlearned vocab)."
+  "socraticBrief": "1-2 sentences instructing the Socratic Examiner which exact repeat mistakes and concepts from THIS unit's listed lessons to hammer (STRICTLY stay within this unit's lessons and completed units; never quiz untaught terms, untaught tenses, or unlearned vocab)."
 }`;
 
 	try {
@@ -223,11 +232,12 @@ Return ONLY valid JSON with these exact 3 fields (no markdown fences):
 			socraticBrief?: string;
 		};
 
+		const safeSocraticBrief = sanitizeSocraticBrief(parsed.socraticBrief, unit.order);
 		const plan: AdaptiveLessonPlan = {
 			...fallback,
 			title: parsed.title?.trim() || fallback.title,
 			teacherNote: parsed.teacherNote?.trim() || fallback.teacherNote,
-			socraticBrief: parsed.socraticBrief?.trim() || fallback.socraticBrief,
+			socraticBrief: safeSocraticBrief || fallback.socraticBrief,
 			generatedBy: 'ai-teacher'
 		};
 

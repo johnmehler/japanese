@@ -15,7 +15,7 @@ export interface CurriculumStage {
 	japaneseTitle: string;
 	jlpt: string;
 	summary: string;
-	recommendedDrill?: '/letters' | '/vocab' | '/kanji';
+	recommendedDrill?: '/letters' | '/vocab' | '/kanji' | '/verbs';
 	subskills: Subskill[];
 }
 
@@ -89,8 +89,8 @@ export const CURRICULUM: CurriculumStage[] = [
 				id: 'copula-politeness',
 				name: 'Copula & Politeness (だ・です)',
 				shortName: 'Copula & register',
-				description: 'Plain vs polite noun/na-adj predicates across affirmative, negative, and past.',
-				examples: ['学生です / 学生だ', 'じゃない / ではありません', 'だった / でした']
+				description: 'Plain vs polite noun/na-adj predicates in present affirmative and negative.',
+				examples: ['学生です / 学生だ', 'じゃない / じゃありません / ではありません']
 			},
 			{
 				id: 'wa-vs-ga',
@@ -130,6 +130,7 @@ export const CURRICULUM: CurriculumStage[] = [
 		jlpt: 'JLPT N5–N4',
 		summary:
 			'Build mechanical fluency in Japanese verb stem transformations, the て-form engine, adjectives, and directional giving/receiving.',
+		recommendedDrill: '/verbs',
 		subskills: [
 			{
 				id: 'verb-classes',

@@ -457,12 +457,14 @@
 			.map((w) => ({ kana: w.kana, word: w.word, meaning: w.meaning }));
 
 		try {
+			const learnerPathUnitOrder = loadPathProgress().currentUnitIndex + 1;
 			const res = await fetch(`${base}/api/vocab-sentence`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					setLabel: activeSetTitle,
 					pathUnitOrder: activeSetUnitOrder,
+					learnerPathUnitOrder,
 					targetWords: activeSet.words.map((w) => ({
 						kana: w.kana,
 						word: w.word,
