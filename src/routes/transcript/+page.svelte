@@ -12,7 +12,8 @@
 	import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
 	import { n5Vocab, n4Vocab } from '$lib/data/vocab';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
-	import { formatInline, streamPostText } from '$lib/utils';
+	import { streamTranscriptAudit } from '$lib/tutorClient';
+	import { formatInline } from '$lib/utils';
 	import MistakeList from '$lib/components/MistakeList.svelte';
 
 	let progress = $state<PathProgress>(createDefaultPathProgress());
@@ -106,7 +107,7 @@
 				const b = transcript.bestByAssessment[d.id];
 				return b ? `${d.title}: ${b.passed ? 'PASS' : 'FAIL'} ${b.finalPercent}% (${b.letterGrade})` : `${d.title}: Not taken`;
 			});
-			await streamPostText(`${base}/api/transcript-audit`, {
+			await streamTranscriptAudit({
 				unitsMastered, totalUnits: FLUENCY_PATH.length, currentUnitTitle: `Unit ${currentUnit.order}: ${currentUnit.title}`,
 				examAverage: courseAvg, examsPassed, totalExams: SYLLABUS_ASSESSMENTS.length, examSummary,
 				kanaKnown: kanaStats.known, kanaTotal: totalKana, kanaAccuracy: kanaStats.accuracy,

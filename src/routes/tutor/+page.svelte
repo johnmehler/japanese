@@ -11,7 +11,8 @@
 	import { createDefaultPathProgress, getUnlockedKanjiSet, loadPathProgress, type PathProgress } from '$lib/pathStore';
 	import { loadMasteryMap, type MasteryMap } from '$lib/masteryStore';
 	import { SKILL_CAPABILITIES, computeLearnerKnowledgeProfile, type SkillCapabilityId } from '$lib/learnerProfile';
-	import { streamPostText, stripStreamingTags } from '$lib/utils';
+	import { streamSocraticTutor } from '$lib/tutorClient';
+	import { stripStreamingTags } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import ChatFeed from '$lib/components/ChatFeed.svelte';
 	import type { InputMode } from '$lib/kanaIme';
@@ -167,7 +168,7 @@
 			pathProg = loadPathProgress();
 			masteryMap = loadMasteryMap();
 			const freshProfile = computeLearnerKnowledgeProfile(pathProg, masteryMap, { overrides: tutorState.knowledgeOverrides });
-			const fullRaw = await streamPostText(`${base}/api/tutor`, {
+			const fullRaw = await streamSocraticTutor({
 				messages: history.map((m) => ({ role: m.role, content: m.content })),
 				stageId: targetStageId, levels: tutorState.levels, currentSubskillId: tutorState.currentSubskillId,
 				targetLevel: tutorState.targetLevel, difficulty: tutorState.difficulty, notes: tutorState.notes,

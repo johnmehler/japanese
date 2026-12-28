@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { scheduleDesktopSrsPush } from './desktop';
 import { readLocalJson, writeLocalJson } from './utils';
 
 export type SyncStatus = 'local-only' | 'syncing' | 'synced' | 'offline' | 'error';
@@ -195,6 +196,7 @@ export function notifyStoreChanged(storeKey: string, payload: unknown): void {
 	meta.dirtyKeys[storeKey] = Date.now();
 	writeLocalJson(SYNC_META_KEY, meta);
 	writeGens.set(storeKey, (writeGens.get(storeKey) ?? 0) + 1);
+	scheduleDesktopSrsPush();
 	if (!activeClient || !activeUserId) return;
 
 	pending.set(storeKey, payload);
@@ -324,8 +326,12 @@ async function runSync(mode: 'initial' | 'refresh'): Promise<void> {
 		syncStatus = pending.size > 0 ? 'syncing' : 'synced';
 		lastError = null;
 		emit();
-		if (changedLocal && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(SYNC_UPDATED_EVENT));
+		if (changedLocal && typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent(SYNC_UPDATED_EVENT));
+			scheduleDesktopSrsPush();
+		}
 	} catch (err) {
+		lastPullAt = 0;
 		syncStatus = typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error';
 		lastError = err instanceof Error ? err.message : 'Unable to sync with cloud.';
 		emit();

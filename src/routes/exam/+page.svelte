@@ -14,7 +14,8 @@
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
-	import { acceptKanaRomaji, extractMistakesAndTag, formatClock, shuffle, streamPostText, stripStreamingTags } from '$lib/utils';
+	import { streamExamExaminer } from '$lib/tutorClient';
+	import { acceptKanaRomaji, extractMistakesAndTag, formatClock, shuffle, stripStreamingTags } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import LessonList from '$lib/components/LessonList.svelte';
 	import ChatFeed, { type FeedMessage } from '$lib/components/ChatFeed.svelte';
@@ -177,7 +178,7 @@
 				assumePrerequisitesForInclude: isEarly
 			});
 
-			const full = await streamPostText(`${base}/api/exam`, {
+			const full = await streamExamExaminer({
 				assessmentId: targetId, messages: history.map((m) => ({ role: m.role, content: m.content })),
 				writtenMissed, unlockedKanji: [...unlockedKanji], learnerProfile
 			}, (txt) => { streamingText = stripStreamingTags(txt, ['exam_grade', 'mistake']); void scrollChat(); }, ctrl.signal);

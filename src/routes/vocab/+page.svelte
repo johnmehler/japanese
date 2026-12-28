@@ -9,7 +9,8 @@
 	import { loadSocraticState } from '$lib/socratic';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
-	import { extractMistakesAndTag, isButtonFocused, shuffle, streamPostText, stripStreamingTags } from '$lib/utils';
+	import { streamVocabSentenceCoach } from '$lib/tutorClient';
+	import { extractMistakesAndTag, isButtonFocused, shuffle, stripStreamingTags } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import ChatFeed, { type FeedMessage } from '$lib/components/ChatFeed.svelte';
 	import ChoiceGrid from '$lib/components/ChoiceGrid.svelte';
@@ -224,7 +225,7 @@
 		try {
 			const pathProg = loadPathProgress();
 			const learnerProfile = computeLearnerKnowledgeProfile(pathProg, mastery, { overrides: loadSocraticState().knowledgeOverrides });
-			const full = await streamPostText(`${base}/api/vocab-sentence`, {
+			const full = await streamVocabSentenceCoach({
 				setLabel: activeSetTitle, pathUnitOrder: activeSetUnitOrder, learnerPathUnitOrder: pathProg.currentUnitIndex + 1,
 				targetWords: activeSet.words.map(({ kana, word, meaning }) => ({ kana, word, meaning })),
 				missedWords: activeSet.words.filter((w) => setMissedIds.includes(w.id)).map(({ kana, word, meaning }) => ({ kana, word, meaning })),

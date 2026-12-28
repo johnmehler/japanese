@@ -6,15 +6,16 @@ export interface AuthUserSummary {
 }
 
 declare global {
+	const __NIH_DESKTOP_BUILD__: boolean | undefined;
+	const __NIH_API_ORIGIN__: string | undefined;
+	const __NIH_PUBLIC_SUPABASE_URL__: string | undefined;
+	const __NIH_PUBLIC_SUPABASE_KEY__: string | undefined;
+
 	namespace App {
-		// interface Error {}
 		interface Locals {
 			supabase: SupabaseClient | null;
 			safeGetUser: () => Promise<AuthUserSummary | null>;
 		}
-		// interface PageData {}
-		// interface PageState {}
-		// interface Platform {}
 	}
 }
 

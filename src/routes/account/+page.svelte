@@ -5,6 +5,7 @@
 	import { page } from '$app/stores';
 	import { SYNC_UPDATED_EVENT, flushPendingSyncs, forceSyncNow, getLocalDataSummary, getSyncSnapshot, subscribeSyncStatus, type SyncSnapshot } from '$lib/cloudSync';
 	import { FLUENCY_PATH } from '$lib/data/path';
+	import { getWebAuthRedirectUrl, isDesktopApp } from '$lib/desktop';
 
 	let { data } = $props();
 	let supabase = $derived(data.supabase);
@@ -14,6 +15,9 @@
 	let authMode = $state<'signin' | 'signup' | 'magic'>('signin');
 	let email = $state('');
 	let password = $state('');
+	let otpCode = $state('');
+	let awaitingOtp = $state(false);
+	let desktopMode = $state(false);
 	let submitting = $state(false);
 	let syncingNow = $state(false);
 	let statusMsg = $state<string | null>(null);
@@ -26,6 +30,7 @@
 	$effect(() => { if (user && syncSnap.status === 'synced' && statusMsg?.includes('syncing')) statusMsg = null; });
 
 	onMount(() => {
+		desktopMode = isDesktopApp();
 		refreshSummary();
 		if ($page.url.searchParams.get('error') === 'confirm_failed') {
 			errorMsg = 'That confirmation link expired or was already used. Sign in below or request a fresh link.';
@@ -42,7 +47,7 @@
 		if (authMode !== 'magic' && password.length < 6) { errorMsg = 'Password must be at least 6 characters.'; return; }
 		submitting = true; errorMsg = null; statusMsg = null;
 		try {
-			const emailRedirectTo = `${window.location.origin}${base}/auth/confirm`;
+			const emailRedirectTo = getWebAuthRedirectUrl();
 			if (authMode === 'signin') {
 				const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
 				if (error) throw error;
@@ -53,10 +58,21 @@
 				if (error) throw error;
 				if (d.session) { await invalidate('supabase:auth'); statusMsg = 'Account created & signed in — uploading your local progress now!'; }
 				else statusMsg = 'Account created! Check your inbox for a confirmation link (or disable "Confirm email" in Supabase Auth settings for instant login).';
+			} else if (desktopMode && awaitingOtp && otpCode.trim()) {
+				const { error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: otpCode.trim(), type: 'email' });
+				if (error) throw error;
+				awaitingOtp = false; otpCode = '';
+				await invalidate('supabase:auth');
+				statusMsg = 'Signed in — syncing your progress now…';
 			} else {
 				const { error } = await supabase.auth.signInWithOtp({ email: cleanEmail, options: { emailRedirectTo } });
 				if (error) throw error;
-				statusMsg = 'Magic link sent! Open the link from your email on this device to sign in.';
+				if (desktopMode) {
+					awaitingOtp = true;
+					statusMsg = 'One-time code sent! Enter the 6-digit code from your email below (or use Sign In with password).';
+				} else {
+					statusMsg = 'Magic link sent! Open the link from your email on this device to sign in.';
+				}
 			}
 		} catch (err) { errorMsg = err instanceof Error ? err.message : 'Authentication failed.'; }
 		finally { submitting = false; }
@@ -150,11 +166,16 @@
 							<input type="password" bind:value={password} placeholder={authMode === 'signup' ? 'At least 6 characters' : 'Your password'}
 								autocomplete={authMode === 'signup' ? 'new-password' : 'current-password'} minlength={6} required disabled={submitting} />
 						</label>
+					{:else if desktopMode && awaitingOtp}
+						<label class="field">
+							<span>6-Digit Email Code</span>
+							<input type="text" bind:value={otpCode} placeholder="123456" inputmode="numeric" autocomplete="one-time-code" required disabled={submitting} />
+						</label>
 					{/if}
 					{#if errorMsg}<p class="msg-err">{errorMsg}</p>{/if}
 					{#if statusMsg}<p class="msg-ok">{statusMsg}</p>{/if}
 					<button type="submit" class="btn btn-primary btn-block" disabled={submitting}>
-						{submitting ? 'Working…' : authMode === 'signin' ? 'Sign In & Sync →' : authMode === 'signup' ? 'Create Account & Sync →' : 'Send Magic Link →'}
+						{submitting ? 'Working…' : authMode === 'signin' ? 'Sign In & Sync →' : authMode === 'signup' ? 'Create Account & Sync →' : desktopMode && awaitingOtp ? 'Verify Code & Sync →' : desktopMode ? 'Send Email Code →' : 'Send Magic Link →'}
 					</button>
 				</form>
 			</div>

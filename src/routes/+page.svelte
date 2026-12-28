@@ -17,11 +17,12 @@
 	import { KANJI_LIST } from '$lib/data/kanji';
 	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
-	import type { AdaptiveLessonPlan } from './api/next-lesson/+server';
+	import type { AdaptiveLessonPlan } from '$lib/adaptivePlanner';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
-	import { extractMistakesAndTag, isButtonFocused, shuffle, streamPostText, stripStreamingTags } from '$lib/utils';
+	import { requestAdaptiveLessonPlan, streamPathTutor } from '$lib/tutorClient';
+	import { extractMistakesAndTag, isButtonFocused, shuffle, stripStreamingTags } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
 	import LessonList from '$lib/components/LessonList.svelte';
 	import ChatFeed, { type FeedMessage } from '$lib/components/ChatFeed.svelte';
@@ -130,7 +131,9 @@
 		const catchup = $page.url.searchParams.get('catchup');
 		const unitParam = $page.url.searchParams.get('unit');
 		const notesParam = $page.url.searchParams.get('notes');
+		const actionParam = $page.url.searchParams.get('action');
 		if (catchup === 'past') startPastTenseCatchUp();
+		else if (actionParam === 'due' && progress.calibrated) startGuidedSession(currentUnit, false);
 		else if (unitParam && progress.calibrated) {
 			const u = FLUENCY_PATH.find((x) => x.order === Number(unitParam) || x.id === unitParam);
 			if (u) startGuidedSession(u, false);
@@ -138,7 +141,15 @@
 			const u = FLUENCY_PATH.find((x) => x.id === notesParam || String(x.order) === notesParam);
 			if (u) expandedNotesUnitId = u.id;
 		}
-		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
+		const onOpenDue = () => {
+			loadAll();
+			if (progress.calibrated) startGuidedSession(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0], false);
+		};
+		window.addEventListener('nihongo:start-due-review', onOpenDue);
+		return () => {
+			window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
+			window.removeEventListener('nihongo:start-due-review', onOpenDue);
+		};
 	});
 
 	function toggleUnitNotes(unitId: string) {
@@ -176,25 +187,19 @@
 		try {
 			const { weakKana, weakVocab, knownKeys } = gatherWeakProfile();
 			const completedUnitIds = FLUENCY_PATH.filter((u) => (progress.unitMastery[u.id] ?? 0) >= 4).map((u) => u.id);
-			const res = await fetch(`${base}/api/next-lesson`, {
-				method: 'POST', headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					currentUnitIndex: progress.currentUnitIndex, completedUnitIds, weakKana, weakVocab,
-					chronicMistakes: runningMistakes.slice(0, 10), knownKeys, dueItemIds: dueItems.map((d) => d.id),
-					unlockedKanji: [...unlockedKanji],
-					learnerProfile: computeLearnerKnowledgeProfile(progress, mastery, { includeUnitOrder: currentUnit.order, maxUnitOrder: currentUnit.order })
-				})
+			const plan = await requestAdaptiveLessonPlan({
+				currentUnitIndex: progress.currentUnitIndex, completedUnitIds, weakKana, weakVocab,
+				chronicMistakes: runningMistakes.slice(0, 10), knownKeys, dueItemIds: dueItems.map((d) => d.id),
+				unlockedKanji: [...unlockedKanji],
+				learnerProfile: computeLearnerKnowledgeProfile(progress, mastery, { includeUnitOrder: currentUnit.order, maxUnitOrder: currentUnit.order })
 			});
-			if (res.ok) {
-				const plan = (await res.json()) as AdaptiveLessonPlan;
-				const unit = FLUENCY_PATH.find((u) => u.id === plan.unitId) ?? currentUnit;
-				initSession(unit, false, plan);
-				const seen = new Set<string>();
-				const combined = [...plan.reviewItems, ...getDueReviewItems(progress, 8)].filter((i) => !seen.has(i.prompt) && Boolean(seen.add(i.prompt)));
-				if (combined.length) { drillQueue = shuffle(combined.slice(0, 12)); phaseTotal = drillQueue.length; phaseDone = 0; screen = 'reviews'; loadNextDrillItem(); }
-				else { screen = 'preview'; preloadJapaneseAudio(plan.newItems.map((i) => i.audioText).filter(Boolean)); }
-				return;
-			}
+			const unit = FLUENCY_PATH.find((u) => u.id === plan.unitId) ?? currentUnit;
+			initSession(unit, false, plan);
+			const seen = new Set<string>();
+			const combined = [...plan.reviewItems, ...getDueReviewItems(progress, 8)].filter((i) => !seen.has(i.prompt) && Boolean(seen.add(i.prompt)));
+			if (combined.length) { drillQueue = shuffle(combined.slice(0, 12)); phaseTotal = drillQueue.length; phaseDone = 0; screen = 'reviews'; loadNextDrillItem(); }
+			else { screen = 'preview'; preloadJapaneseAudio(plan.newItems.map((i) => i.audioText).filter(Boolean)); }
+			return;
 		} catch { /* fall through */ } finally { planningLesson = false; }
 		startGuidedSession(currentUnit, false);
 	}
@@ -336,7 +341,7 @@
 			const { weakKana, weakVocab } = gatherWeakProfile();
 			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, { includeUnitOrder: targetUnit.order, maxUnitOrder: targetUnit.order, assumePrerequisitesForInclude: isTestOut });
 
-			const full = await streamPostText(`${base}/api/path-tutor`, {
+			const full = await streamPathTutor({
 				unitId: targetUnit.id, messages: history.map((m) => ({ role: m.role, content: m.content })),
 				missedItems: missedInSession, completedUnitIds, unlockedKanji: [...unlockedKanji],
 				socraticBrief: activePlan?.socraticBrief,

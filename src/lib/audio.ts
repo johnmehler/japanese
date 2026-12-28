@@ -1,4 +1,4 @@
-import { base } from '$app/paths';
+import { fetchDesktopTtsAudio, isDesktopApp, resolveApiUrl } from '$lib/desktop';
 
 const MAX_CACHE = 250;
 const cache = new Map<string, string>();
@@ -28,7 +28,16 @@ async function fetchTtsUrl(text: string): Promise<string | null> {
 
 	const p = (async () => {
 		try {
-			const res = await fetch(`${base}/api/tts?v=3&text=${encodeURIComponent(clean)}`);
+			if (isDesktopApp()) {
+				const res = await fetchDesktopTtsAudio(clean);
+				if (!res || !res.bytes.length) return null;
+				const blob = new Blob([new Uint8Array(res.bytes)], { type: res.mime_type || 'audio/mpeg' });
+				const url = URL.createObjectURL(blob);
+				setCached(clean, url);
+				return url;
+			}
+
+			const res = await fetch(resolveApiUrl(`/api/tts?v=3&text=${encodeURIComponent(clean)}`));
 			if (!res.ok) return null;
 			const blob = await res.blob();
 			if (!blob.size) return null;
@@ -66,11 +75,10 @@ function browserFallback(text: string, rate: number) {
 	if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 	try {
 		const ja = window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('ja'));
-		if (!ja) return;
 		window.speechSynthesis.cancel();
 		const u = new SpeechSynthesisUtterance(text);
 		u.lang = 'ja-JP';
-		u.voice = ja;
+		if (ja) u.voice = ja;
 		u.rate = rate;
 		window.speechSynthesis.speak(u);
 	} catch { /* ignore */ }

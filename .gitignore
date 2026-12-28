@@ -2,10 +2,17 @@ node_modules/
 
 # build output
 dist/
+dist-desktop/
 build/
+build-desktop/
 
 # sveltekit
 .svelte-kit/
+src/.desktop-routes/
+
+# tauri / rust
+src-tauri/target/
+src-tauri/gen/
 
 # debug
 npm-debug.*
@@ -24,6 +31,3 @@ yarn-error.*
 
 # vercel
 .vercel
-
-.vercel
-.env*.local
