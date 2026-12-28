@@ -1,149 +1,94 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { json } from '@sveltejs/kit';
 import { generateText, streamText } from 'ai';
 import { env } from '$env/dynamic/private';
-import {
-	buildScopeRewriteInstruction,
-	detectScopeViolations,
-	type ScopeGuardConfig
-} from './scopeGuard';
+import { buildScopeRewriteInstruction, detectScopeViolations, type ScopeGuardConfig } from './scopeGuard';
 
-const GATEWAY_DEFAULT_MODEL = 'google/gemini-2.5-flash-lite';
-const GATEWAY_FALLBACK_MODELS = ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'];
-const DIRECT_GOOGLE_MODEL = 'gemini-3.8-flash';
+const GATEWAY_MODEL = 'google/gemini-2.5-flash-lite';
+const GATEWAY_FALLBACKS = ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'];
+const DIRECT_MODEL = 'gemini-3.8-flash';
+const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update)>[\s\S]*?<\/\1>/g;
 
-interface StreamTutorParams {
-	system: string;
-	messages: { role: 'user' | 'assistant'; content: string }[];
-	temperature: number;
-	maxOutputTokens: number;
-	scopeGuard?: ScopeGuardConfig;
+export type ChatMsg = { role: 'user' | 'assistant'; content: string };
+
+export async function readJsonBody<T>(request: Request): Promise<T | null> {
+	try { return (await request.json()) as T; } catch { return null; }
 }
 
-const CONTROL_TAG_RE =
-	/<(unit_check|exam_grade|vocab_check|skill_update)>[\s\S]*?<\/\1>/g;
+export function sanitizeMessages(raw: unknown, openingPrompt?: string): ChatMsg[] {
+	const msgs = Array.isArray(raw)
+		? raw
+			.filter((m): m is ChatMsg => Boolean(m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim().length > 0))
+			.map((m) => ({ role: m.role, content: m.content }))
+		: [];
+	if (msgs.length === 0 && openingPrompt) msgs.push({ role: 'user', content: openingPrompt });
+	return msgs;
+}
 
-function preserveTerminalControlTags(original: string, rewritten: string): string {
-	const originalTags = [...original.matchAll(CONTROL_TAG_RE)].map((m) => ({
-		tagName: m[1],
-		full: m[0]
-	}));
-	if (originalTags.length === 0) return rewritten;
-
+function preserveTags(original: string, rewritten: string): string {
 	let out = rewritten.trimEnd();
-	for (const { tagName, full } of originalTags) {
-		const presentRe = new RegExp(`<${tagName}>[\\s\\S]*?<\\/${tagName}>`);
-		if (!presentRe.test(out)) {
-			out = `${out}\n${full}`;
-		}
+	for (const m of original.matchAll(CONTROL_TAG_RE)) {
+		if (!new RegExp(`<${m[1]}>[\\s\\S]*?<\\/${m[1]}>`).test(out)) out = `${out}\n${m[0]}`;
 	}
 	return out;
 }
 
+const directModel = () => {
+	const key = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
+	return key ? createGoogleGenerativeAI({ apiKey: key })(env.GOOGLE_MODEL?.trim() || DIRECT_MODEL) : null;
+};
+
+const gatewayOpts = { google: { thinkingConfig: { thinkingBudget: 0 } }, gateway: { models: GATEWAY_FALLBACKS, caching: 'auto' as const } };
+const directOpts = { google: { thinkingConfig: { thinkingLevel: 'low' as const } } };
+
 export async function generateTutorTextOnce(params: {
-	system?: string;
-	messages?: { role: 'user' | 'assistant'; content: string }[];
-	prompt?: string;
-	temperature: number;
-	maxOutputTokens: number;
+	system?: string; messages?: ChatMsg[]; prompt?: string; temperature: number; maxOutputTokens: number;
 }): Promise<{ text: string; provider: 'google-direct' | 'vercel-gateway' }> {
-	const googleKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-
-	if (googleKey) {
-		try {
-			const google = createGoogleGenerativeAI({ apiKey: googleKey });
-			const modelId = env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL;
-			const result = await generateText({
-				model: google(modelId),
-				...(params.system ? { system: params.system } : {}),
-				...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
-				temperature: params.temperature,
-				maxOutputTokens: params.maxOutputTokens,
-				providerOptions: {
-					google: {
-						thinkingConfig: { thinkingLevel: 'low' }
-					}
-				}
-			});
-			if (result.text.trim()) {
-				return { text: result.text, provider: 'google-direct' };
-			}
-		} catch (err) {
-			console.warn('[aiModel] Google direct call failed, falling back to Vercel AI Gateway:', err instanceof Error ? err.message : err);
-		}
-	}
-
-	const gatewayModel = env.AI_GATEWAY_MODEL?.trim() || GATEWAY_DEFAULT_MODEL;
-	const fallbackResult = await generateText({
-		model: gatewayModel,
+	const baseArgs = {
 		...(params.system ? { system: params.system } : {}),
 		...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
 		temperature: params.temperature,
-		maxOutputTokens: params.maxOutputTokens,
-		providerOptions: {
-			google: {
-				thinkingConfig: { thinkingBudget: 0 }
-			},
-			gateway: {
-				models: GATEWAY_FALLBACK_MODELS,
-				caching: 'auto'
-			}
+		maxOutputTokens: params.maxOutputTokens
+	};
+	const dm = directModel();
+	if (dm) {
+		try {
+			const res = await generateText({ model: dm, ...baseArgs, providerOptions: directOpts });
+			if (res.text.trim()) return { text: res.text, provider: 'google-direct' };
+		} catch (err) {
+			console.warn('[aiModel] Google direct call failed, falling back to Gateway:', err instanceof Error ? err.message : err);
 		}
-	});
-
-	if (!fallbackResult.text.trim()) {
-		throw new Error('AI model returned an empty response.');
 	}
-
-	return { text: fallbackResult.text, provider: 'vercel-gateway' };
+	const res = await generateText({ model: env.AI_GATEWAY_MODEL?.trim() || GATEWAY_MODEL, ...baseArgs, providerOptions: gatewayOpts });
+	if (!res.text.trim()) throw new Error('AI model returned an empty response.');
+	return { text: res.text, provider: 'vercel-gateway' };
 }
 
-/**
- * Streams or scope-verifies a tutor response, preferring direct Google AI Studio when
- * GOOGLE_GENERATIVE_AI_API_KEY is configured, and automatically falling back to Vercel AI Gateway
- * if the direct key fails.
- *
- * When `scopeGuard` is supplied, the draft response is deterministically checked against the
- * learner's locked boundaries (e.g. untaught past tense, て-form, unlearned kanji) BEFORE being
- * sent to the client — and automatically rewritten (up to 2 passes) if any violation slips through,
- * while preserving terminal XML control tags (<unit_check>, <exam_grade>, <vocab_check>, <skill_update>).
- */
-export async function streamTutorResponse(params: StreamTutorParams): Promise<Response> {
+export async function streamTutorResponse(params: {
+	system: string; messages: ChatMsg[]; temperature: number; maxOutputTokens: number; scopeGuard?: ScopeGuardConfig;
+}): Promise<Response> {
 	if (params.scopeGuard) {
 		const guardedSystem = `${params.system}\n\n${params.scopeGuard.perTurnReminder}`;
-		const draft = await generateTutorTextOnce({
-			system: guardedSystem,
-			messages: params.messages,
-			temperature: params.temperature,
-			maxOutputTokens: params.maxOutputTokens
-		});
-
+		const draft = await generateTutorTextOnce({ system: guardedSystem, messages: params.messages, temperature: params.temperature, maxOutputTokens: params.maxOutputTokens });
 		let bestText = draft.text;
 		let bestViolations = detectScopeViolations(draft.text, params.scopeGuard);
 		let provider = draft.provider;
-		let guardStatus: 'clean' | 'rewritten' | 'best-effort' =
-			bestViolations.length === 0 ? 'clean' : 'best-effort';
+		let status: 'clean' | 'rewritten' | 'best-effort' = bestViolations.length === 0 ? 'clean' : 'best-effort';
 
-		for (let attempt = 0; attempt < 2 && bestViolations.length > 0; attempt++) {
+		for (let i = 0; i < 2 && bestViolations.length > 0; i++) {
 			try {
-				const rewriteInstruction = buildScopeRewriteInstruction(bestViolations, params.scopeGuard);
-				const corrected = await generateTutorTextOnce({
+				const corr = await generateTutorTextOnce({
 					system: guardedSystem,
-					messages: [
-						...params.messages,
-						{ role: 'assistant', content: bestText },
-						{ role: 'user', content: rewriteInstruction }
-					],
+					messages: [...params.messages, { role: 'assistant', content: bestText }, { role: 'user', content: buildScopeRewriteInstruction(bestViolations, params.scopeGuard) }],
 					temperature: Math.min(0.2, params.temperature),
 					maxOutputTokens: params.maxOutputTokens
 				});
-				if (corrected.text.trim()) {
-					const withTags = preserveTerminalControlTags(draft.text, corrected.text);
-					const remaining = detectScopeViolations(withTags, params.scopeGuard);
-					if (remaining.length < bestViolations.length) {
-						bestText = withTags;
-						bestViolations = remaining;
-						provider = corrected.provider;
-						guardStatus = remaining.length === 0 ? 'rewritten' : 'best-effort';
+				if (corr.text.trim()) {
+					const withTags = preserveTags(draft.text, corr.text);
+					const rem = detectScopeViolations(withTags, params.scopeGuard);
+					if (rem.length < bestViolations.length) {
+						bestText = withTags; bestViolations = rem; provider = corr.provider;
+						status = rem.length === 0 ? 'rewritten' : 'best-effort';
 					}
 				}
 			} catch (err) {
@@ -151,104 +96,61 @@ export async function streamTutorResponse(params: StreamTutorParams): Promise<Re
 				break;
 			}
 		}
-
 		return new Response(bestText, {
 			status: 200,
-			headers: {
-				'Content-Type': 'text/plain; charset=utf-8',
-				'Cache-Control': 'no-cache, no-transform',
-				'X-Tutor-Provider': provider,
-				'X-Scope-Guard': guardStatus
-			}
+			headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': provider, 'X-Scope-Guard': status }
 		});
 	}
 
-	const googleKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-
-	if (googleKey) {
+	const dm = directModel();
+	if (dm) {
 		try {
-			const google = createGoogleGenerativeAI({ apiKey: googleKey });
-			const modelId = env.GOOGLE_MODEL?.trim() || DIRECT_GOOGLE_MODEL;
-			const result = streamText({
-				model: google(modelId),
-				system: params.system,
-				messages: params.messages,
-				temperature: params.temperature,
-				maxOutputTokens: params.maxOutputTokens,
-				providerOptions: {
-					google: {
-						thinkingConfig: { thinkingLevel: 'low' }
-					}
-				}
-			});
-
-			// Loop past any empty leading chunks (e.g. while thinking starts) before deciding fallback
-			const iterator = result.textStream[Symbol.asyncIterator]();
+			const res = streamText({ model: dm, system: params.system, messages: params.messages, temperature: params.temperature, maxOutputTokens: params.maxOutputTokens, providerOptions: directOpts });
+			const iter = res.textStream[Symbol.asyncIterator]();
 			while (true) {
-				const next = await iterator.next();
+				const next = await iter.next();
 				if (next.done) break;
 				if (next.value) {
-					return createTextStreamResponse(next.value, iterator);
+					const enc = new TextEncoder();
+					const stream = new ReadableStream<Uint8Array>({
+						async start(ctrl) {
+							try {
+								ctrl.enqueue(enc.encode(next.value));
+								while (true) {
+									const { value, done } = await iter.next();
+									if (done) break;
+									if (value) ctrl.enqueue(enc.encode(value));
+								}
+								ctrl.close();
+							} catch (e) { ctrl.error(e); }
+						}
+					});
+					return new Response(stream, {
+						status: 200,
+						headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': 'google-direct' }
+					});
 				}
 			}
 		} catch (err) {
-			console.warn('[aiModel] Google direct stream failed, falling back to Vercel AI Gateway:', err instanceof Error ? err.message : err);
+			console.warn('[aiModel] Google direct stream failed, falling back to Gateway:', err instanceof Error ? err.message : err);
 		}
 	}
 
-	const gatewayModel = env.AI_GATEWAY_MODEL?.trim() || GATEWAY_DEFAULT_MODEL;
-	const fallbackResult = streamText({
-		model: gatewayModel,
-		system: params.system,
-		messages: params.messages,
-		temperature: params.temperature,
-		maxOutputTokens: params.maxOutputTokens,
-		providerOptions: {
-			google: {
-				thinkingConfig: { thinkingBudget: 0 }
-			},
-			gateway: {
-				models: GATEWAY_FALLBACK_MODELS,
-				caching: 'auto'
-			}
-		}
-	});
-
-	return fallbackResult.toTextStreamResponse({
-		headers: {
-			'Cache-Control': 'no-cache, no-transform',
-			'X-Tutor-Provider': 'vercel-gateway'
-		}
-	});
+	const fb = streamText({ model: env.AI_GATEWAY_MODEL?.trim() || GATEWAY_MODEL, system: params.system, messages: params.messages, temperature: params.temperature, maxOutputTokens: params.maxOutputTokens, providerOptions: gatewayOpts });
+	return fb.toTextStreamResponse({ headers: { 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': 'vercel-gateway' } });
 }
 
-function createTextStreamResponse(
-	firstChunk: string,
-	iterator: AsyncIterator<string>
-): Response {
-	const encoder = new TextEncoder();
-	const stream = new ReadableStream<Uint8Array>({
-		async start(controller) {
-			try {
-				controller.enqueue(encoder.encode(firstChunk));
-				while (true) {
-					const { value, done } = await iterator.next();
-					if (done) break;
-					if (value) controller.enqueue(encoder.encode(value));
-				}
-				controller.close();
-			} catch (err) {
-				controller.error(err);
-			}
-		}
-	});
-
-	return new Response(stream, {
-		status: 200,
-		headers: {
-			'Content-Type': 'text/plain; charset=utf-8',
-			'Cache-Control': 'no-cache, no-transform',
-			'X-Tutor-Provider': 'google-direct'
-		}
-	});
+export async function handleTutorStream(
+	params: Parameters<typeof streamTutorResponse>[0],
+	fallbackError: string,
+	fallbackAvailable = false
+): Promise<Response> {
+	try {
+		return await streamTutorResponse(params);
+	} catch (err) {
+		return json(
+			{ error: err instanceof Error ? err.message : fallbackError, ...(fallbackAvailable ? { fallbackAvailable: true } : {}) },
+			{ status: 503 }
+		);
+	}
 }

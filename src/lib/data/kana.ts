@@ -1,129 +1,30 @@
-export type KanaChar = {
-	char: string;
-	romaji: string;
-};
+import { hiraganaToKatakana } from '$lib/kanaIme';
 
+export type KanaChar = { char: string; romaji: string };
 export type KanaSet = 'hiragana' | 'katakana' | 'both' | 'dakuten' | 'yoon';
 
-export const hiragana: KanaChar[] = [
-	{ char: 'あ', romaji: 'a' },
-	{ char: 'い', romaji: 'i' },
-	{ char: 'う', romaji: 'u' },
-	{ char: 'え', romaji: 'e' },
-	{ char: 'お', romaji: 'o' },
-	{ char: 'か', romaji: 'ka' },
-	{ char: 'き', romaji: 'ki' },
-	{ char: 'く', romaji: 'ku' },
-	{ char: 'け', romaji: 'ke' },
-	{ char: 'こ', romaji: 'ko' },
-	{ char: 'さ', romaji: 'sa' },
-	{ char: 'し', romaji: 'shi' },
-	{ char: 'す', romaji: 'su' },
-	{ char: 'せ', romaji: 'se' },
-	{ char: 'そ', romaji: 'so' },
-	{ char: 'た', romaji: 'ta' },
-	{ char: 'ち', romaji: 'chi' },
-	{ char: 'つ', romaji: 'tsu' },
-	{ char: 'て', romaji: 'te' },
-	{ char: 'と', romaji: 'to' },
-	{ char: 'な', romaji: 'na' },
-	{ char: 'に', romaji: 'ni' },
-	{ char: 'ぬ', romaji: 'nu' },
-	{ char: 'ね', romaji: 'ne' },
-	{ char: 'の', romaji: 'no' },
-	{ char: 'は', romaji: 'ha' },
-	{ char: 'ひ', romaji: 'hi' },
-	{ char: 'ふ', romaji: 'fu' },
-	{ char: 'へ', romaji: 'he' },
-	{ char: 'ほ', romaji: 'ho' },
-	{ char: 'ま', romaji: 'ma' },
-	{ char: 'み', romaji: 'mi' },
-	{ char: 'む', romaji: 'mu' },
-	{ char: 'め', romaji: 'me' },
-	{ char: 'も', romaji: 'mo' },
-	{ char: 'や', romaji: 'ya' },
-	{ char: 'ゆ', romaji: 'yu' },
-	{ char: 'よ', romaji: 'yo' },
-	{ char: 'ら', romaji: 'ra' },
-	{ char: 'り', romaji: 'ri' },
-	{ char: 'る', romaji: 'ru' },
-	{ char: 'れ', romaji: 're' },
-	{ char: 'ろ', romaji: 'ro' },
-	{ char: 'わ', romaji: 'wa' },
-	{ char: 'を', romaji: 'wo' },
-	{ char: 'ん', romaji: 'n' },
-];
+const parse = (s: string): KanaChar[] =>
+	s.trim().split(/\s+/).map((p) => {
+		const [char, romaji] = p.split(':');
+		return { char, romaji };
+	});
 
-export const katakana: KanaChar[] = [
-	{ char: 'ア', romaji: 'a' },
-	{ char: 'イ', romaji: 'i' },
-	{ char: 'ウ', romaji: 'u' },
-	{ char: 'エ', romaji: 'e' },
-	{ char: 'オ', romaji: 'o' },
-	{ char: 'カ', romaji: 'ka' },
-	{ char: 'キ', romaji: 'ki' },
-	{ char: 'ク', romaji: 'ku' },
-	{ char: 'ケ', romaji: 'ke' },
-	{ char: 'コ', romaji: 'ko' },
-	{ char: 'サ', romaji: 'sa' },
-	{ char: 'シ', romaji: 'shi' },
-	{ char: 'ス', romaji: 'su' },
-	{ char: 'セ', romaji: 'se' },
-	{ char: 'ソ', romaji: 'so' },
-	{ char: 'タ', romaji: 'ta' },
-	{ char: 'チ', romaji: 'chi' },
-	{ char: 'ツ', romaji: 'tsu' },
-	{ char: 'テ', romaji: 'te' },
-	{ char: 'ト', romaji: 'to' },
-	{ char: 'ナ', romaji: 'na' },
-	{ char: 'ニ', romaji: 'ni' },
-	{ char: 'ヌ', romaji: 'nu' },
-	{ char: 'ネ', romaji: 'ne' },
-	{ char: 'ノ', romaji: 'no' },
-	{ char: 'ハ', romaji: 'ha' },
-	{ char: 'ヒ', romaji: 'hi' },
-	{ char: 'フ', romaji: 'fu' },
-	{ char: 'ヘ', romaji: 'he' },
-	{ char: 'ホ', romaji: 'ho' },
-	{ char: 'マ', romaji: 'ma' },
-	{ char: 'ミ', romaji: 'mi' },
-	{ char: 'ム', romaji: 'mu' },
-	{ char: 'メ', romaji: 'me' },
-	{ char: 'モ', romaji: 'mo' },
-	{ char: 'ヤ', romaji: 'ya' },
-	{ char: 'ユ', romaji: 'yu' },
-	{ char: 'ヨ', romaji: 'yo' },
-	{ char: 'ラ', romaji: 'ra' },
-	{ char: 'リ', romaji: 'ri' },
-	{ char: 'ル', romaji: 'ru' },
-	{ char: 'レ', romaji: 're' },
-	{ char: 'ロ', romaji: 'ro' },
-	{ char: 'ワ', romaji: 'wa' },
-	{ char: 'ヲ', romaji: 'wo' },
-	{ char: 'ン', romaji: 'n' },
-];
+export const hiragana: KanaChar[] = parse(
+	'あ:a い:i う:u え:e お:o か:ka き:ki く:ku け:ke こ:ko さ:sa し:shi す:su せ:se そ:so た:ta ち:chi つ:tsu て:te と:to な:na に:ni ぬ:nu ね:ne の:no は:ha ひ:hi ふ:fu へ:he ほ:ho ま:ma み:mi む:mu め:me も:mo や:ya ゆ:yu よ:yo ら:ra り:ri る:ru れ:re ろ:ro わ:wa を:wo ん:n'
+);
 
-export const hiraganaDakuten: KanaChar[] = [
-	{ char: 'が', romaji: 'ga' }, { char: 'ぎ', romaji: 'gi' }, { char: 'ぐ', romaji: 'gu' }, { char: 'げ', romaji: 'ge' }, { char: 'ご', romaji: 'go' },
-	{ char: 'ざ', romaji: 'za' }, { char: 'じ', romaji: 'ji' }, { char: 'ず', romaji: 'zu' }, { char: 'ぜ', romaji: 'ze' }, { char: 'ぞ', romaji: 'zo' },
-	{ char: 'だ', romaji: 'da' }, { char: 'ぢ', romaji: 'ji' }, { char: 'づ', romaji: 'zu' }, { char: 'で', romaji: 'de' }, { char: 'ど', romaji: 'do' },
-	{ char: 'ば', romaji: 'ba' }, { char: 'び', romaji: 'bi' }, { char: 'ぶ', romaji: 'bu' }, { char: 'べ', romaji: 'be' }, { char: 'ぼ', romaji: 'bo' },
-	{ char: 'ぱ', romaji: 'pa' }, { char: 'ぴ', romaji: 'pi' }, { char: 'ぷ', romaji: 'pu' }, { char: 'ぺ', romaji: 'pe' }, { char: 'ぽ', romaji: 'po' },
-];
+export const katakana: KanaChar[] = hiragana.map(({ char, romaji }) => ({
+	char: hiraganaToKatakana(char),
+	romaji
+}));
 
-export const hiraganaYoon: KanaChar[] = [
-	{ char: 'きゃ', romaji: 'kya' }, { char: 'きゅ', romaji: 'kyu' }, { char: 'きょ', romaji: 'kyo' },
-	{ char: 'しゃ', romaji: 'sha' }, { char: 'しゅ', romaji: 'shu' }, { char: 'しょ', romaji: 'sho' },
-	{ char: 'ちゃ', romaji: 'cha' }, { char: 'ちゅ', romaji: 'chu' }, { char: 'ちょ', romaji: 'cho' },
-	{ char: 'にゃ', romaji: 'nya' }, { char: 'にゅ', romaji: 'nyu' }, { char: 'にょ', romaji: 'nyo' },
-	{ char: 'ひゃ', romaji: 'hya' }, { char: 'ひゅ', romaji: 'hyu' }, { char: 'ひょ', romaji: 'hyo' },
-	{ char: 'みゃ', romaji: 'mya' }, { char: 'みゅ', romaji: 'myu' }, { char: 'みょ', romaji: 'myo' },
-	{ char: 'りゃ', romaji: 'rya' }, { char: 'りゅ', romaji: 'ryu' }, { char: 'りょ', romaji: 'ryo' },
-	{ char: 'ぎゃ', romaji: 'gya' }, { char: 'ぎゅ', romaji: 'gyu' }, { char: 'ぎょ', romaji: 'gyo' },
-	{ char: 'じゃ', romaji: 'ja' }, { char: 'じゅ', romaji: 'ju' }, { char: 'じょ', romaji: 'jo' },
-	{ char: 'びゃ', romaji: 'bya' }, { char: 'びゅ', romaji: 'byu' }, { char: 'びょ', romaji: 'byo' },
-	{ char: 'ぴゃ', romaji: 'pya' }, { char: 'ぴゅ', romaji: 'pyu' }, { char: 'ぴょ', romaji: 'pyo' },
-];
+export const hiraganaDakuten: KanaChar[] = parse(
+	'が:ga ぎ:gi ぐ:gu げ:ge ご:go ざ:za じ:ji ず:zu ぜ:ze ぞ:zo だ:da ぢ:ji づ:zu で:de ど:do ば:ba び:bi ぶ:bu べ:be ぼ:bo ぱ:pa ぴ:pi ぷ:pu ぺ:pe ぽ:po'
+);
+
+export const hiraganaYoon: KanaChar[] = parse(
+	'きゃ:kya きゅ:kyu きょ:kyo しゃ:sha しゅ:shu しょ:sho ちゃ:cha ちゅ:chu ちょ:cho にゃ:nya にゅ:nyu にょ:nyo ひゃ:hya ひゅ:hyu ひょ:hyo みゃ:mya みゅ:myu みょ:myo りゃ:rya りゅ:ryu りょ:ryo ぎゃ:gya ぎゅ:gyu ぎょ:gyo じゃ:ja じゅ:ju じょ:jo びゃ:bya びゅ:byu びょ:byo ぴゃ:pya ぴゅ:pyu ぴょ:pyo'
+);
 
 export function getKana(set: KanaSet): KanaChar[] {
 	if (set === 'hiragana') return hiragana;
