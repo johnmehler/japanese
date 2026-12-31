@@ -47,7 +47,7 @@
 	let hiraKnown = $derived(hiragana.filter((k) => mastery[`kana:${k.char}`]?.status === 'known').length);
 	let kanaKnown = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && r.status === 'known').length);
 	let kanaWeak = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r)).length);
-	let unlockedKanji = $derived(getUnlockedKanjiSet(progress).size);
+	let unlockedKanji = $derived(getUnlockedKanjiSet(progress, mastery).size);
 	let currentUnitOrder = $derived(progress.currentUnitIndex + 1);
 	let hiraganaReady = $derived(hiraKnown >= 36 || (progress.unitMastery['u3-hiragana-3'] ?? 0) >= 4 || currentUnitOrder >= 4);
 	let effectiveKanjiCount = $derived(Math.max(unlockedKanji, kanjiSrsCount));

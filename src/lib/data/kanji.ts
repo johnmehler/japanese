@@ -85,6 +85,15 @@ const ROWS: Row[] = [
 	['te', '手', 'hand', 'シュ', 'て', '手', 'hand', 4, 'p', 'Fingers and palm hooked downward.', '手紙|てがみ|letter;上手|じょうず|skillful'],
 	['kokoro', '心', 'heart, mind, spirit', 'シン', 'こころ', '心', 'heart', 4, 'p', 'A beating heart with three droplets of emotion.', '安心|あんしん|relief, peace of mind;心配|しんぱい|worry', 'N4'],
 	['tomo', '友', 'friend', 'ユウ', 'とも', '又', 'right hand', 4, 'p', 'Two hands clasping each other in friendship.', '友達|ともだち|friend;友人|ゆうじん|friend (formal)'],
+	['watashi', '私', 'I, me, private', 'シ', 'わたし,わたくし', '禾', 'grain', 7, 'p', 'Grain (禾) gathered privately to oneself (ム) — I, me, private.', '私|わたし|I, me;私立|しりつ|private (school)'],
+	['au', '会', 'meet, association', 'カイ,エ', 'あ(う)', '人', 'person', 6, 'a', 'People meeting together under one roof (人) above clouds (云).', '会う|あう|to meet;会社|かいしゃ|company'],
+	['sha', '社', 'company, society, shrine', 'シャ', 'やしろ', '礻', 'spirit / altar', 7, 'l', 'Altar (礻) on the ground (土) — community, shrine, or company.', '会社|かいしゃ|company;社会|しゃかい|society'],
+	['ki-spirit', '気', 'spirit, air, energy', 'キ,ケ', '', '气', 'steam / air', 6, 'n', 'Rising steam/air (气) radiating energy (メ) — mood, weather, electricity.', '天気|てんき|weather;電気|でんき|electricity;元気|げんき|healthy, energetic'],
+	['asa', '朝', 'morning', 'チョウ', 'あさ', '月', 'moon', 12, 't', 'The sun (日) rising through grass (十/十) as the moon (月) fades — morning.', '朝|あさ|morning;毎朝|まいあさ|every morning'],
+	['yoru', '夜', 'night, evening', 'ヤ', 'よ,よる', '夕', 'evening', 8, 't', 'A person (亻) resting under a roof (亠) in the evening (夕) — night.', '夜|よる|night;今夜|こんや|tonight'],
+	['kaeru', '帰', 'return home', 'キ', 'かえ(る)', '止', 'stop', 10, 'a', 'Putting away the broom (帚) at the end of the day to return home.', '帰る|かえる|to return home;帰国|きこく|returning to one’s country'],
+	['shi-serve', '仕', 'serve, attend, work', 'シ,ジ', 'つか(える)', '亻', 'person', 5, 'a', 'A person (亻) serving as a scholar/official (士) — work.', '仕事|しごと|work, job;仕方|しかた|way, method'],
+	['koto', '事', 'thing, matter, business', 'ジ', 'こと', '亅', 'hook', 8, 'l', 'A hand holding a record brush over important affairs — matter, business.', '仕事|しごと|work, job;食事|しょくじ|meal'],
 	// Core Actions
 	['iku', '行', 'go, carry out', 'コウ,ギョウ', 'い(く),おこな(う)', '行', 'go / crossroads', 6, 'a', 'A four-way street intersection where travelers go.', '行く|いく|to go;旅行|りょこう|travel, trip'],
 	['kuru', '来', 'come, next', 'ライ', 'く(る)', '木', 'tree', 7, 'a', 'A wheat stalk coming up into full harvest.', '来る|くる|to come;来週|らいしゅう|next week'],
@@ -211,3 +220,6 @@ export const KANJI_LIST: KanjiItem[] = ROWS.map(
 		compounds: mkCompounds(compounds)
 	})
 );
+
+const KANJI_BY_CHAR = new Map<string, KanjiItem>(KANJI_LIST.map((k) => [k.char, k]));
+export const getKanjiByChar = (char: string): KanjiItem | undefined => KANJI_BY_CHAR.get(char);

@@ -62,7 +62,7 @@
 
 	onDestroy(() => { stopTimer(); clearAudio(); examinerAbort?.abort(); });
 
-	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
+	let unlockedKanji = $derived(getUnlockedKanjiSet(progress, mastery));
 	let courseAvg = $derived(computeCourseAverage(transcript));
 	let passedCount = $derived(SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
 	let currentQ = $derived(questions[qIndex] ?? null);
@@ -294,7 +294,7 @@
 									<span class="badge" class:badge-success={done}>{done ? 'Mastered ✓' : 'In Progress'}</span>
 									{#if !done}<a href={`${base}/?unit=${g.unit.order}`} class="btn btn-ghost btn-xs">Drill Unit →</a>{/if}
 								</div>
-								<LessonList lessons={g.lessons} compact />
+								<LessonList lessons={g.lessons} compact {unlockedKanji} />
 							</div>
 						{/each}
 					</div>

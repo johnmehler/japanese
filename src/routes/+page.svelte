@@ -15,6 +15,7 @@
 		logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap, type MistakeEntry
 	} from '$lib/masteryStore';
 	import { getKana } from '$lib/data/kana';
+	import { getKanjiByChar } from '$lib/data/kanji';
 	import { getN5VocabForPathUnit, n4Vocab, n5TopicUnits, n5Vocab } from '$lib/data/vocab';
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
 	import {
@@ -76,6 +77,9 @@
 	let socraticImeMode = $state<InputMode>('en');
 	let inputEl = $state<KanaInput | null>(null);
 	let flaggedCurrent = $state(false);
+	let showKanjiHint = $state(false);
+	let previewKanjiView = $state<'walkthrough' | 'grid'>('walkthrough');
+	let previewKanjiIdx = $state(0);
 
 	let socraticMsgs = $state<FeedMessage[]>([]);
 	let socraticInput = $state('');
@@ -99,7 +103,7 @@
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
 	let dueItems = $derived(getDueReviewItems(progress));
 	let masteredCount = $derived(getMasteredUnitCount(progress));
-	let unlockedKanji = $derived(getUnlockedKanjiSet(progress));
+	let unlockedKanji = $derived(getUnlockedKanjiSet(progress, mastery));
 	let asciiMap = $derived(renderPathAsciiMap(progress));
 	let homeProfile = $derived(computeLearnerKnowledgeProfile(progress, mastery));
 	let sessionProfile = $derived(computeLearnerKnowledgeProfile(progress, mastery, { includeUnitOrder: sessionUnit.order, maxUnitOrder: sessionUnit.order, assumePrerequisitesForInclude: isTestOut }));
@@ -202,6 +206,7 @@
 
 	function initSession(unit: PathUnit, testOut: boolean, plan: AdaptiveLessonPlan | null) {
 		isPastCatchUp = false; sessionUnit = unit; activePlan = plan; isTestOut = testOut;
+		previewKanjiIdx = 0; previewKanjiView = 'walkthrough'; showKanjiHint = false;
 		missedInSession = []; checkPassed = null; socraticMsgs = []; offlineSocratic = false; offlineIdx = 0; offlineTries = 0;
 	}
 
@@ -312,7 +317,7 @@
 			return;
 		}
 		const item = drillQueue[0];
-		currentItem = item; typedAnswer = ''; selectedChoice = null; feedback = 'none'; flaggedCurrent = false;
+		currentItem = item; typedAnswer = ''; selectedChoice = null; feedback = 'none'; flaggedCurrent = false; showKanjiHint = false;
 		if (item.kind === 'choice') {
 			const pool = (item.distractors ?? []).filter((d) => d !== item.answer);
 			choices = shuffle([item.answer, ...shuffle(pool).slice(0, 3)]);
@@ -321,9 +326,10 @@
 
 	function gradeDrill(ok: boolean) {
 		if (!currentItem) return;
+		const cleanOk = ok && !showKanjiHint;
 		feedback = ok ? 'correct' : 'wrong';
-		progress = recordSrsReview(progress, currentItem.id, ok);
-		mastery = recordAttempt(mastery, itemMasteryKey(currentItem), ok);
+		progress = recordSrsReview(progress, currentItem.id, cleanOk);
+		mastery = recordAttempt(mastery, itemMasteryKey(currentItem), cleanOk);
 		if (currentItem.audioText) speakJapanese(currentItem.audioText);
 		if (!ok) {
 			mistakeLog = logMistake(mistakeLog, {
@@ -332,6 +338,9 @@
 				wrongInput: currentItem.kind === 'type' ? typedAnswer : selectedChoice ?? '', audioText: currentItem.audioText
 			});
 			if (!missedInSession.some((m) => m.prompt === currentItem?.prompt)) missedInSession = [...missedInSession, { prompt: currentItem.prompt, answer: currentItem.answer }];
+		} else if (showKanjiHint) {
+			// Answered correctly with a hint — let them read the confirmation briefly, then re-queue for a clean rep
+			autoAdvanceTimer = setTimeout(advanceDrill, 850);
 		} else {
 			phaseDone += 1;
 			autoAdvanceTimer = setTimeout(advanceDrill, 480);
@@ -342,7 +351,7 @@
 		clearTimer();
 		if (!currentItem) return;
 		const rest = drillQueue.slice(1);
-		if (feedback === 'wrong') rest.splice(Math.min(2, rest.length), 0, currentItem);
+		if (feedback === 'wrong' || showKanjiHint) rest.splice(Math.min(2, rest.length), 0, currentItem);
 		drillQueue = rest; loadNextDrillItem();
 	}
 
@@ -618,7 +627,7 @@
 							<strong style="flex:1">{unit.title}</strong>
 							<span class="badge" class:badge-success={unlocked}>{unlocked ? `${unit.lessons.length} lessons` : 'Upcoming'}</span>
 						</summary>
-						<div style="margin-top:0.65rem"><LessonList lessons={unit.lessons} compact /></div>
+						<div style="margin-top:0.65rem"><LessonList lessons={unit.lessons} compact {unlockedKanji} /></div>
 					</details>
 				{/each}
 			</div>
@@ -695,7 +704,7 @@
 						</div>
 					</div>
 					{#if expandedNotesUnitId === unit.id}
-						<div style="padding-top:0.75rem;border-top:1px solid var(--border)"><LessonList lessons={unit.lessons} compact /></div>
+						<div style="padding-top:0.75rem;border-top:1px solid var(--border)"><LessonList lessons={unit.lessons} compact {unlockedKanji} /></div>
 					{/if}
 				</article>
 
@@ -770,7 +779,7 @@
 					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (notesModalUnitId = null)}>Close</button>
 				</div>
 				<div class="notes-modal-body">
-					<LessonList lessons={notesModalUnit.lessons} numbered compact />
+					<LessonList lessons={notesModalUnit.lessons} numbered compact {unlockedKanji} />
 				</div>
 				<div class="modal-actions">
 					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (notesModalUnitId = null)}>Close</button>
@@ -810,16 +819,98 @@
 	{#if screen === 'preview'}
 		{@const previewLessons = isPastCatchUp ? catchUpLessons : sessionUnit.lessons}
 		{@const previewItems = isPastCatchUp ? catchUpItems : (activePlan?.newItems.length ? activePlan.newItems : sessionUnit.items)}
-		{@const cardItems = previewItems.filter((i) => i.category !== 'grammar')}
+		{@const kanjiItems = previewItems.filter((i) => i.category === 'kanji')}
+		{@const cardItems = previewItems.filter((i) => i.category !== 'grammar' && i.category !== 'kanji')}
 		{@const conceptCount = previewItems.filter((i) => i.category === 'grammar').length}
 		<section class="panel card" style="max-width:880px;margin:0 auto">
 			<span class="badge badge-primary" style="align-self:flex-start">{isPastCatchUp ? 'Past Tense Catch-Up · Units 6–7' : 'Step 2 of 3 · Learn Concepts & Preview Cards'}</span>
 			<h1 class="jp-serif" style="font-size:1.55rem">{isPastCatchUp ? 'Polite Past Tense: でした & 〜ました' : (activePlan?.title ?? `Unit ${sessionUnit.order}: ${sessionUnit.title}`)}</h1>
 			<p class="panel-sub">{isPastCatchUp ? 'Master the 4-way copula grid (です / じゃありません / でした / じゃありませんでした) and the 4-way polite verb grid (〜ます / 〜ません / 〜ました / 〜ませんでした) in pure kana.' : sessionUnit.keyPoint}</p>
 			<div class="panel-head"><h2>Concept Lessons ({previewLessons.length})</h2><span class="rec-meta">{isPastCatchUp ? 'Completing this short drill unlocks polite past tense across all Socratic tutors.' : 'Everything tested in your Socratic Check is taught right here.'}</span></div>
-			<LessonList lessons={previewLessons} numbered />
+			<LessonList lessons={previewLessons} numbered {unlockedKanji} />
+			{#if kanjiItems.length}
+				{@const safeIdx = Math.min(previewKanjiIdx, kanjiItems.length - 1)}
+				{@const activeKItem = kanjiItems[safeIdx]}
+				{@const activeKInfo = activeKItem ? getKanjiByChar(activeKItem.prompt) : undefined}
+				<div class="panel-head" style="margin-top:0.35rem">
+					<div>
+						<h2>Kanji Breakdowns ({kanjiItems.length})</h2>
+						<span class="rec-meta">Step through each kanji’s radical, visual story, readings, and real words before drilling.</span>
+					</div>
+					<div class="head-actions">
+						<div class="seg-toggle" role="group" aria-label="Kanji preview layout">
+							<button type="button" class:active={previewKanjiView === 'walkthrough'} onclick={() => (previewKanjiView = 'walkthrough')}>1-by-1 Study</button>
+							<button type="button" class:active={previewKanjiView === 'grid'} onclick={() => (previewKanjiView = 'grid')}>All Cards</button>
+						</div>
+						<a href={`${base}/script?tab=kanji`} class="btn btn-ghost btn-xs">Kanji Lab (Learn 5) →</a>
+					</div>
+				</div>
+				{#if previewKanjiView === 'walkthrough' && activeKItem}
+					<div class="kanji-walkthrough">
+						<div class="panel-head">
+							<span class="badge badge-indigo">Kanji {safeIdx + 1} of {kanjiItems.length}{#if activeKInfo} · {activeKInfo.strokes} strokes{/if}</span>
+							<div class="head-actions">
+								<button type="button" class="btn btn-ghost btn-xs" disabled={safeIdx === 0} onclick={() => (previewKanjiIdx = Math.max(0, safeIdx - 1))}>← Prev</button>
+								<button type="button" class="btn btn-xs" disabled={safeIdx >= kanjiItems.length - 1} onclick={() => (previewKanjiIdx = Math.min(kanjiItems.length - 1, safeIdx + 1))}>Next →</button>
+							</div>
+						</div>
+						<div class="kw-top">
+							<button type="button" class="kw-char jp-serif" onclick={() => activeKItem.audioText && speakJapanese(activeKItem.audioText)} title="Click to hear reading">{activeKItem.prompt}</button>
+							<div style="flex:1;min-width:200px">
+								<h3 style="font-size:1.3rem;text-transform:capitalize">{activeKItem.answer}</h3>
+								<div class="chip-row" style="margin-top:0.25rem">
+									{#if activeKInfo}<span class="badge">Radical: <strong class="jp-serif" style="margin-left:0.18rem">{activeKInfo.radical}</strong> ({activeKInfo.radicalMeaning})</span>{/if}
+									{#if activeKItem.subprompt}<span class="mono rec-meta">{activeKItem.subprompt}</span>{/if}
+									{#if activeKItem.audioText}<button type="button" class="btn btn-ghost btn-xs" onclick={() => speakJapanese(activeKItem.audioText)}>🔊 Listen</button>{/if}
+								</div>
+								{#if activeKInfo?.mnemonic || activeKItem.hint}
+									<p class="kw-story"><strong>Visual Story:</strong> {activeKInfo?.mnemonic ?? activeKItem.hint}</p>
+								{/if}
+							</div>
+						</div>
+						{#if activeKInfo?.compounds.length}
+							<div class="chip-row">
+								<span class="rec-meta" style="font-weight:600">Real words:</span>
+								{#each activeKInfo.compounds as comp}
+									<button type="button" class="kw-comp-pill" onclick={() => speakJapanese(comp.word)} title="Listen">
+										<strong class="jp-serif">{comp.word}</strong>
+										<span class="bad-c">{comp.reading}</span>
+										<span class="rec-meta">— {comp.meaning}</span>
+										<span>🔊</span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+						<div class="kw-strip">
+							{#each kanjiItems as ki, i}
+								<button type="button" class="kw-dot jp-serif" class:active={i === safeIdx} onclick={() => (previewKanjiIdx = i)}>{ki.prompt}</button>
+							{/each}
+						</div>
+					</div>
+				{:else}
+					<div class="kanji-study-grid">
+						{#each kanjiItems as item}
+							{@const info = getKanjiByChar(item.prompt)}
+							<button type="button" class="kanji-study-card" onclick={() => item.audioText && speakJapanese(item.audioText)}>
+								<div class="ksc-head">
+									<strong class="jp-serif ksc-char">{item.prompt}</strong>
+									<div style="text-align:left">
+										<strong style="font-size:0.95rem;text-transform:capitalize">{item.answer}</strong>
+										{#if info}<div class="rec-meta">Radical: <strong class="jp-serif">{info.radical}</strong> ({info.radicalMeaning})</div>{/if}
+										{#if item.subprompt}<div class="mono rec-meta">{item.subprompt}</div>{/if}
+									</div>
+								</div>
+								{#if info?.mnemonic || item.hint}<p class="ksc-story">{info?.mnemonic ?? item.hint}</p>{/if}
+								{#if info?.compounds[0]}
+									<div class="rec-meta">e.g. <strong>{info.compounds[0].word}</strong> ({info.compounds[0].reading}) — {info.compounds[0].meaning}</div>
+								{/if}
+							</button>
+						{/each}
+					</div>
+				{/if}
+			{/if}
 			{#if cardItems.length}
-				<div class="panel-head"><h2>Cards to Drill ({cardItems.length})</h2><span class="rec-meta">Click any tile to hear its pronunciation.</span></div>
+				<div class="panel-head"><h2>Vocab & Kana Cards ({cardItems.length})</h2><span class="rec-meta">Click any tile to hear its pronunciation.</span></div>
 				<div class="preview-grid">
 					{#each cardItems as item}
 						{@const d = resolveItemDisplay(item, unlockedKanji, progress.showKanjiPeek)}
@@ -843,6 +934,7 @@
 			{#if currentItem}
 				{@const disp = resolveItemDisplay(currentItem, unlockedKanji, progress.showKanjiPeek)}
 				{@const rec = getRecord(mastery, itemMasteryKey(currentItem))}
+				{@const kInfo = currentItem.category === 'kanji' ? getKanjiByChar(currentItem.prompt) : undefined}
 				<div class="drill-head">
 					<span class="badge badge-indigo">{screen === 'reviews' ? 'Step 1 · Due SRS Review' : isPastCatchUp ? 'Past Tense Catch-Up Drill' : `Step 2 · Unit ${sessionUnit.order} Recall`}</span>
 					<span class="mono rec-meta">{phaseDone}/{phaseTotal} · {drillQueue.length} left</span>
@@ -861,6 +953,15 @@
 					<div class="drill-prompt jp-serif" class:prompt-concept={currentItem.category === 'grammar'}>{disp.primary}</div>
 					{#if disp.substituted}<span class="badge badge-success">Kanji unlocked</span>{/if}
 					{#if currentItem.subprompt}<p class="drill-sub">{currentItem.subprompt}</p>{/if}
+					{#if kInfo}
+						{#if showKanjiHint}
+							<div class="drill-kanji-hint">
+								<strong>Radical {kInfo.radical} ({kInfo.radicalMeaning}):</strong> {kInfo.mnemonic}
+							</div>
+						{:else if feedback === 'none'}
+							<button type="button" class="btn btn-ghost btn-xs" onclick={() => (showKanjiHint = true)}>💡 Hint: Radical & Visual Story</button>
+						{/if}
+					{/if}
 					{#if currentItem.audioText}<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(currentItem?.audioText ?? '')}>🔊 Listen</button>{/if}
 				</div>
 				{#if currentItem.kind === 'type'}
@@ -874,7 +975,9 @@
 				{/if}
 				{#if feedback === 'wrong'}
 					<div class="wrong-banner">
-						<div>Correct answer: <strong>{currentItem.answer}</strong>{#if currentItem.hint && currentItem.category === 'kanji'} — {currentItem.hint}{:else if currentItem.subprompt && currentItem.category === 'grammar'} — {currentItem.subprompt}{/if}</div>
+						<div>
+							Correct answer: <strong>{currentItem.answer}</strong>{#if kInfo} — Radical <strong>{kInfo.radical}</strong> ({kInfo.radicalMeaning}): {kInfo.mnemonic}{#if kInfo.compounds[0]} · Word: <strong>{kInfo.compounds[0].word}</strong> ({kInfo.compounds[0].reading} = {kInfo.compounds[0].meaning}){/if}{:else if currentItem.hint && currentItem.category === 'kanji'} — {currentItem.hint}{:else if currentItem.subprompt && currentItem.category === 'grammar'} — {currentItem.subprompt}{/if}
+						</div>
 						<button type="button" class="btn btn-primary btn-sm" onclick={advanceDrill}>Got it (Enter) →</button>
 					</div>
 				{/if}
@@ -957,6 +1060,23 @@
 	.preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 0.55rem; }
 	.preview-tile { padding: 0.7rem 0.5rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; align-items: center; gap: 0.15rem; text-align: center; }
 	.preview-tile:hover { border-color: var(--primary); }
+	.kanji-walkthrough { padding: 1rem 1.15rem; border-radius: var(--radius); background: var(--surface-alt); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 0.85rem; }
+	.kw-top { display: flex; align-items: flex-start; gap: 1.05rem; flex-wrap: wrap; }
+	.kw-char { width: 5.2rem; height: 5.2rem; border-radius: var(--radius); background: var(--surface); border: 1.5px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 3.1rem; color: var(--text); flex-shrink: 0; }
+	.kw-char:hover { border-color: var(--primary); }
+	.kw-story { margin-top: 0.45rem; font-size: 0.9rem; line-height: 1.48; color: var(--text); padding: 0.55rem 0.78rem; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--indigo-soft) 50%, var(--surface)); border: 1px solid color-mix(in srgb, var(--indigo) 30%, var(--border)); }
+	.kw-comp-pill { display: inline-flex; align-items: center; gap: 0.38rem; padding: 0.28rem 0.62rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.8rem; }
+	.kw-comp-pill:hover { border-color: var(--primary); }
+	.kw-strip { display: flex; flex-wrap: wrap; gap: 0.3rem; padding-top: 0.4rem; border-top: 1px solid var(--border); }
+	.kw-dot { min-width: 2.1rem; height: 2.1rem; padding: 0 0.35rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 1rem; display: inline-flex; align-items: center; justify-content: center; }
+	.kw-dot:hover, .kw-dot.active { border-color: var(--primary); background: var(--primary-soft); font-weight: 700; }
+	.kanji-study-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0.65rem; }
+	.kanji-study-card { padding: 0.8rem 0.9rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; gap: 0.42rem; text-align: left; }
+	.kanji-study-card:hover { border-color: var(--primary); }
+	.ksc-head { display: flex; align-items: center; gap: 0.7rem; }
+	.ksc-char { font-size: 2.2rem; width: 3rem; height: 3rem; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+	.ksc-story { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.42; }
+	.drill-kanji-hint { max-width: 48ch; padding: 0.52rem 0.82rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border-strong); font-size: 0.84rem; color: var(--text); line-height: 1.45; }
 	.socratic-card { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; height: calc(100vh - 10.5rem); min-height: 520px; overflow: hidden; }
 	.socratic-head { padding: 0.95rem 1.2rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; gap: 0.85rem; flex-wrap: wrap; }
 	@media (max-width: 920px) { .onboard-grid { grid-template-columns: 1fr; } }

@@ -11,6 +11,7 @@
 	import { speakJapanese } from '$lib/audio';
 	import { loadMistakeLog, logMistake } from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
+	import { canUseKanji } from '$lib/kanjiDisplay';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import { isButtonFocused, shuffle } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
@@ -23,6 +24,7 @@
 
 	let activeTab = $state<PageTab>('guide');
 	let showKanji = $state(false);
+	let unlockedKanji = $state<Set<string>>(new Set());
 	let guideFilter = $state<'all' | 'godan' | 'ichidan' | 'sneaky' | 'irregular'>('all');
 	let guideSearch = $state('');
 	let selectedVerb = $state<VerbEntry>(VERB_LIST[0]);
@@ -89,15 +91,20 @@
 	let selectedConjugations = $derived(getAllConjugations(selectedVerb));
 
 	onMount(() => {
-		showKanji = getUnlockedKanjiSet(loadPathProgress()).size >= 20;
-		const loadDecks = () => { classifyDeck = new SRSDeck('verbs:classify'); conjDeck = new SRSDeck('verbs:conjugation'); deckVersion += 1; };
+		const refreshKanji = () => {
+			unlockedKanji = getUnlockedKanjiSet(loadPathProgress());
+			if (unlockedKanji.size >= 40) showKanji = true;
+		};
+		refreshKanji();
+		const loadDecks = () => { refreshKanji(); classifyDeck = new SRSDeck('verbs:classify'); conjDeck = new SRSDeck('verbs:conjugation'); deckVersion += 1; };
 		loadDecks();
 		window.addEventListener(SYNC_UPDATED_EVENT, loadDecks);
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, loadDecks);
 	});
 
-	const displayDict = (v: VerbEntry) => (showKanji ? v.dictKanji : v.dictKana);
-	const displayForm = (c: ConjugatedForm) => showKanji ? { stem: c.stemKanji, ending: c.endingKanji, full: c.kanji } : { stem: c.stemKana, ending: c.endingKana, full: c.kana };
+	const useKanjiFor = (kanjiStr: string) => showKanji || canUseKanji(kanjiStr, unlockedKanji);
+	const displayDict = (v: VerbEntry) => (useKanjiFor(v.dictKanji) ? v.dictKanji : v.dictKana);
+	const displayForm = (c: ConjugatedForm) => useKanjiFor(c.kanji) ? { stem: c.stemKanji, ending: c.endingKanji, full: c.kanji } : { stem: c.stemKana, ending: c.endingKana, full: c.kana };
 	const groupLabel = (g: VerbGroup, sneaky?: boolean) => g === 'ichidan' ? 'Ichidan (る-verb)' : g === 'irregular' ? 'Irregular' : sneaky ? 'Godan · Trap!' : 'Godan (う-verb)';
 	const groupBadge = (g: VerbGroup, sneaky?: boolean) => g === 'ichidan' ? 'badge-indigo' : g === 'irregular' ? 'badge-primary' : sneaky ? 'badge-warn' : 'badge-success';
 	const switchTab = (tab: PageTab) => { clearTimer(); activeTab = tab; };
@@ -105,7 +112,7 @@
 
 	const buildCard = (verb: VerbEntry, form: VerbFormId): ConjDrillCard => {
 		const target = conjugateVerb(verb, form);
-		const useKanji = showKanji;
+		const useKanji = useKanjiFor(target.kanji);
 		return {
 			id: `${verb.id}:${form}`, verb, form, target, bakedUseKanji: useKanji,
 			choices: conjStyle === 'choice' ? shuffle([useKanji ? target.kanji : target.kana, ...generateConjugationDistractors(verb, form, useKanji)]) : undefined

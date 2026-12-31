@@ -1,4 +1,5 @@
 import { katakanaToHiragana } from '$lib/kanaIme';
+import { applyKanjiToText } from '$lib/kanjiDisplay';
 import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from './kana';
 import { KANJI_LIST } from './kanji';
 import { doMeaningStringsCollide } from './vocab';
@@ -46,7 +47,13 @@ export const PILLAR_LABELS: Record<LearningPillar, string> = {
 };
 
 export function resolveItemDisplay(item: PathItem, unlockedKanji: Set<string>, peekKanji: boolean) {
-	if (!item.kanjiPrompt) return { primary: item.prompt, furigana: null, substituted: false };
+	if (!item.kanjiPrompt) {
+		if (item.category === 'grammar' && unlockedKanji.size > 0 && !/^g:u[1-5]-/.test(item.id)) {
+			const upgraded = applyKanjiToText(item.prompt, unlockedKanji);
+			if (upgraded !== item.prompt) return { primary: upgraded, furigana: null, substituted: true };
+		}
+		return { primary: item.prompt, furigana: null, substituted: false };
+	}
 	const req = item.requiredKanji ?? [];
 	if (req.length > 0 && req.every((k) => unlockedKanji.has(k))) {
 		return { primary: item.kanjiPrompt, furigana: item.prompt, substituted: true };
@@ -381,7 +388,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				'4 o’clock is always よじ (never よんじ), and 9 o’clock is always くじ (never きゅうじ). Specific clock times take に (七時に), while relative days (きょう・あした・きのう・まいにち) do NOT take に.')
 		],
 		items: [
-			...pickKanji('一二三四五六七八九十百千万日月本時半円毎'),
+			...pickKanji('一二三四五六七八九十百千万日月本時半円毎私'),
 			vb('ima', 'いま', 'now', ['today', 'tomorrow', 'yesterday', 'every day'], '今'),
 			vb('kyou', 'きょう', 'today', ['tomorrow', 'yesterday', 'now', 'morning'], '今日'),
 			vb('ashita', 'あした', 'tomorrow', ['today', 'yesterday', 'every day', 'night'], '明日'),
@@ -422,7 +429,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				[['コーヒーを 飲みませんか。', 'Won’t you drink coffee?', 'コーヒーを のみませんか', 'コーヒーを のみませんか。'], ['ともだちと 行きましょう。', 'Let’s go with a friend.', 'ともだちと いきましょう', 'ともだちと いきましょう。'], ['いえに かえりたいです。', 'I want to return home.', 'いえに かえりたいです', 'いえに かえりたいです。'], ['えきで ともだちに あいました。', 'I met a friend at the station. (meet someone → に)', 'えきで ともだちに あいました', 'えきで ともだちに あいました。']])
 		],
 		items: [
-			...pickKanji('行来見食飲聞読書話買入出立言'),
+			...pickKanji('行来見食飲聞読書話買入出立言会帰'),
 			vb('okiru', 'おきる', 'to wake up', ['to sleep', 'to return home', 'to enter', 'to meet'], '起きる'),
 			vb('neru', 'ねる', 'to sleep', ['to wake up', 'to leave, exit', 'to make', 'to turn off'], '寝る'),
 			vb('kaeru', 'かえる', 'to return home', ['to enter', 'to leave, exit', 'to wake up', 'to meet'], '帰る'),
@@ -503,7 +510,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				'The verb before まえに is ALWAYS dictionary form (even for past events!), and the verb before あとで is ALWAYS た-form (even for future events!).')
 		],
 		items: [
-			...pickKanji('人子女男父母友先生学校語駅車電国休'),
+			...pickKanji('人子女男父母友先生学校語駅車電国休社気仕事'),
 			vb('mise', 'みせ', 'shop, store', ['work, job', 'electricity, light', 'apple', 'Japanese language'], '店'),
 			vb('ringo', 'りんご', 'apple', ['shop, store', 'a little', 'rest, day off', 'electricity, light']),
 			vb('sukoshi', 'すこし', 'a little', ['always', 'after that', 'rest, day off', 'shop, store'], '少し'),
@@ -540,7 +547,7 @@ export const FLUENCY_PATH: PathUnit[] = [
 				[['きのう 駅で 友だちに あいました。それから いっしょに コーヒーを 飲みました。', 'Yesterday I met a friend at the station. After that, (we) drank coffee together.', 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。', 'きのう えきで ともだちに あいました。それから いっしょに コーヒーを のみました。'], ['きのう 雨が ふりましたから、こうえんへ 行きませんでした。', 'Because it rained yesterday, I did NOT go to the park.', 'きのう あめが ふりましたから、こうえんへ いきませんでした。', 'きのう あめが ふりましたから、こうえんへ いきませんでした。']])
 		],
 		items: [
-			...pickKanji('山川水火木金土天空雨花東西南北分年今前後週午目口手'),
+			...pickKanji('山川水火木金土天空雨花東西南北分年今前後週午目口手朝夜'),
 			vb('ame', 'あめ', 'rain', ['weather', 'river', 'mountain', 'flower'], '雨'),
 			vb('furu', 'ふる', 'to fall (rain/snow)', ['rain', 'weather', 'to meet', 'to turn off'], '降る'),
 			vb('tenki', 'てんき', 'weather', ['rain', 'electricity, light', 'mountain', 'sea, ocean'], '天気'),

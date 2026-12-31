@@ -1,12 +1,17 @@
 <script lang="ts">
 	import { PILLAR_LABELS, type UnitLesson } from '$lib/data/path';
+	import { applyKanjiToText } from '$lib/kanjiDisplay';
 	import { speakJapanese } from '$lib/audio';
 
 	let {
 		lessons,
 		numbered = false,
-		compact = false
-	}: { lessons: UnitLesson[]; numbered?: boolean; compact?: boolean } = $props();
+		compact = false,
+		unlockedKanji
+	}: { lessons: UnitLesson[]; numbered?: boolean; compact?: boolean; unlockedKanji?: Set<string> } = $props();
+
+	const formatExample = (jp: string, pillar: UnitLesson['pillar']) =>
+		pillar === 'kana' || !unlockedKanji?.size ? jp : applyKanjiToText(jp, unlockedKanji);
 </script>
 
 <div class="lesson-stack" class:compact>
@@ -26,7 +31,7 @@
 							<button type="button" class="mini-audio" onclick={() => speakJapanese(ex.audio ?? '')} title="Listen">🔊</button>
 						{/if}
 						<div class="lesson-ex-text">
-							<strong class="ex-jp">{ex.jp}</strong>
+							<strong class="ex-jp">{formatExample(ex.jp, lesson.pillar)}</strong>
 							{#if ex.reading}<span class="ex-reading mono">{ex.reading}</span>{/if}
 							<span class="ex-meaning">— {ex.meaning}</span>
 						</div>

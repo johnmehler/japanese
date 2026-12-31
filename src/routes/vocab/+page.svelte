@@ -5,6 +5,7 @@
 	import { getN4VocabChapters, getN5VocabChapters, gradeVocabRecall, n4TopicUnits, n4Vocab, n5TopicUnits, n5Vocab, pickSafeDistractors, type VocabItem, type VocabSet, type VocabTopicUnit } from '$lib/data/vocab';
 	import { countByStatus, getRecord, isDueForSrs, isWeakOrFlagged, loadMasteryMap, loadMistakeLog, logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap } from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
+	import { applyKanjiToText, resolveWordDisplay } from '$lib/kanjiDisplay';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
 	import { loadSocraticState } from '$lib/socratic';
 	import { computeN4VocabPacing, computeN5VocabPacing } from '$lib/vocabPacing';
@@ -78,7 +79,7 @@
 		const loadAll = () => {
 			mastery = loadMasteryMap();
 			const prog = loadPathProgress();
-			unlockedKanji = getUnlockedKanjiSet(prog);
+			unlockedKanji = getUnlockedKanjiSet(prog, mastery);
 			pathCurrentOrder = prog.currentUnitIndex + 1;
 		};
 		loadAll();
@@ -188,7 +189,8 @@
 		}).slice(0, 120)
 	);
 
-	const displayWord = (item: VocabItem) => (showKanji && item.word ? item.word : item.kana || item.word);
+	const displayWord = (item: VocabItem) => resolveWordDisplay(item.kana || item.word, item.word, unlockedKanji, showKanji).text;
+	const wordUsesKanji = (item: VocabItem) => displayWord(item) !== (item.kana || item.word);
 	const setStats = (s: VocabSet) => countByStatus(mastery, s.words.map((w) => vocabKey(w.id)));
 	const topicStats = (t: VocabTopicUnit) => countByStatus(mastery, t.words.map((w) => vocabKey(w.id)));
 	const nextSetForTopic = (t: VocabTopicUnit): VocabSet =>
@@ -395,7 +397,7 @@
 		<div class="chip-row" style="min-width:210px">
 			<button type="button" class="mini-audio" onclick={() => speakJapanese(item.kana || item.word)}>🔊</button>
 			<strong>{displayWord(item)}</strong>
-			{#if showKanji && item.word !== item.kana}<span class="rec-meta">{item.kana}</span>{/if}
+			{#if wordUsesKanji(item) && item.kana}<span class="rec-meta">{item.kana}</span>{/if}
 			<span class="mono rec-meta">{item.romaji}</span>
 		</div>
 		<div style="flex:1;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">
@@ -421,7 +423,7 @@
 				<button type="button" class:active={vocabLevel === 'n5'} onclick={() => switchVocabLevel('n5')}>JLPT N5 ({n5Vocab.length})</button>
 				<button type="button" class:active={vocabLevel === 'n4'} onclick={() => switchVocabLevel('n4')}>JLPT N4 ({n4Vocab.length})</button>
 			</div>
-			<label class="kanji-toggle"><input type="checkbox" bind:checked={showKanji} /><span>Show Kanji</span></label>
+			<label class="kanji-toggle" title="Mastered kanji appear automatically; check to preview all kanji"><input type="checkbox" bind:checked={showKanji} /><span>Show All Kanji</span></label>
 		</div>
 	</header>
 
@@ -626,7 +628,7 @@
 			<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((stageDone / Math.max(1, stageTotal)) * 100)}%`}></div></div>
 			<div class="drill-body">
 				<div class="drill-prompt">{displayWord(currentCard.item)}</div>
-				{#if currentCard.item.isHomophone && !showKanji && currentCard.item.pos}
+				{#if currentCard.item.isHomophone && !wordUsesKanji(currentCard.item) && currentCard.item.pos}
 					<span class="badge badge-indigo">{currentCard.item.pos}</span>
 				{/if}
 				<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(currentCard?.item.kana || currentCard?.item.word || '')}>🔊 Listen</button>
@@ -654,7 +656,7 @@
 				<div class="drill-prompt prompt-concept">{currentCard.item.meaning}</div>
 				{#if currentCard.item.cloze}
 					<div class="cloze-box">
-						<div class="cloze-jp">{showKanji && currentCard.item.cloze.kanji ? currentCard.item.cloze.kanji : currentCard.item.cloze.jp}</div>
+						<div class="cloze-jp">{showKanji && currentCard.item.cloze.kanji ? currentCard.item.cloze.kanji : applyKanjiToText(currentCard.item.cloze.jp, unlockedKanji)}</div>
 						<div class="cloze-en">{currentCard.item.cloze.en}</div>
 					</div>
 				{:else if currentCard.item.nuance && !currentCard.item.meaning.toLowerCase().includes(currentCard.item.nuance.toLowerCase())}

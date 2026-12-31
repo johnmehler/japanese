@@ -1,6 +1,8 @@
 import { updateCard, type CardState } from './srs';
 import { FLUENCY_PATH, getAllPathItemsMap, type PathItem, type PathUnit } from './data/path';
+import { KANJI_LIST } from './data/kanji';
 import type { MasteryLevel } from './data/curriculum';
+import { loadMasteryMap, type MasteryMap } from './masteryStore';
 import { notifyStoreChanged } from './cloudSync';
 import { asciiBar, nextStudyStreak, readLocalJson, writeLocalJson } from './utils';
 
@@ -24,12 +26,38 @@ export const createDefaultPathProgress = (): PathProgress => ({
 	srsCards: {}, showKanjiPeek: false, streakDays: 0, lastStudyDate: null, totalReviews: 0
 });
 
-export function getUnlockedKanjiSet(progress: PathProgress): Set<string> {
+/** Minimum successful SM-2 repetitions before a kanji replaces kana across lessons. */
+export const KANJI_MASTERY_MIN_REPS = 2;
+
+export function getUnlockedKanjiSet(progress: PathProgress, mastery?: MasteryMap): Set<string> {
 	const unlocked = new Set<string>();
-	for (const unit of FLUENCY_PATH) {
-		const done = (progress.unitMastery[unit.id] ?? 0) >= 4;
-		for (const item of unit.items) {
-			if (item.category === 'kanji' && (done || Boolean(progress.srsCards[item.id]))) unlocked.add(item.prompt);
+	const masteryMap = mastery ?? (typeof localStorage !== 'undefined' ? loadMasteryMap() : undefined);
+	const meaningDeck = typeof localStorage !== 'undefined'
+		? readLocalJson<Record<string, Partial<CardState>>>('srs:kanji:meaning') ?? {}
+		: {};
+	const readingDeck = typeof localStorage !== 'undefined'
+		? readLocalJson<Record<string, Partial<CardState>>>('srs:kanji:reading') ?? {}
+		: {};
+
+	for (const k of KANJI_LIST) {
+		const pathCard = progress.srsCards[`kanji:${k.char}`];
+		const pathMastered = (pathCard?.repetitions ?? 0) >= KANJI_MASTERY_MIN_REPS;
+
+		const m1 = masteryMap?.[`kanji:${k.char}`];
+		const m2 = masteryMap?.[`kanji:kanji:${k.char}`];
+		const masteryKnown =
+			m1?.status === 'known' || (m1?.repetitions ?? 0) >= KANJI_MASTERY_MIN_REPS || (m1?.streak ?? 0) >= 3 ||
+			m2?.status === 'known' || (m2?.repetitions ?? 0) >= KANJI_MASTERY_MIN_REPS || (m2?.streak ?? 0) >= 3;
+
+		const labMeaningReps = meaningDeck[k.id]?.repetitions ?? 0;
+		const labReadingReps = readingDeck[k.id]?.repetitions ?? 0;
+		const labMastered =
+			labMeaningReps >= KANJI_MASTERY_MIN_REPS ||
+			labReadingReps >= KANJI_MASTERY_MIN_REPS ||
+			(labMeaningReps >= 1 && labReadingReps >= 1);
+
+		if (pathMastered || masteryKnown || labMastered) {
+			unlocked.add(k.char);
 		}
 	}
 	return unlocked;

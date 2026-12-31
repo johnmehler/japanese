@@ -102,10 +102,10 @@ export function computeLearnerKnowledgeProfile(
 
 	let unlockedKanji: string[] = [];
 	if (maxCap > 7) {
-		const ks = new Set(getUnlockedKanjiSet(progress));
-		if (inc !== undefined && inc >= 8) {
+		const ks = new Set(getUnlockedKanjiSet(progress, mastery));
+		if (inc !== undefined && inc >= 8 && assume) {
 			for (const u of FLUENCY_PATH) {
-				if (u.order <= Math.min(maxCap, inc) && (u.order === inc || assume || completedOrders.has(u.order))) {
+				if (u.order <= Math.min(maxCap, inc)) {
 					for (const it of u.items) if (it.category === 'kanji') ks.add(it.prompt);
 				}
 			}
@@ -261,10 +261,10 @@ export function formatKnowledgeGuidelinesForPrompt(
 	}
 
 	const scriptLine = profile.unlockedKanji.length === 0 && !options.allowKanji
-		? 'SCRIPT RULE (STRICT KANA ONLY): The learner has NOT unlocked kanji yet. Write ALL Japanese in YOUR messages in hiragana/katakana ONLY (zero kanji characters).'
+		? 'SCRIPT RULE (STRICT KANA ONLY): The learner has NOT mastered any kanji yet. Write ALL Japanese in YOUR messages in hiragana/katakana ONLY (zero kanji characters).'
 		: profile.unlockedKanji.length === 0 && options.allowKanji
 			? 'SCRIPT RULE (EARLY KANJI INTRO): Only use kanji being taught right now, and ALWAYS include hiragana readings in parentheses like 四時(よじ) or 水(みず) for any unlearned kanji.'
-			: `SCRIPT RULE: Unlocked kanji (${profile.unlockedKanji.length}): ${profile.unlockedKanji.join('・')}. For any kanji NOT in this list, write hiragana or add furigana in parentheses like 食(た)べる.`;
+			: `SCRIPT RULE (PROGRESSIVE KANJI): Mastered kanji (${profile.unlockedKanji.length}): ${profile.unlockedKanji.join('・')}. ALWAYS write words using these mastered kanji instead of hiragana (e.g., write 私 instead of わたし, 日本 instead of にほん, 本 instead of ほん, 食べる instead of たべる whenever every kanji in the word is in this mastered list — do NOT add furigana for mastered kanji). For any kanji NOT in this list, write hiragana or add furigana in parentheses like 食(た)べる.`;
 
 	const vocabLine = !caps.copulaPresent && effOrder <= 5 && options.mode !== 'vocab-sentence'
 		? 'VOCABULARY RULE: Kana phase — NEVER quiz English vocabulary meanings.'
