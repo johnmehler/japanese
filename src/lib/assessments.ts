@@ -1,6 +1,6 @@
 import { FLUENCY_PATH, type PathItem, type PathUnit, type UnitLesson } from './data/path';
 import { KANJI_LIST } from './data/kanji';
-import { n4Vocab } from './data/vocab';
+import { n4Vocab, pickSafeDistractors, pickSafeMeaningDistractors } from './data/vocab';
 import { getSortedMistakes, type MistakeEntry } from './masteryStore';
 import type { PathProgress } from './pathStore';
 import { notifyStoreChanged } from './cloudSync';
@@ -202,7 +202,6 @@ export function generateExamQuestions(def: AssessmentDef, mistakeLog: Record<str
 		const pool: ExamQuestion[] = [];
 		const n4Kanji = KANJI_LIST.filter((k) => k.jlpt === 'N4');
 		const allKanjiMeanings = KANJI_LIST.map((k) => k.meaning);
-		const allVocabMeanings = n4Vocab.map((v) => v.meaning);
 		const isFinal = def.id === 'final-n4-mock';
 
 		pool.push(...shuffle(N4_LISTENING).slice(0, isFinal ? 4 : 2));
@@ -216,17 +215,17 @@ export function generateExamQuestions(def: AssessmentDef, mistakeLog: Record<str
 				subprompt: `Radical: ${k.radical} (${k.radicalMeaning})`,
 				answer: k.meaning, acceptedAnswers: [k.meaning],
 				audioText: k.kunyomi[0]?.replace(/[()（）]/g, '') || k.onyomi[0] || k.char,
-				distractors: shuffle(allKanjiMeanings.filter((m) => m !== k.meaning)).slice(0, 5)
+				distractors: pickSafeMeaningDistractors(k.meaning, allKanjiMeanings, 5)
 			});
 		}
 		const vNeed = Math.max(0, def.questionCount - pool.length);
 		for (const v of shuffle(n4Vocab).slice(0, vNeed)) {
 			pool.push({
 				id: `n4-v:${v.id}`, kind: 'choice', category: 'vocab', prompt: v.word || v.kana,
-				subprompt: v.word !== v.kana ? v.kana : undefined,
+				subprompt: v.word !== v.kana ? v.kana : v.pos,
 				answer: v.meaning, acceptedAnswers: [v.meaning],
 				audioText: v.kana || v.word,
-				distractors: shuffle(allVocabMeanings.filter((m) => m !== v.meaning)).slice(0, 5)
+				distractors: pickSafeDistractors(v, n4Vocab, 5)
 			});
 		}
 		return shuffle(pool).slice(0, def.questionCount);

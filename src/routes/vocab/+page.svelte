@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
-	import { getN4VocabChapters, getN5VocabChapters, isReadingCorrect, n4Vocab, n5Vocab, type VocabItem, type VocabSet } from '$lib/data/vocab';
+	import { getN4VocabChapters, getN5VocabChapters, gradeVocabRecall, n4Vocab, n5Vocab, pickSafeDistractors, type VocabItem, type VocabSet } from '$lib/data/vocab';
 	import { countByStatus, getRecord, isDueForSrs, isWeakOrFlagged, loadMasteryMap, loadMistakeLog, logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap } from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
@@ -22,6 +22,7 @@
 
 	const n5Chapters = getN5VocabChapters();
 	const n4Chapters = getN4VocabChapters();
+	const allVocabPool = [...n5Vocab, ...n4Vocab];
 	const vocabKey = (id: string) => `vocab:${id}`;
 
 	let mastery = $state<MasteryMap>({});
@@ -49,6 +50,8 @@
 	let recallInputEl = $state<KanaInput | null>(null);
 	let selectedChoice = $state<string | null>(null);
 	let feedback = $state<'none' | 'correct' | 'wrong'>('none');
+	let synonymNudge = $state<string | null>(null);
+	let shakeInput = $state(false);
 	let peekedHint = $state(false);
 	let stageTotal = $state(0);
 	let stageDone = $state(0);
@@ -146,7 +149,7 @@
 			if (browserFilter === 'known' && r.status !== 'known') return false;
 			if (browserFilter === 'unseen' && r.status !== 'unseen' && r.status !== 'learning') return false;
 			const q = search.trim().toLowerCase();
-			return !q || v.word.toLowerCase().includes(q) || v.kana.toLowerCase().includes(q) || v.romaji.toLowerCase().includes(q) || v.meaning.toLowerCase().includes(q);
+			return !q || v.word.toLowerCase().includes(q) || v.kana.toLowerCase().includes(q) || v.romaji.toLowerCase().includes(q) || v.meaning.toLowerCase().includes(q) || (v.pos?.toLowerCase().includes(q) ?? false) || (v.nuance?.toLowerCase().includes(q) ?? false);
 		}).slice(0, 120)
 	);
 
@@ -185,7 +188,7 @@
 	const buildRecogCards = (words: VocabItem[]): DrillCard[] =>
 		shuffle(words).map((item) => ({
 			item,
-			choices: shuffle([item.meaning, ...[...new Set(shuffle(levelWords.filter((v) => v.id !== item.id && v.meaning !== item.meaning).map((v) => v.meaning)))].slice(0, 3)])
+			choices: shuffle([item.meaning, ...pickSafeDistractors(item, levelWords, 3)])
 		}));
 
 	function startRecognitionStage() {
@@ -210,11 +213,30 @@
 			else if (setStage === 'recall') { setStage = 'sentences'; sentenceMsgs = []; sentenceSummary = null; sentenceError = null; void streamSentenceTutor([]); }
 			return;
 		}
-		currentCard = drillQueue[0]; recallInput = ''; selectedChoice = null; feedback = 'none'; peekedHint = false;
+		currentCard = drillQueue[0]; recallInput = ''; selectedChoice = null; feedback = 'none'; synonymNudge = null; shakeInput = false; peekedHint = false;
 		if (setStage === 'recall') {
 			const k = currentCard.item.kana || currentCard.item.word;
 			recallImeMode = /^[\u30a0-\u30ffー・\s]+$/.test(k) ? 'katakana' : 'hiragana';
 			setTimeout(() => recallInputEl?.focus(), 20);
+		}
+	}
+
+	async function submitRecallAnswer() {
+		if (!currentCard || feedback !== 'none' || !recallInput.trim()) return;
+		const res = gradeVocabRecall(recallInput, currentCard.item, allVocabPool);
+		if (res.status === 'correct') {
+			synonymNudge = null;
+			gradeCard(!peekedHint, peekedHint ? '(peeked hint)' : recallInput);
+		} else if (res.status === 'synonym') {
+			synonymNudge = res.message;
+			recallInput = '';
+			shakeInput = false;
+			await tick();
+			shakeInput = true;
+			setTimeout(() => recallInputEl?.focus(), 20);
+		} else {
+			synonymNudge = null;
+			gradeCard(false, recallInput);
 		}
 	}
 
@@ -277,8 +299,8 @@
 			const learnerProfile = computeLearnerKnowledgeProfile(pathProg, mastery, { overrides: loadSocraticState().knowledgeOverrides });
 			const full = await streamVocabSentenceCoach({
 				setLabel: activeSetTitle, pathUnitOrder: activeSetUnitOrder, learnerPathUnitOrder: pathProg.currentUnitIndex + 1,
-				targetWords: activeSet.words.map(({ kana, word, meaning }) => ({ kana, word, meaning })),
-				missedWords: activeSet.words.filter((w) => setMissedIds.includes(w.id)).map(({ kana, word, meaning }) => ({ kana, word, meaning })),
+				targetWords: activeSet.words.map(({ kana, word, meaning, pos, nuance }) => ({ kana, word, meaning, pos, nuance })),
+				missedWords: activeSet.words.filter((w) => setMissedIds.includes(w.id)).map(({ kana, word, meaning, pos, nuance }) => ({ kana, word, meaning, pos, nuance })),
 				unlockedKanji: [...unlockedKanji], messages: history.map((m) => ({ role: m.role, content: m.content })), learnerProfile
 			}, (txt) => { streamingText = stripStreamingTags(txt, ['vocab_check', 'mistake']); void scrollChat(); }, ctrl.signal);
 
@@ -328,7 +350,10 @@
 			{#if showKanji && item.word !== item.kana}<span class="rec-meta">{item.kana}</span>{/if}
 			<span class="mono rec-meta">{item.romaji}</span>
 		</div>
-		<span style="flex:1;font-size:0.9rem">{item.meaning}</span>
+		<div style="flex:1;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">
+			<span style="font-size:0.9rem">{item.meaning}</span>
+			{#if item.pos}<span class="pos-pill">{item.pos}</span>{/if}
+		</div>
 		{#if !sheet && item.setLabel}<span class="badge">{item.setLabel}</span>{/if}
 		<div class="head-actions">
 			<button type="button" class="btn btn-xs" class:btn-primary={rec.status === 'known'} onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'known'))}>{rec.status === 'known' ? 'Known ✓' : sheet ? 'Already Know' : 'Mark Known'}</button>
@@ -509,6 +534,9 @@
 			<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((stageDone / Math.max(1, stageTotal)) * 100)}%`}></div></div>
 			<div class="drill-body">
 				<div class="drill-prompt">{displayWord(currentCard.item)}</div>
+				{#if currentCard.item.isHomophone && !showKanji && currentCard.item.pos}
+					<span class="badge badge-indigo">{currentCard.item.pos}</span>
+				{/if}
 				<button type="button" class="btn btn-ghost btn-sm" onclick={() => speakJapanese(currentCard?.item.kana || currentCard?.item.word || '')}>🔊 Listen</button>
 			</div>
 			<ChoiceGrid options={currentCard.choices ?? []} correctValue={currentCard.item.meaning} selectedValue={selectedChoice} showResult={feedback !== 'none'}
@@ -527,14 +555,30 @@
 			<div class="drill-head"><span class="badge badge-primary">{isWeakDoubleDown ? 'Double Down · Active Recall (EN → JP)' : 'Stage 3 of 4 · Active Recall (EN → JP)'}</span><span class="mono rec-meta">{stageDone} / {stageTotal}</span></div>
 			<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((stageDone / Math.max(1, stageTotal)) * 100)}%`}></div></div>
 			<div class="drill-body">
-				<span class="rec-meta">Type the Japanese word for:</span>
+				<div class="chip-row" style="justify-content:center">
+					<span class="rec-meta">Type the Japanese word for:</span>
+					{#if currentCard.item.pos}<span class="badge badge-indigo">{currentCard.item.pos}</span>{/if}
+				</div>
 				<div class="drill-prompt prompt-concept">{currentCard.item.meaning}</div>
+				{#if currentCard.item.cloze}
+					<div class="cloze-box">
+						<div class="cloze-jp">{showKanji && currentCard.item.cloze.kanji ? currentCard.item.cloze.kanji : currentCard.item.cloze.jp}</div>
+						<div class="cloze-en">{currentCard.item.cloze.en}</div>
+					</div>
+				{:else if currentCard.item.nuance && !currentCard.item.meaning.toLowerCase().includes(currentCard.item.nuance.toLowerCase())}
+					<p class="drill-sub">Nuance: <strong>{currentCard.item.nuance}</strong></p>
+				{/if}
 				{#if peekedHint}<p class="drill-sub">Hint: starts with <strong>{currentCard.item.kana.slice(0, 2)}…</strong> ({currentCard.item.kana.length} kana)</p>{/if}
 			</div>
-			<form class="type-form" onsubmit={(e) => { e.preventDefault(); if (currentCard && feedback === 'none' && recallInput.trim()) gradeCard(!peekedHint && isReadingCorrect(recallInput, currentCard.item.kana, currentCard.item.romaji), peekedHint ? '(peeked hint)' : recallInput); }}>
+			<form class="type-form" class:soft-shake={shakeInput} onanimationend={() => (shakeInput = false)} onsubmit={(e) => { e.preventDefault(); void submitRecallAnswer(); }}>
 				<KanaInput bind:this={recallInputEl} bind:value={recallInput} bind:mode={recallImeMode} placeholder="Type hiragana or romaji + Enter…" disabled={feedback !== 'none'} />
 				<button type="submit" class="btn btn-primary" disabled={feedback !== 'none' || !recallInput.trim()}>Check</button>
 			</form>
+			{#if synonymNudge && feedback === 'none'}
+				<div class="synonym-banner" role="status">
+					<strong>Close synonym (no penalty):</strong> {synonymNudge}
+				</div>
+			{/if}
 			{#if feedback === 'wrong'}
 				<div class="wrong-banner">
 					<span>Answer: <strong>{currentCard.item.kana}</strong> ({currentCard.item.romaji}) — requeued & prioritized for Stage 4 sentence practice.</span>
@@ -620,4 +664,17 @@
 	.bank-chip { display: inline-flex; gap: 0.35rem; align-items: baseline; padding: 0.22rem 0.58rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); font-size: 0.78rem; }
 	.bank-chip span { color: var(--text-secondary); font-size: 0.72rem; }
 	.bank-chip.missed-chip { border-color: var(--primary); background: var(--primary-soft); }
+	.pos-pill { display: inline-flex; align-items: center; padding: 0.1rem 0.44rem; border-radius: 999px; font-size: 0.7rem; font-weight: 600; background: var(--indigo-soft); color: var(--indigo); white-space: nowrap; }
+	.cloze-box { margin-top: 0.25rem; padding: 0.65rem 0.95rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); max-width: 44ch; width: 100%; display: flex; flex-direction: column; gap: 0.18rem; }
+	.cloze-jp { font-size: 1.12rem; font-weight: 600; color: var(--text); letter-spacing: 0.02em; }
+	.cloze-en { font-size: 0.82rem; color: var(--text-secondary); }
+	.synonym-banner { padding: 0.68rem 0.92rem; border-radius: var(--radius-sm); border: 1px solid var(--warn); background: var(--warn-soft); color: var(--text); font-size: 0.85rem; line-height: 1.45; }
+	.soft-shake { animation: soft-shake 0.34s ease; }
+	@keyframes soft-shake {
+		0%, 100% { transform: translateX(0); }
+		20% { transform: translateX(-6px); }
+		40% { transform: translateX(6px); }
+		60% { transform: translateX(-4px); }
+		80% { transform: translateX(4px); }
+	}
 </style>

@@ -1,6 +1,6 @@
 import { FLUENCY_PATH, type PathItem } from '$lib/data/path';
 import { getKana } from '$lib/data/kana';
-import { n5Vocab, n4Vocab } from '$lib/data/vocab';
+import { n5Vocab, n4Vocab, pickSafeDistractors } from '$lib/data/vocab';
 import { formatKnowledgeGuidelinesForPrompt, normalizeLearnerProfile, type LearnerKnowledgeProfile } from '$lib/learnerProfile';
 import { buildNoPastTenseConstraintForProfile, filterMistakesForProfile } from '$lib/scopeGuard';
 import { shuffle } from '$lib/utils';
@@ -57,9 +57,10 @@ function buildVocabItem(vocabId: string): PathItem | null {
 	if (!f) return null;
 	return {
 		id: `weak-vocab:${f.id}`, kind: 'choice', category: 'vocab', prompt: f.kana || f.word,
-		kanjiPrompt: f.word !== f.kana ? f.word : undefined, answer: f.meaning, acceptedAnswers: [f.meaning],
+		kanjiPrompt: f.word !== f.kana ? f.word : undefined, subprompt: f.pos,
+		answer: f.meaning, acceptedAnswers: [f.meaning],
 		audioText: f.kana || f.word,
-		distractors: shuffle(all.filter((v) => v.id !== f.id && v.meaning !== f.meaning)).slice(0, 6).map((v) => v.meaning)
+		distractors: pickSafeDistractors(f, all, 6)
 	};
 }
 

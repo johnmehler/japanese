@@ -249,8 +249,8 @@ export interface VocabSentencePayload {
 	setLabel: string;
 	pathUnitOrder: number;
 	learnerPathUnitOrder?: number;
-	targetWords: { kana: string; word: string; meaning: string }[];
-	missedWords: { kana: string; word: string; meaning: string }[];
+	targetWords: { kana: string; word: string; meaning: string; pos?: string; nuance?: string }[];
+	missedWords: { kana: string; word: string; meaning: string; pos?: string; nuance?: string }[];
 	unlockedKanji: string[];
 	messages: ChatMsg[];
 	learnerProfile?: Partial<LearnerKnowledgeProfile>;
@@ -276,11 +276,14 @@ export function buildVocabSentenceSpec(body: VocabSentencePayload): BuiltPromptS
 	const missed = filterWords(body.missedWords, 10);
 	const effectiveUnit = Math.max(6, profile.currentUnitOrder);
 
+	const fmtWord = (w: { kana: string; meaning: string; pos?: string; nuance?: string }) =>
+		`${w.kana} (${w.meaning}${w.pos ? ` [${w.pos}]` : ''}${w.nuance ? ` — ${w.nuance}` : ''})`;
+
 	const system = `You are a direct, high-standards Japanese teacher running **Stage 4: Sentence Use & Active Mastery** for **${body.setLabel || 'N5 Vocab Set'}**.
 The student finished Stages 1–3 (List, Recognition, Recall Typing). Lock these words into active memory by making them USE them in sentences — doubling down on missed words.
 
-Target Vocab List: ${targets.map((w) => `${w.kana} (${w.meaning})`).join(', ')}
-Words missed in Stages 2–3 (PRIORITY — test FIRST): ${missed.length ? missed.map((w) => `${w.kana} (${w.meaning})`).join(', ') : 'None — all words were answered cleanly.'}
+Target Vocab List: ${targets.map(fmtWord).join(', ')}
+Words missed in Stages 2–3 (PRIORITY — test FIRST): ${missed.length ? missed.map(fmtWord).join(', ') : 'None — all words were answered cleanly.'}
 
 ${formatKnowledgeGuidelinesForPrompt(profile, { mode: 'vocab-sentence', unitOrder: effectiveUnit })}
 

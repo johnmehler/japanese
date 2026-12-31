@@ -1,7 +1,11 @@
 import n4Csv from '../../../vocab/n4.csv?raw';
 import n5Csv from '../../../vocab/n5.csv?raw';
 import { katakanaToHiragana } from '$lib/kanaIme';
+import { shuffle } from '$lib/utils';
 import { hiragana, hiraganaDakuten, hiraganaYoon } from './kana';
+import { DUPLICATE_VOCAB_IDS, lookupVocabDisambiguation, type VocabCloze } from './vocabDisambiguation';
+
+export type { VocabCloze };
 
 export type VocabItem = {
 	id: string;
@@ -13,6 +17,12 @@ export type VocabItem = {
 	pathUnit: number;
 	setLabel: string;
 	genkiLesson: number | null;
+	pos?: string;
+	nuance?: string;
+	groups?: string[];
+	cloze?: VocabCloze;
+	altReadings?: string[];
+	isHomophone?: boolean;
 };
 
 export interface VocabSet {
@@ -29,6 +39,11 @@ export interface VocabChapter {
 	sets: VocabSet[];
 	totalWords: number;
 }
+
+export type RecallGradeResult =
+	| { status: 'correct' }
+	| { status: 'synonym'; matched: VocabItem; message: string }
+	| { status: 'wrong' };
 
 const ROMAJI_MAP: Record<string, string> = {
 	...Object.fromEntries([...hiragana, ...hiraganaDakuten, ...hiraganaYoon].map((k) => [k.char, k.romaji])),
@@ -105,6 +120,240 @@ export function isReadingCorrect(userInput: string, targetKana: string, targetRo
 	return targetKana.split(/[;；/]/).some((v) => matchesVariant(clean, cleanNoBar, v, kanaToRomaji(v)));
 }
 
+/**
+ * Accepts kana, romaji, exact kanji/word input (for IME users), curated altReadings
+ * (e.g. く for 九, なに for 何), and stem-without-する for suru-noun entries like うんどうする.
+ */
+export function isVocabItemReadingCorrect(userInput: string, item: VocabItem): boolean {
+	if (isReadingCorrect(userInput, item.kana, item.romaji)) return true;
+	const clean = normalizeReading(userInput);
+	if (!clean) return false;
+
+	if (item.word && normalizeReading(item.word) === clean) return true;
+	if (item.altReadings?.some((alt) => isReadingCorrect(userInput, alt, kanaToRomaji(alt)))) return true;
+
+	const strippedKana = item.kana.replace(/[（(][^）)]*[）)]/g, '').trim();
+	if (strippedKana.endsWith('する') && !item.word.endsWith('する')) {
+		const stem = strippedKana.slice(0, -2);
+		if (stem && isReadingCorrect(userInput, stem, kanaToRomaji(stem))) return true;
+	}
+	return false;
+}
+
+const ENGLISH_SYNONYM_CANON: Record<string, string> = {
+	house: 'home',
+	home: 'home',
+	household: 'home',
+	big: 'big',
+	large: 'big',
+	small: 'small',
+	little: 'small',
+	fast: 'fast',
+	quick: 'fast',
+	shop: 'shop',
+	store: 'shop',
+	movie: 'movie',
+	film: 'movie',
+	toilet: 'restroom',
+	restroom: 'restroom',
+	bathroom: 'restroom',
+	reply: 'answer',
+	answer: 'answer',
+	response: 'answer',
+	'v:speak': 'v:speak',
+	'v:talk': 'v:speak',
+	'v:hear': 'v:hear',
+	'v:listen': 'v:hear',
+	'v:see': 'v:see',
+	'v:look': 'v:see',
+	'v:watch': 'v:see',
+	'v:start': 'v:start',
+	'v:begin': 'v:start',
+	'v:end': 'v:end',
+	'v:finish': 'v:end',
+	'v:stop': 'v:stop',
+	'v:cease': 'v:stop',
+	'v:quit': 'v:stop',
+	'v:shut': 'v:close',
+	'v:close': 'v:close',
+	'v:wear': 'v:wear',
+	'v:put on': 'v:wear',
+	'v:break': 'v:break',
+	'v:snap': 'v:break',
+	'v:shatter': 'v:break',
+	'v:crack': 'v:break',
+	'v:fall': 'v:fall',
+	'v:drop': 'v:fall',
+	'v:descend': 'v:fall',
+	'v:ask': 'v:ask',
+	'v:inquire': 'v:ask',
+	'v:request': 'v:ask',
+	'v:prepare': 'preparation',
+	preparation: 'preparation',
+	'getting ready': 'preparation',
+	very: 'very',
+	extremely: 'very',
+	greatly: 'very',
+	exceedingly: 'very',
+	awfully: 'very',
+	quite: 'very',
+	considerably: 'very',
+	strange: 'strange',
+	odd: 'strange',
+	weird: 'strange',
+	surely: 'surely',
+	certainly: 'surely',
+	definitely: 'surely',
+	undoubtedly: 'surely',
+	finally: 'finally',
+	'at last': 'finally',
+	'in the end': 'finally',
+	gift: 'gift',
+	present: 'gift',
+	student: 'student',
+	pupil: 'student',
+	baby: 'baby',
+	infant: 'baby',
+	dinner: 'dinner',
+	supper: 'dinner',
+	'evening meal': 'dinner',
+	car: 'car',
+	automobile: 'car',
+	'motor vehicle': 'car',
+	evening: 'evening',
+	night: 'evening',
+	but: 'but',
+	however: 'but',
+	nevertheless: 'but',
+	yes: 'yes',
+	yeah: 'yes',
+	woods: 'forest',
+	forest: 'forest',
+	grove: 'forest',
+	airport: 'airport',
+	airfield: 'airport',
+	pc: 'computer',
+	computer: 'computer'
+};
+
+const STOP_TOKENS = new Set(['etc', 'etc.', 'e.g', 'e.g.', 'v.t', 'v.t.', 'v.i', 'v.i.', 'hon', 'hon.', 'abbr', 'abbr.']);
+
+/**
+ * Extracts normalized semantic tokens from an English gloss while preserving verb vs non-verb
+ * distinction (so "to close" does not collide with "close by", and "a watch" does not collide with "to watch").
+ */
+export function extractMeaningTokens(meaning: string): Set<string> {
+	const cleaned = meaning
+		.toLowerCase()
+		.replace(/\([^)]*\)/g, ' ')
+		.replace(/\[[^\]]*\]/g, ' ');
+	const tokens = new Set<string>();
+	for (const rawPart of cleaned.split(/[;,/]/)) {
+		let part = rawPart.replace(/[~～…]/g, '').replace(/\s+/g, ' ').trim();
+		if (!part || STOP_TOKENS.has(part)) continue;
+		const isVerb = /^to\s+/.test(part);
+		part = part.replace(/^(to|a|an|the)\s+/i, '').trim();
+		if (!part || STOP_TOKENS.has(part)) continue;
+		const key = isVerb ? `v:${part}` : part;
+		tokens.add(ENGLISH_SYNONYM_CANON[key] ?? key);
+	}
+	return tokens;
+}
+
+/** True when two vocab items represent overlapping or easily confused English meanings. */
+export function shareSemanticMeaning(a: VocabItem, b: VocabItem): boolean {
+	if (a.id === b.id) return true;
+	if (a.meaning.trim().toLowerCase() === b.meaning.trim().toLowerCase()) return true;
+	if (a.groups?.length && b.groups?.length && a.groups.some((g) => b.groups!.includes(g))) return true;
+	const ta = extractMeaningTokens(a.meaning);
+	const tb = extractMeaningTokens(b.meaning);
+	for (const t of ta) if (tb.has(t)) return true;
+	return false;
+}
+
+/** True when two items must NEVER appear together as target + distractor on a multiple-choice card. */
+export function doVocabItemsCollide(a: VocabItem, b: VocabItem): boolean {
+	if (a.id === b.id) return true;
+	if (normalizeReading(a.kana) === normalizeReading(b.kana)) return true;
+	return shareSemanticMeaning(a, b);
+}
+
+/** True when two standalone English meaning strings share a normalized semantic token. */
+export function doMeaningStringsCollide(a: string, b: string): boolean {
+	if (a.trim().toLowerCase() === b.trim().toLowerCase()) return true;
+	const ta = extractMeaningTokens(a);
+	const tb = extractMeaningTokens(b);
+	for (const t of ta) if (tb.has(t)) return true;
+	return false;
+}
+
+/** Selects `count` non-colliding distractor strings for kanji or generic English meaning lists. */
+export function pickSafeMeaningDistractors(targetMeaning: string, candidateMeanings: string[], count = 3): string[] {
+	const picked: string[] = [];
+	const seen = new Set<string>([targetMeaning.trim().toLowerCase()]);
+	for (const candidate of shuffle(candidateMeanings)) {
+		if (picked.length >= count) break;
+		const key = candidate.trim().toLowerCase();
+		if (seen.has(key)) continue;
+		if (doMeaningStringsCollide(targetMeaning, candidate)) continue;
+		if (picked.some((p) => doMeaningStringsCollide(p, candidate))) continue;
+		seen.add(key);
+		picked.push(candidate);
+	}
+	return picked;
+}
+
+/** Selects `count` collision-free distractor meanings (non-colliding with target and with each other). */
+export function pickSafeDistractors(target: VocabItem, pool: VocabItem[], count = 3): string[] {
+	const pickedItems: VocabItem[] = [];
+	const seenMeanings = new Set<string>([target.meaning.trim().toLowerCase()]);
+	for (const candidate of shuffle(pool)) {
+		if (pickedItems.length >= count) break;
+		const key = candidate.meaning.trim().toLowerCase();
+		if (seenMeanings.has(key)) continue;
+		if (doVocabItemsCollide(target, candidate)) continue;
+		if (pickedItems.some((p) => doVocabItemsCollide(p, candidate))) continue;
+		seenMeanings.add(key);
+		pickedItems.push(candidate);
+	}
+	return pickedItems.map((item) => item.meaning);
+}
+
+/**
+ * Grades an EN -> JP active-recall answer.
+ * If the learner typed a valid Japanese sibling/synonym (e.g. いえ when prompted for うち,
+ * or あれ when prompted for あの), returns `{ status: 'synonym' }` with a teaching nudge
+ * instead of penalizing SM-2 mastery.
+ */
+export function gradeVocabRecall(userInput: string, target: VocabItem, searchPool?: VocabItem[]): RecallGradeResult {
+	if (isVocabItemReadingCorrect(userInput, target)) return { status: 'correct' };
+	const clean = normalizeReading(userInput);
+	if (!clean) return { status: 'wrong' };
+
+	const pool = searchPool ?? [...n5Vocab, ...n4Vocab];
+	const matched = pool.find(
+		(other) =>
+			other.id !== target.id &&
+			isVocabItemReadingCorrect(userInput, other) &&
+			shareSemanticMeaning(target, other)
+	);
+	if (!matched) return { status: 'wrong' };
+
+	const matchedDesc = matched.nuance && !/[()]/.test(matched.meaning) ? `${matched.meaning} (${matched.nuance})` : matched.meaning;
+	const targetCue = target.nuance
+		? `${target.pos ? `${target.pos} · ` : ''}${target.nuance}`
+		: target.pos
+			? `${target.pos} — "${target.meaning}"`
+			: `"${target.meaning}"`;
+	const kanaLen = target.kana.replace(/[～〜~\s（(][^）)]*[）)]|[～〜~\s]/g, '').length;
+	const lenCue = kanaLen > 0 ? ` (${kanaLen} kana)` : '';
+	return {
+		status: 'synonym',
+		matched,
+		message: `「${matched.kana}」 means "${matchedDesc}" — close! We want the ${targetCue}${lenCue}. Try again!`
+	};
+}
+
 const N5_UNITS = [6, 7, 8, 9, 10, 11, 12] as const;
 const N4_CHAPTERS = [1, 2, 3, 4, 5, 6] as const;
 
@@ -130,13 +379,19 @@ const N4_CHAPTER_META: Record<number, { title: string; jp: string }> = {
 function parseVocabCsv(csv: string, level: string): VocabItem[] {
 	const rows = csv.trim().split(/\r?\n/).slice(1);
 	const unitSize = Math.ceil(rows.length / 5);
-	const raw = rows.map((row, index) => {
+	const raw: VocabItem[] = [];
+
+	rows.forEach((row, index) => {
 		const [word, kana, meaning, tags = ''] = [...row.matchAll(/(?:^|,)\s*(?:"([^"]*(?:""[^"]*)*)"|([^,]*))/g)].map(
 			(m) => (m[1] ?? m[2] ?? '').replace(/""/g, '"').trim()
 		);
+		const id = `${level}-${index}-${word}`;
+		if (DUPLICATE_VOCAB_IDS[id]) return;
+
 		const lessons = [...tags.matchAll(/Genki_Ln\.(\d+)/g)].map((m) => Number(m[1]));
-		return {
-			id: `${level}-${index}-${word}`,
+		const meta = lookupVocabDisambiguation(level, word, kana);
+		raw.push({
+			id,
 			word,
 			kana,
 			romaji: kanaToRomaji(kana),
@@ -144,9 +399,25 @@ function parseVocabCsv(csv: string, level: string): VocabItem[] {
 			unit: Math.floor(index / unitSize) + 1,
 			pathUnit: 12,
 			setLabel: '',
-			genkiLesson: lessons.length ? Math.min(...lessons) : null
-		};
+			genkiLesson: lessons.length ? Math.min(...lessons) : null,
+			...(meta?.pos ? { pos: meta.pos } : {}),
+			...(meta?.nuance ? { nuance: meta.nuance } : {}),
+			...(meta?.groups ? { groups: meta.groups } : {}),
+			...(meta?.cloze ? { cloze: meta.cloze } : {}),
+			...(meta?.altReadings ? { altReadings: meta.altReadings } : {})
+		});
 	});
+
+	// Automatically flag same-level kana homophones (e.g. はし, あめ, はな, あつい, はやい)
+	const kanaCounts = new Map<string, number>();
+	for (const item of raw) {
+		const k = normalizeReading(item.kana);
+		kanaCounts.set(k, (kanaCounts.get(k) ?? 0) + 1);
+	}
+	for (const item of raw) {
+		if ((kanaCounts.get(normalizeReading(item.kana)) ?? 0) > 1) item.isHomophone = true;
+	}
+
 	if (level !== 'n5') {
 		const buckets: Record<number, VocabItem[]> = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
 		const untagged: VocabItem[] = [];

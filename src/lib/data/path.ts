@@ -1,6 +1,7 @@
 import { katakanaToHiragana } from '$lib/kanaIme';
 import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from './kana';
 import { KANJI_LIST } from './kanji';
+import { doMeaningStringsCollide } from './vocab';
 
 export type DrillKind = 'type' | 'choice';
 export type LearningPillar = 'kana' | 'vocab' | 'grammar' | 'kanji' | 'reading-listening';
@@ -99,7 +100,7 @@ function pickKanji(chars: string): PathItem[] {
 		.map((k) => ({
 			id: `kanji:${k.char}`, kind: 'choice' as const, category: 'kanji' as const,
 			prompt: k.char, subprompt: kanjiSub(k), answer: k.meaning, acceptedAnswers: [k.meaning],
-			audioText: kanjiAudio(k), hint: k.mnemonic, distractors: allMeanings.filter((m) => m !== k.meaning)
+			audioText: kanjiAudio(k), hint: k.mnemonic, distractors: allMeanings.filter((m) => !doMeaningStringsCollide(k.meaning, m))
 		}));
 }
 

@@ -3,6 +3,7 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import { KANJI_GROUPS, KANJI_LIST, type KanjiItem } from '$lib/data/kanji';
+	import { pickSafeMeaningDistractors } from '$lib/data/vocab';
 	import { SRSDeck } from '$lib/srs';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
@@ -63,7 +64,10 @@
 		const item = queue[0];
 		current = item; selectedChoice = null; feedback = 'none';
 		const correct = answerLabel(item, drillType);
-		const distractors = [...new Set(shuffle(KANJI_LIST.filter((k) => k.id !== item.id).map((k) => answerLabel(k, drillType))).filter((l) => l !== correct))].slice(0, 3);
+		const distractors =
+			drillType === 'meaning'
+				? pickSafeMeaningDistractors(correct, KANJI_LIST.filter((k) => k.id !== item.id).map((k) => k.meaning), 3)
+				: [...new Set(shuffle(KANJI_LIST.filter((k) => k.id !== item.id).map((k) => answerLabel(k, drillType))).filter((l) => l !== correct))].slice(0, 3);
 		choices = shuffle([correct, ...distractors]);
 	}
 
