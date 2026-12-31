@@ -151,7 +151,7 @@
 <style>
 	.site-shell { min-height: 100vh; display: flex; flex-direction: column; }
 	.topbar { position: sticky; top: 0; z-index: 40; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
-	.topbar-inner { max-width: 1140px; margin: 0 auto; padding: 0.72rem 1.75rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+	.topbar-inner { max-width: 1240px; margin: 0 auto; padding: 0.72rem 1.75rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 	.brand { display: flex; align-items: center; gap: 0.55rem; flex-shrink: 0; }
 	.hanko { width: 1.85rem; height: 1.85rem; border-radius: 6px; background: var(--primary); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.95rem; }
 	.brand-name { font-size: 1rem; font-weight: 700; letter-spacing: -0.01em; }
@@ -165,7 +165,7 @@
 	.sync-dot, .daemon-dot { width: 0.48rem; height: 0.48rem; border-radius: 999px; background: var(--success); flex-shrink: 0; }
 	.sync-dot.syncing, .daemon-dot.optimal { background: var(--warn); }
 	.sync-dot.err, .daemon-dot.paused { background: var(--text-muted); }
-	.main-container { flex: 1; width: 100%; max-width: 1140px; margin: 0 auto; padding: 2rem 1.75rem 4rem; }
+	.main-container { flex: 1; width: 100%; max-width: 1240px; margin: 0 auto; padding: 1.75rem 1.75rem 4rem; }
 	@media (max-width: 640px) {
 		.topbar-inner { padding: 0.65rem 1rem; }
 		.nav-link { padding: 0.32rem 0.6rem; font-size: 0.8rem; }

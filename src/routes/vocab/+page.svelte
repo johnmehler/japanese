@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
-	import { getN5VocabChapters, isReadingCorrect, n4Vocab, n5Vocab, type VocabItem, type VocabSet } from '$lib/data/vocab';
+	import { getN4VocabChapters, getN5VocabChapters, isReadingCorrect, n4Vocab, n5Vocab, type VocabItem, type VocabSet } from '$lib/data/vocab';
 	import { countByStatus, getRecord, isDueForSrs, isWeakOrFlagged, loadMasteryMap, loadMistakeLog, logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap } from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
@@ -19,11 +19,13 @@
 	type SetStage = 'list' | 'recognition' | 'recall' | 'sentences' | 'done';
 	interface DrillCard { item: VocabItem; choices?: string[]; }
 
-	const chapters = getN5VocabChapters();
+	const n5Chapters = getN5VocabChapters();
+	const n4Chapters = getN4VocabChapters();
 	const vocabKey = (id: string) => `vocab:${id}`;
 
 	let mastery = $state<MasteryMap>({});
 	let unlockedKanji = $state<Set<string>>(new Set());
+	let vocabLevel = $state<'n5' | 'n4'>('n5');
 	let activePathUnit = $state(6);
 	let showKanji = $state(false);
 	let showBrowser = $state(false);
@@ -69,30 +71,49 @@
 	onMount(() => {
 		const loadAll = () => { mastery = loadMasteryMap(); unlockedKanji = getUnlockedKanjiSet(loadPathProgress()); };
 		loadAll();
-		const paramUnit = Number($page.url.searchParams.get('pathUnit'));
-		activePathUnit = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : Math.max(6, Math.min(12, loadPathProgress().currentUnitIndex + 1));
+		const paramLevel = $page.url.searchParams.get('level')?.toLowerCase();
+		if (paramLevel === 'n4') {
+			vocabLevel = 'n4';
+			const paramCh = Number($page.url.searchParams.get('chapter'));
+			activePathUnit = paramCh >= 1 && paramCh <= 6 ? paramCh : 1;
+		} else {
+			const paramUnit = Number($page.url.searchParams.get('pathUnit'));
+			activePathUnit = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : Math.max(6, Math.min(12, loadPathProgress().currentUnitIndex + 1));
+		}
 
 		const onSync = () => { if (mode === 'browse') loadAll(); };
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 
 		const paramSet = $page.url.searchParams.get('set');
 		if (paramSet) {
-			for (const ch of chapters) {
+			for (const ch of [...n5Chapters, ...n4Chapters]) {
 				const found = ch.sets.find((s) => s.id.toLowerCase() === paramSet.toLowerCase());
-				if (found) { activePathUnit = ch.pathUnit; openStudySet(found); break; }
+				if (found) {
+					vocabLevel = found.id.toLowerCase().startsWith('n4-') ? 'n4' : 'n5';
+					activePathUnit = ch.pathUnit;
+					openStudySet(found);
+					break;
+				}
 			}
 		} else if ($page.url.searchParams.get('mode') === 'weak') startWeakDoubleDown();
 
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
 	});
 
+	let chapters = $derived(vocabLevel === 'n4' ? n4Chapters : n5Chapters);
+	let levelWords = $derived(vocabLevel === 'n4' ? n4Vocab : n5Vocab);
 	let activeChapter = $derived(chapters.find((c) => c.pathUnit === activePathUnit) ?? chapters[0]);
-	let n5Stats = $derived(countByStatus(mastery, n5Vocab.map((v) => vocabKey(v.id))));
+	let levelStats = $derived(countByStatus(mastery, levelWords.map((v) => vocabKey(v.id))));
 	let weakAndDueWords = $derived.by(() => {
 		const now = Date.now();
-		return n5Vocab.filter((v) => { const r = getRecord(mastery, vocabKey(v.id)); return isWeakOrFlagged(r) || isDueForSrs(r, now); })
+		return levelWords.filter((v) => { const r = getRecord(mastery, vocabKey(v.id)); return isWeakOrFlagged(r) || isDueForSrs(r, now); })
 			.sort((a, b) => weaknessScore(getRecord(mastery, vocabKey(b.id))) - weaknessScore(getRecord(mastery, vocabKey(a.id))));
 	});
+
+	function switchVocabLevel(lvl: 'n5' | 'n4') {
+		vocabLevel = lvl;
+		activePathUnit = lvl === 'n4' ? 1 : 6;
+	}
 
 	let recommendedNextSet = $derived.by((): VocabSet => {
 		for (const ch of [activeChapter, ...chapters.filter((c) => c.pathUnit !== activeChapter.pathUnit)]) {
@@ -117,7 +138,7 @@
 
 	function openStudySet(s: VocabSet) {
 		clearTimer(); streamAbort?.abort(); isStreaming = false;
-		activeSet = s; activeSetTitle = `Unit ${s.pathUnit} · ${s.label}`; activeSetUnitOrder = s.pathUnit;
+		activeSet = s; activeSetTitle = `${vocabLevel === 'n4' ? `N4 Ch.${s.pathUnit}` : `Unit ${s.pathUnit}`} · ${s.label}`; activeSetUnitOrder = vocabLevel === 'n4' ? 12 : s.pathUnit;
 		isWeakDoubleDown = false; setMissedIds = []; sentenceMsgs = []; sentenceSummary = null; sentenceError = null;
 		setStage = 'list'; mode = 'study-set';
 	}
@@ -135,7 +156,7 @@
 	const buildRecogCards = (words: VocabItem[]): DrillCard[] =>
 		shuffle(words).map((item) => ({
 			item,
-			choices: shuffle([item.meaning, ...[...new Set(shuffle(n5Vocab.filter((v) => v.id !== item.id && v.meaning !== item.meaning).map((v) => v.meaning)))].slice(0, 3)])
+			choices: shuffle([item.meaning, ...[...new Set(shuffle(levelWords.filter((v) => v.id !== item.id && v.meaning !== item.meaning).map((v) => v.meaning)))].slice(0, 3)])
 		}));
 
 	function startRecognitionStage() {
@@ -290,25 +311,31 @@
 {#if mode === 'browse'}
 	<header class="page-head">
 		<div>
-			<h1>JLPT N5 Vocabulary Classroom <span class="sub-jp">語彙クラス</span></h1>
-			<p class="page-desc">All {n5Vocab.length} JLPT N5 words organized into Genki-aligned chapter lists of 15 words. Master each list through 4 stages: Study Sheet → Rote Recognition → Active Recall Typing → Sentence Use.</p>
+			<h1>JLPT {vocabLevel.toUpperCase()} Vocabulary Classroom <span class="sub-jp">語彙クラス</span></h1>
+			<p class="page-desc">All {levelWords.length} JLPT {vocabLevel.toUpperCase()} words organized into Genki-aligned chapter lists of 15 words. Master each list through 4 stages: Study Sheet → Rote Recognition → Active Recall Typing → Sentence Use.</p>
 		</div>
-		<label class="kanji-toggle"><input type="checkbox" bind:checked={showKanji} /><span>Show Kanji</span></label>
+		<div class="head-actions">
+			<div class="seg-toggle" role="group" aria-label="JLPT Level">
+				<button type="button" class:active={vocabLevel === 'n5'} onclick={() => switchVocabLevel('n5')}>JLPT N5 ({n5Vocab.length})</button>
+				<button type="button" class:active={vocabLevel === 'n4'} onclick={() => switchVocabLevel('n4')}>JLPT N4 ({n4Vocab.length})</button>
+			</div>
+			<label class="kanji-toggle"><input type="checkbox" bind:checked={showKanji} /><span>Show Kanji</span></label>
+		</div>
 	</header>
 
 	<section class="panel card">
 		<div class="panel-head">
 			<div>
-				<span class="badge badge-primary">JLPT N5 Vocabulary Mastery</span>
-				<h2 style="font-size:1.45rem;margin-top:0.35rem">{n5Stats.known} <span class="rec-meta" style="font-size:0.96rem">/ {n5Vocab.length} N5 words mastered</span></h2>
-				<p class="panel-sub">{n5Stats.learning} in progress · {n5Stats.weak} weak/stubborn · {n5Stats.due} due for SM-2 review</p>
+				<span class="badge" class:badge-primary={vocabLevel === 'n5'} class:badge-indigo={vocabLevel === 'n4'}>JLPT {vocabLevel.toUpperCase()} Vocabulary Mastery</span>
+				<h2 style="font-size:1.45rem;margin-top:0.35rem">{levelStats.known} <span class="rec-meta" style="font-size:0.96rem">/ {levelWords.length} {vocabLevel.toUpperCase()} words mastered</span></h2>
+				<p class="panel-sub">{levelStats.learning} in progress · {levelStats.weak} weak/stubborn · {levelStats.due} due for SM-2 review</p>
 			</div>
 			<div class="head-actions">
 				<button type="button" class="btn btn-primary" onclick={() => openStudySet(recommendedNextSet)}>Study {recommendedNextSet.label} (4 Stages) →</button>
 				{#if weakAndDueWords.length}<button type="button" class="btn" onclick={startWeakDoubleDown}>Double Down on Weak & Due ({weakAndDueWords.length})</button>{/if}
 			</div>
 		</div>
-		<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((n5Stats.known / Math.max(1, n5Vocab.length)) * 100)}%`}></div></div>
+		<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((levelStats.known / Math.max(1, levelWords.length)) * 100)}%`}></div></div>
 	</section>
 
 	<section>
@@ -316,7 +343,7 @@
 			{#each chapters as ch}
 				{@const cs = countByStatus(mastery, ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id))))}
 				<button type="button" class="chapter-tab" class:active={activePathUnit === ch.pathUnit} onclick={() => (activePathUnit = ch.pathUnit)}>
-					<strong>Unit {ch.pathUnit}</strong><span class="mono rec-meta">{cs.known}/{ch.totalWords}</span>
+					<strong>{vocabLevel === 'n4' ? `N4 Ch.${ch.pathUnit}` : `Unit ${ch.pathUnit}`}</strong><span class="mono rec-meta">{cs.known}/{ch.totalWords}</span>
 				</button>
 			{/each}
 		</div>

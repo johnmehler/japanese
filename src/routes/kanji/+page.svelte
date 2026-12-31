@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
+	import { page } from '$app/stores';
 	import { KANJI_GROUPS, KANJI_LIST, type KanjiItem } from '$lib/data/kanji';
 	import { SRSDeck } from '$lib/srs';
 	import { speakJapanese } from '$lib/audio';
@@ -27,6 +28,13 @@
 	let sessionCorrect = $state(0);
 
 	onMount(() => {
+		const qJlpt = $page.url.searchParams.get('jlpt')?.toUpperCase();
+		if (qJlpt === 'N5' || qJlpt === 'N4') selectedJlpt = qJlpt;
+		const qGroup = $page.url.searchParams.get('group');
+		if (qGroup && KANJI_GROUPS.some((g) => g.id === qGroup)) selectedGroup = qGroup as KanjiItem['group'];
+		const first = KANJI_LIST.find((k) => (selectedGroup === 'all' || k.group === selectedGroup) && (selectedJlpt === 'all' || k.jlpt === selectedJlpt));
+		if (first) activeKanji = first;
+
 		const onSync = () => deck?.reload();
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);

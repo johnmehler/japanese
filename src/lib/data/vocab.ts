@@ -106,6 +106,7 @@ export function isReadingCorrect(userInput: string, targetKana: string, targetRo
 }
 
 const N5_UNITS = [6, 7, 8, 9, 10, 11, 12] as const;
+const N4_CHAPTERS = [1, 2, 3, 4, 5, 6] as const;
 
 const N5_CHAPTER_META: Record<number, { title: string; jp: string }> = {
 	6: { title: 'Unit 6 Vocab: Identity, People, Classroom & Objects', jp: '第6課 語彙' },
@@ -115,6 +116,15 @@ const N5_CHAPTER_META: Record<number, { title: string; jp: string }> = {
 	10: { title: 'Unit 10 Vocab: Adjectives, Descriptions & Travel', jp: '第10課 語彙' },
 	11: { title: 'Unit 11 Vocab: Health, Hobbies & Everyday Connectors', jp: '第11課 語彙' },
 	12: { title: 'Unit 12 Vocab: Complete JLPT N5 Synthesis Deck', jp: '第12課 総合語彙' }
+};
+
+const N4_CHAPTER_META: Record<number, { title: string; jp: string }> = {
+	1: { title: 'N4 Ch.1: Work, Experience & Daily Routines', jp: 'N4 第1課 語彙' },
+	2: { title: 'N4 Ch.2: Relationships, Giving & Social Life', jp: 'N4 第2課 語彙' },
+	3: { title: 'N4 Ch.3: Travel, City & Errands', jp: 'N4 第3課 語彙' },
+	4: { title: 'N4 Ch.4: Actions, States & Transitivity Pairs', jp: 'N4 第4課 語彙' },
+	5: { title: 'N4 Ch.5: Opinions, Health & Modality', jp: 'N4 第5課 語彙' },
+	6: { title: 'N4 Ch.6: Formal Japanese, Society & Synthesis', jp: 'N4 第6課 総合語彙' }
 };
 
 function parseVocabCsv(csv: string, level: string): VocabItem[] {
@@ -137,7 +147,30 @@ function parseVocabCsv(csv: string, level: string): VocabItem[] {
 			genkiLesson: lessons.length ? Math.min(...lessons) : null
 		};
 	});
-	if (level !== 'n5') return raw;
+	if (level !== 'n5') {
+		const buckets: Record<number, VocabItem[]> = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
+		const untagged: VocabItem[] = [];
+		for (const item of raw) {
+			const ch = item.genkiLesson === null ? null : Math.max(1, Math.min(6, Math.floor((item.genkiLesson - 13) / 2) + 1));
+			(ch !== null ? buckets[ch] : untagged).push(item);
+		}
+		for (const c of N4_CHAPTERS) buckets[c].sort((a, b) => (a.genkiLesson ?? 99) - (b.genkiLesson ?? 99));
+		let cursor = 0;
+		const targetSize = Math.ceil(raw.length / 6);
+		for (const c of [1, 2, 3, 4, 5]) {
+			while (buckets[c].length < targetSize && cursor < untagged.length) buckets[c].push(untagged[cursor++]);
+		}
+		while (cursor < untagged.length) buckets[6].push(untagged[cursor++]);
+		const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+		for (const c of N4_CHAPTERS) {
+			buckets[c].forEach((item, idx) => {
+				item.pathUnit = c;
+				const s = Math.floor(idx / 15);
+				item.setLabel = `N4-${c}${letters[s] ?? String(s + 1)}`;
+			});
+		}
+		return raw;
+	}
 
 	const buckets: Record<number, VocabItem[]> = { 6: [], 7: [], 8: [], 9: [], 10: [], 11: [], 12: [] };
 	const untagged: VocabItem[] = [];
@@ -181,3 +214,18 @@ export function getN5VocabChapters(): VocabChapter[] {
 
 export const getN5VocabForPathUnit = (pathUnit: number): VocabItem[] =>
 	n5Vocab.filter((v) => v.pathUnit === pathUnit);
+
+export function getN4VocabChapters(): VocabChapter[] {
+	return N4_CHAPTERS.map((ch) => {
+		const words = n4Vocab.filter((v) => v.pathUnit === ch);
+		const map = new Map<string, VocabItem[]>();
+		for (const w of words) map.set(w.setLabel, [...(map.get(w.setLabel) ?? []), w]);
+		const sets = [...map.entries()]
+			.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+			.map(([id, w]) => ({ id, label: `List ${id}`, pathUnit: ch, words: w }));
+		return { pathUnit: ch, ...N4_CHAPTER_META[ch], sets, totalWords: words.length };
+	});
+}
+
+export const getN4VocabForChapter = (chapter: number): VocabItem[] =>
+	n4Vocab.filter((v) => v.pathUnit === chapter);

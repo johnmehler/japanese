@@ -1,4 +1,6 @@
 import { FLUENCY_PATH, type PathItem, type PathUnit, type UnitLesson } from './data/path';
+import { KANJI_LIST } from './data/kanji';
+import { n4Vocab } from './data/vocab';
 import { getSortedMistakes, type MistakeEntry } from './masteryStore';
 import type { PathProgress } from './pathStore';
 import { notifyStoreChanged } from './cloudSync';
@@ -14,6 +16,7 @@ export interface ExamQuestion extends PathItem {
 
 export interface AssessmentDef {
 	id: string;
+	jlpt: 'N5' | 'N4';
 	kind: AssessmentKind;
 	title: string;
 	jp: string;
@@ -64,26 +67,36 @@ const TRANSCRIPT_KEY = 'nihongo:transcript:v1';
 
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-type DefRow = [string, AssessmentKind, string, string, number, number[], number, number, number, string];
-export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = (
-	[
-		['quiz-1-hiragana', 'quiz', 'Quiz 1: Hiragana Mastery', '小テスト①', 3, range(1, 3), 15, 85, 0,
-			'Graded check on all 46 base hiragana plus any repeat mistakes from Units 1–3.'],
-		['quiz-2-kana-complete', 'quiz', 'Quiz 2: Complete Kana & Phonology', '小テスト②', 5, range(1, 5), 18, 85, 0,
-			'Hiragana, dakuten, yōon glides, and katakana reading under exam conditions.'],
-		['midterm-foundations', 'midterm', 'N5 Midterm Exam: Kana, Particles & Core Vocab', 'N5 中間試験', 7, range(1, 7), 18, 80, 4,
-			'Two-part cumulative exam: 18 written & listening questions (kana + N5 vocab + core grammar) followed by a 4-question graded Socratic oral defense on copula, particles, and polite present/past verbs.'],
-		['quiz-3-kanji-verbs', 'quiz', 'Quiz 3: N5 Numbers, Verbs & Core Kanji', '小テスト③', 9, range(6, 9), 18, 85, 0,
-			'Graded check on N5 numbers/time, core N5 verbs, early N5 kanji, and repeat mistakes.'],
-		['unit-test-2-n5-grammar', 'unit-test', 'Unit Test 2: N5 て-Form, Adjectives, Connectors & Kanji', 'N5 単元テスト②', 11, range(8, 11), 20, 85, 0,
-			'Graded unit test covering N5 vocabulary, kanji, reading comprehension, and audio listening.'],
-		['final-n5-mock', 'final', 'JLPT N5 Mock Final Exam', 'JLPT N5 模擬試験', 12, range(1, 12), 24, 80, 5,
-			'Full JLPT N5 simulation: 24 questions spanning N5 Vocab, Kanji, Short Reading Passages, and Audio-Only Listening, followed by a 5-question rigorous Socratic grammar defense.']
-	] as DefRow[]
-).map(([id, kind, title, jp, unlockAfterUnitOrder, coveredUnitOrders, questionCount, passPercent, socraticQuestionCount, description]) => ({
-	id, kind, title, jp, unlockAfterUnitOrder, coveredUnitOrders, questionCount, passPercent,
-	hasSocraticSection: socraticQuestionCount > 0, socraticQuestionCount, description
-}));
+type DefRow = [string, 'N5' | 'N4', AssessmentKind, string, string, number, number[], number, number, number, string];
+const mapDefs = (rows: DefRow[]): AssessmentDef[] =>
+	rows.map(([id, jlpt, kind, title, jp, unlockAfterUnitOrder, coveredUnitOrders, questionCount, passPercent, socraticQuestionCount, description]) => ({
+		id, jlpt, kind, title, jp, unlockAfterUnitOrder, coveredUnitOrders, questionCount, passPercent,
+		hasSocraticSection: socraticQuestionCount > 0, socraticQuestionCount, description
+	}));
+
+export const SYLLABUS_ASSESSMENTS: AssessmentDef[] = mapDefs([
+	['quiz-1-hiragana', 'N5', 'quiz', 'Quiz 1: Hiragana Mastery', '小テスト①', 3, range(1, 3), 15, 85, 0,
+		'Graded check on all 46 base hiragana plus any repeat mistakes from Units 1–3.'],
+	['quiz-2-kana-complete', 'N5', 'quiz', 'Quiz 2: Complete Kana & Phonology', '小テスト②', 5, range(1, 5), 18, 85, 0,
+		'Hiragana, dakuten, yōon glides, and katakana reading under exam conditions.'],
+	['midterm-foundations', 'N5', 'midterm', 'N5 Midterm Exam: Kana, Particles & Core Vocab', 'N5 中間試験', 7, range(1, 7), 18, 80, 4,
+		'Two-part cumulative exam: 18 written & listening questions (kana + N5 vocab + core grammar) followed by a 4-question graded Socratic oral defense on copula, particles, and polite present/past verbs.'],
+	['quiz-3-kanji-verbs', 'N5', 'quiz', 'Quiz 3: N5 Numbers, Verbs & Core Kanji', '小テスト③', 9, range(6, 9), 18, 85, 0,
+		'Graded check on N5 numbers/time, core N5 verbs, early N5 kanji, and repeat mistakes.'],
+	['unit-test-2-n5-grammar', 'N5', 'unit-test', 'Unit Test 2: N5 て-Form, Adjectives, Connectors & Kanji', 'N5 単元テスト②', 11, range(8, 11), 20, 85, 0,
+		'Graded unit test covering N5 vocabulary, kanji, reading comprehension, and audio listening.'],
+	['final-n5-mock', 'N5', 'final', 'JLPT N5 Mock Final Exam', 'JLPT N5 模擬試験', 12, range(1, 12), 24, 80, 5,
+		'Full JLPT N5 simulation: 24 questions spanning N5 Vocab, Kanji, Short Reading Passages, and Audio-Only Listening, followed by a 5-question rigorous Socratic grammar defense.']
+]);
+
+export const N4_ASSESSMENTS: AssessmentDef[] = mapDefs([
+	['n4-midterm', 'N4', 'midterm', 'N4 Midterm: Perspective, Transitivity & Core N4', 'N4 中間試験', 12, range(9, 12), 18, 80, 4,
+		'Bridge checkpoint covering N4 vocabulary, N4 kanji, transitivity pairs (開ける/開く), giving/receiving (あげる/もらう/くれる), potential/volitional forms, and relative clauses.'],
+	['final-n4-mock', 'N4', 'final', 'JLPT N4 Mock Final Exam', 'JLPT N4 模擬試験', 12, range(6, 12), 24, 80, 5,
+		'Full JLPT N4 simulation covering N4 vocabulary, N4 kanji, conditionals (と/ば/たら/なら), passive/causative voice, keigo register, reading passages, listening, and a 5-question Socratic defense.']
+]);
+
+export const ALL_ASSESSMENTS: AssessmentDef[] = [...SYLLABUS_ASSESSMENTS, ...N4_ASSESSMENTS];
 
 const mkListen = (id: string, questionLabel: string, audioText: string, answer: string, distractors: string[]): ExamQuestion => ({
 	id, kind: 'choice', category: 'vocab', prompt: 'Listen carefully', audioOnly: true,
@@ -138,14 +151,43 @@ export function recordAssessmentAttempt(state: TranscriptState, attempt: Assessm
 	return next;
 }
 
-export const isAssessmentUnlocked = (def: AssessmentDef, progress: PathProgress): boolean =>
-	FLUENCY_PATH.filter((u) => u.order <= def.unlockAfterUnitOrder).every((u) => (progress.unitMastery[u.id] ?? 0) >= 4);
+const N4_LISTENING: ExamQuestion[] = [
+	mkListen('n4-listen-1', 'Why did the speaker bring an umbrella?', 'あめが ふりそうなので、かさを もって いきます。', 'Because it looks like it will rain', ['Because it rained yesterday', 'Because they lost their umbrella', 'Because it is very sunny']),
+	mkListen('n4-listen-2', 'What happened with the book?', 'ともだちが わたしに この ほんを くれました。', 'A friend gave this book to the speaker', ['The speaker gave this book to a friend', 'The speaker lost the friend’s book', 'The speaker bought the book at a station']),
+	mkListen('n4-listen-3', 'What is the speaker’s advice about Kyoto?', 'にほんへ いくなら、きょうとへ いった ほうが いいですよ。', 'If going to Japan, you should visit Kyoto', ['Kyoto is too far from Japan', 'They went to Kyoto last week', 'Do not go to Kyoto in spring']),
+	mkListen('n4-listen-4', 'What happened on the way home?', 'かえりに あめに ふられて、たいへんでした。', 'Got caught in the rain on the way home', ['Enjoyed walking in the sunshine', 'Missed the last train to work', 'Bought an umbrella at the station'])
+];
+
+const N4_GRAMMAR_QS: ExamQuestion[] = [
+	{ id: 'n4-g-trans', kind: 'choice', category: 'grammar', prompt: 'Choose the intransitive sentence ("The door opened by itself"):', answer: 'ドアが 開きました', acceptedAnswers: ['ドアが 開きました'], audioText: 'ドアが あきました', distractors: ['ドアを 開けました', 'ドアが 開けました', 'ドアを 開きました'] },
+	{ id: 'n4-g-kureru', kind: 'choice', category: 'grammar', prompt: 'My friend gave ME a present: 「友だちが わたしに プレゼントを (　)」', answer: 'くれました', acceptedAnswers: ['くれました'], audioText: 'ともだちが わたしに プレゼントを くれました', distractors: ['あげました', 'もらいました', 'さしあげました'] },
+	{ id: 'n4-g-noni', kind: 'choice', category: 'grammar', prompt: 'Choose the connector for unexpected contrast ("Even though it rained, I went out"):', answer: '雨だったのに、出かけました', acceptedAnswers: ['雨だったのに、出かけました'], audioText: 'あめだったのに、でかけました', distractors: ['雨だったので、出かけました', '雨だから、出かけました', '雨なら、出かけました'] },
+	{ id: 'n4-g-cond', kind: 'choice', category: 'grammar', prompt: 'Natural law ("When spring comes, cherry blossoms bloom") — best conditional:', answer: '春になると、桜が 咲きます', acceptedAnswers: ['春になると、桜が 咲きます'], audioText: 'はるになると、さくらが さきます', distractors: ['春になら、桜が 咲きます', '春になるのに、桜が 咲きます', '春になるはず、桜が 咲きます'] },
+	{ id: 'n4-g-passive', kind: 'choice', category: 'grammar', prompt: 'What nuance does 「雨に 降られました」 express?', answer: 'Suffering passive — I was adversely caught in the rain', acceptedAnswers: ['Suffering passive — I was adversely caught in the rain'], audioText: 'あめに ふられました', distractors: ['Potential — I can make it rain', 'Causative — I made someone walk in the rain', 'Keigo — The teacher watched the rain'] },
+	{ id: 'n4-g-keigo', kind: 'choice', category: 'grammar', prompt: 'Polite honorific (尊敬語) for "The teacher came": 「先生は (　)」', answer: 'いらっしゃいました', acceptedAnswers: ['いらっしゃいました'], audioText: 'せんせいは いらっしゃいました', distractors: ['まいりました', 'いただきました', 'おりました'] },
+	{ id: 'n4-g-rel', kind: 'choice', category: 'grammar', prompt: 'Translate 「昨日 買った 本」:', answer: 'The book I bought yesterday', acceptedAnswers: ['The book I bought yesterday'], audioText: 'きのう かった ほん', distractors: ['I bought a book tomorrow', 'The store where books are sold', 'The book that I will write'] }
+];
+
+const N4_READING = [
+	mkRead('n4-read-1', 12, '先週、友だちが 日本の 映画の チケットを くれました。日本語は まだ むずかしいけど、字幕が なくても だいたい 分かるように なりました。', 'How well did the speaker understand the movie?', 'にほんごは まだ むずかしいけど、だいたい わかるように なりました。', 'Understood most of it even without subtitles', ['Could not understand any Japanese', 'Watched it with English subtitles only', 'Gave the ticket away to a friend']),
+	mkRead('n4-read-2', 12, 'あした 大切な 試験が あるので、今夜は はやく 寝る つもりです。ちゃんと 復習したから、きっと 合格できる はずです。', 'Why is the speaker going to bed early tonight?', 'あした たいせつな しけんが あるので、こんやは はやく ねる つもりです。', 'Because they have an important exam tomorrow', ['Because they are feeling sick', 'Because they forgot to study', 'Because their train leaves at midnight'])
+];
+
+export const isAssessmentUnlocked = (def: AssessmentDef, progress: PathProgress, transcript?: TranscriptState): boolean => {
+	if (def.jlpt === 'N4') {
+		const n5UnitsDone = FLUENCY_PATH.every((u) => (progress.unitMastery[u.id] ?? 0) >= 4);
+		return n5UnitsDone && (!transcript || Boolean(transcript.bestByAssessment['final-n5-mock']?.passed));
+	}
+	return FLUENCY_PATH.filter((u) => u.order <= def.unlockAfterUnitOrder).every((u) => (progress.unitMastery[u.id] ?? 0) >= 4);
+};
 
 export const getNextDueAssessment = (progress: PathProgress, transcript: TranscriptState): AssessmentDef | null =>
-	SYLLABUS_ASSESSMENTS.find((d) => isAssessmentUnlocked(d, progress) && !transcript.bestByAssessment[d.id]?.passed) ?? null;
+	SYLLABUS_ASSESSMENTS.find((d) => isAssessmentUnlocked(d, progress, transcript) && !transcript.bestByAssessment[d.id]?.passed)
+	?? N4_ASSESSMENTS.find((d) => isAssessmentUnlocked(d, progress, transcript) && !transcript.bestByAssessment[d.id]?.passed)
+	?? null;
 
 export const getAssessmentById = (id: string): AssessmentDef =>
-	SYLLABUS_ASSESSMENTS.find((a) => a.id === id) ?? SYLLABUS_ASSESSMENTS[0];
+	ALL_ASSESSMENTS.find((a) => a.id === id) ?? SYLLABUS_ASSESSMENTS[0];
 
 export const getCoveredUnitLessons = (def: AssessmentDef): { unit: PathUnit; lessons: UnitLesson[] }[] =>
 	FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order)).map((unit) => ({ unit, lessons: unit.lessons }));
@@ -156,6 +198,40 @@ export const getUnstudiedCoveredItems = (def: AssessmentDef, progress: PathProgr
 		.filter((item) => !progress.srsCards[item.id]);
 
 export function generateExamQuestions(def: AssessmentDef, mistakeLog: Record<string, MistakeEntry>): ExamQuestion[] {
+	if (def.jlpt === 'N4') {
+		const pool: ExamQuestion[] = [];
+		const n4Kanji = KANJI_LIST.filter((k) => k.jlpt === 'N4');
+		const allKanjiMeanings = KANJI_LIST.map((k) => k.meaning);
+		const allVocabMeanings = n4Vocab.map((v) => v.meaning);
+		const isFinal = def.id === 'final-n4-mock';
+
+		pool.push(...shuffle(N4_LISTENING).slice(0, isFinal ? 4 : 2));
+		pool.push(...shuffle(N4_READING).slice(0, isFinal ? 2 : 1));
+		pool.push(...shuffle(N4_GRAMMAR_QS).slice(0, isFinal ? 6 : 4));
+
+		const kNeed = isFinal ? 6 : 5;
+		for (const k of shuffle(n4Kanji).slice(0, kNeed)) {
+			pool.push({
+				id: `n4-k:${k.id}`, kind: 'choice', category: 'kanji', prompt: k.char,
+				subprompt: `Radical: ${k.radical} (${k.radicalMeaning})`,
+				answer: k.meaning, acceptedAnswers: [k.meaning],
+				audioText: k.kunyomi[0]?.replace(/[()（）]/g, '') || k.onyomi[0] || k.char,
+				distractors: shuffle(allKanjiMeanings.filter((m) => m !== k.meaning)).slice(0, 5)
+			});
+		}
+		const vNeed = Math.max(0, def.questionCount - pool.length);
+		for (const v of shuffle(n4Vocab).slice(0, vNeed)) {
+			pool.push({
+				id: `n4-v:${v.id}`, kind: 'choice', category: 'vocab', prompt: v.word || v.kana,
+				subprompt: v.word !== v.kana ? v.kana : undefined,
+				answer: v.meaning, acceptedAnswers: [v.meaning],
+				audioText: v.kana || v.word,
+				distractors: shuffle(allVocabMeanings.filter((m) => m !== v.meaning)).slice(0, 5)
+			});
+		}
+		return shuffle(pool).slice(0, def.questionCount);
+	}
+
 	const pool: ExamQuestion[] = [];
 	const seen = new Set<string>();
 	const effectiveOrders = def.id === 'final-n5-mock' ? def.coveredUnitOrders.filter((o) => o >= 6) : def.coveredUnitOrders;

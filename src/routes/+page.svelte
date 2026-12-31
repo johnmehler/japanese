@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
-	import { FLUENCY_PATH, PILLAR_LABELS, getAllGrammarItems, resolveItemDisplay, type PathItem, type PathUnit, type UnitLesson } from '$lib/data/path';
+	import { FLUENCY_PATH, PILLAR_LABELS, getUnitById, resolveItemDisplay, type PathItem, type PathUnit, type UnitLesson } from '$lib/data/path';
 	import { computeLearnerKnowledgeProfile, getPastTenseCatchUpBundle } from '$lib/learnerProfile';
 	import {
 		calibrateStartUnit, completeUnit, createDefaultPathProgress, getDueReviewItems, getMasteredUnitCount,
@@ -13,10 +13,11 @@
 		clearMistake, getRecord, getSortedMistakes, isWeakOrFlagged, loadMasteryMap, loadMistakeLog,
 		logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap, type MistakeEntry
 	} from '$lib/masteryStore';
-	import { getKana, hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
-	import { KANJI_LIST } from '$lib/data/kanji';
+	import { getKana } from '$lib/data/kana';
 	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
+	import { createDefaultState, loadSocraticState, type SocraticState } from '$lib/socratic';
+	import { buildFullRoadmap } from '$lib/roadmap';
 	import type { AdaptiveLessonPlan } from '$lib/adaptivePlanner';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
@@ -28,6 +29,7 @@
 	import ChatFeed, { type FeedMessage } from '$lib/components/ChatFeed.svelte';
 	import MistakeList from '$lib/components/MistakeList.svelte';
 	import ChoiceGrid from '$lib/components/ChoiceGrid.svelte';
+	import MultiLaneRoadmap from '$lib/components/MultiLaneRoadmap.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
 	type Screen = 'home' | 'reviews' | 'preview' | 'drill' | 'socratic';
@@ -36,19 +38,19 @@
 	let mastery = $state<MasteryMap>({});
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
+	let socraticState = $state<SocraticState>(createDefaultState());
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
+	let activeTrack = $state<'N5' | 'N4'>('N5');
+	let pathView = $state<'roadmap' | 'list'>('roadmap');
 	let showSkillMap = $state(false);
 	let showStudyGuide = $state(false);
 	let expandedNotesUnitId = $state<string | null>(null);
+	let notesModalUnitId = $state<string | null>(null);
 	let isPastCatchUp = $state(false);
 	let catchUpLessons = $state<UnitLesson[]>([]);
 	let catchUpItems = $state<PathItem[]>([]);
 	let catchUpNotice = $state<string | null>(null);
-
-	const totalKanaCount = hiragana.length + katakana.length + hiraganaDakuten.length + hiraganaYoon.length;
-	const totalN5KanjiCount = KANJI_LIST.filter((k) => k.jlpt === 'N5').length;
-	const allGrammarItems = getAllGrammarItems();
 
 	let sessionUnit = $state<PathUnit>(FLUENCY_PATH[0]);
 	let activePlan = $state<AdaptiveLessonPlan | null>(null);
@@ -108,23 +110,22 @@
 		];
 	});
 
-	let kanaKnownCount = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && r.status === 'known').length);
 	let weakKanaCount = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('kana:') && isWeakOrFlagged(r)).length);
 	let weakVocabCount = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r)).length);
-	let n5KnownCount = $derived(n5Vocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length);
-	let grammarKnownCount = $derived(allGrammarItems.filter((g) => getRecord(mastery, `grammar:${g.id}`).correct > 0 || Boolean(progress.srsCards[g.id])).length);
-	let lessonsReadCount = $derived(FLUENCY_PATH.filter((u) => progress.lessonsRead[u.id] || (progress.unitMastery[u.id] ?? 0) >= 4).length);
-	let examsPassedCount = $derived(SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
 	let dueAssessment = $derived(getNextDueAssessment(progress, transcript));
+	let roadmap = $derived(buildFullRoadmap(progress, mastery, transcript, socraticState));
+	let notesModalUnit = $derived(notesModalUnitId ? getUnitById(notesModalUnitId) : null);
 
 	onMount(() => {
 		const loadAll = () => {
 			progress = loadPathProgress(); mastery = loadMasteryMap();
 			mistakeLog = loadMistakeLog(); transcript = loadTranscript();
+			socraticState = loadSocraticState();
 		};
 		loadAll(); mounted = true;
+		if (buildFullRoadmap(progress, mastery, transcript, socraticState).n5ReadyForN4) activeTrack = 'N4';
 		const onSync = () => { if (screen === 'home') loadAll(); };
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 
@@ -132,6 +133,8 @@
 		const unitParam = $page.url.searchParams.get('unit');
 		const notesParam = $page.url.searchParams.get('notes');
 		const actionParam = $page.url.searchParams.get('action');
+		const trackParam = $page.url.searchParams.get('track');
+		if (trackParam?.toUpperCase() === 'N4') activeTrack = 'N4';
 		if (catchup === 'past') startPastTenseCatchUp();
 		else if (actionParam === 'due' && progress.calibrated) startGuidedSession(currentUnit, false);
 		else if (unitParam && progress.calibrated) {
@@ -139,7 +142,7 @@
 			if (u) startGuidedSession(u, false);
 		} else if (notesParam) {
 			const u = FLUENCY_PATH.find((x) => x.id === notesParam || String(x.order) === notesParam);
-			if (u) expandedNotesUnitId = u.id;
+			if (u) { expandedNotesUnitId = u.id; notesModalUnitId = u.id; }
 		}
 		const onOpenDue = () => {
 			loadAll();
@@ -155,6 +158,11 @@
 	function toggleUnitNotes(unitId: string) {
 		expandedNotesUnitId = expandedNotesUnitId === unitId ? null : unitId;
 		if (expandedNotesUnitId) progress = markUnitLessonsRead(progress, unitId);
+	}
+
+	function openUnitNotesModal(unitId: string) {
+		notesModalUnitId = unitId;
+		progress = markUnitLessonsRead(progress, unitId);
 	}
 
 	function gatherWeakProfile() {
@@ -384,44 +392,6 @@
 		</div>
 	</section>
 {:else if screen === 'home'}
-	<section style="margin-bottom:1.15rem">
-		<div class="panel-head" style="margin-bottom:0.5rem">
-			<span class="stat-label">All 5 Learning Tracks · Covered in Order on This Path</span>
-			<span class="mono rec-meta">{masteredCount}/{FLUENCY_PATH.length} Units · <strong class:accent-num={dueItems.length > 0}>{dueItems.length} due</strong>{#if weakKanaCount + weakVocabCount > 0} · <strong class="accent-num">{weakKanaCount + weakVocabCount} weak</strong>{/if}</span>
-		</div>
-		<div class="pillars-grid">
-			<a href={`${base}/letters`} class="pillar-card card"><span class="stat-label">1. Kana</span><strong>{kanaKnownCount} / {totalKanaCount}</strong><span class="rec-meta">{weakKanaCount ? `${weakKanaCount} weak to grind` : 'Units 1–5 + Lab'}</span></a>
-			<a href={`${base}/vocab`} class="pillar-card card"><span class="stat-label">2. N5 Vocab</span><strong>{n5KnownCount} / {n5Vocab.length}</strong><span class="rec-meta">{weakVocabCount ? `${weakVocabCount} weak to grind` : 'Units 6–12 + Lists'}</span></a>
-			<a href={`${base}/kanji`} class="pillar-card card"><span class="stat-label">3. N5 Kanji</span><strong>{unlockedKanji.size} / {totalN5KanjiCount}</strong><span class="rec-meta">Units 8–12 + Radicals</span></a>
-			<button type="button" class="pillar-card card" class:active={showStudyGuide} onclick={() => (showStudyGuide = !showStudyGuide)}>
-				<span class="stat-label">4. Grammar & Concepts</span><strong>{lessonsReadCount} / {FLUENCY_PATH.length} Units</strong><span class="rec-meta">{grammarKnownCount}/{allGrammarItems.length} drills · {showStudyGuide ? 'Hide Guide' : 'Open Study Guide'}</span>
-			</button>
-			<a href={`${base}/exam`} class="pillar-card card"><span class="stat-label">5. Exams & Listening</span><strong>{examsPassedCount} / {SYLLABUS_ASSESSMENTS.length}</strong><span class="rec-meta">Quizzes, Midterm & Final</span></a>
-		</div>
-	</section>
-
-	{#if showStudyGuide}
-		<section class="panel card">
-			<div class="panel-head">
-				<div><h2>Grammar & Concept Study Guide</h2><p class="panel-sub">Every rule tested in Socratic Checks and Exams lives here. Click any example to hear native audio.</p></div>
-				<button type="button" class="btn btn-ghost btn-sm" onclick={() => (showStudyGuide = false)}>Close</button>
-			</div>
-			<div class="record-table">
-				{#each FLUENCY_PATH as unit}
-					{@const unlocked = unit.order <= currentUnit.order || (progress.unitMastery[unit.id] ?? 0) >= 4}
-					<details class="guide-unit" open={unit.id === currentUnit.id}>
-						<summary class="guide-summary">
-							<span class="mono bad-c" style="font-size:0.75rem;font-weight:700">Unit {String(unit.order).padStart(2, '0')}</span>
-							<strong style="flex:1">{unit.title}</strong>
-							<span class="badge" class:badge-success={unlocked}>{unlocked ? `${unit.lessons.length} lessons` : 'Upcoming'}</span>
-						</summary>
-						<div style="margin-top:0.65rem"><LessonList lessons={unit.lessons} compact /></div>
-					</details>
-				{/each}
-			</div>
-		</section>
-	{/if}
-
 	{#if catchUpNotice}
 		<div class="fb-banner ok" style="margin-bottom:1rem">
 			<span>{catchUpNotice}</span>
@@ -458,13 +428,32 @@
 		</section>
 	{/if}
 
+	<!-- Compact Daily Command Strip -->
 	<section class="panel card next-hero">
 		<div class="panel-head">
-			<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
-			<span class="mono rec-meta">~{currentUnit.estimatedMin} min session</span>
+			<div class="chip-row">
+				<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
+				<span class="mono rec-meta">~{currentUnit.estimatedMin} min · <strong class:accent-num={dueItems.length > 0}>{dueItems.length} due</strong>{#if weakKanaCount + weakVocabCount > 0} · <strong class="accent-num">{weakKanaCount + weakVocabCount} weak</strong>{/if}</span>
+			</div>
+			<div class="head-actions">
+				<button type="button" class="btn btn-ghost btn-xs" class:btn-primary={showStudyGuide} onclick={() => (showStudyGuide = !showStudyGuide)}>{showStudyGuide ? 'Hide Grammar Guide' : 'Grammar Guide'}</button>
+				<button type="button" class="btn btn-ghost btn-xs" class:btn-primary={progress.showKanjiPeek} onclick={() => { progress = { ...progress, showKanjiPeek: !progress.showKanjiPeek }; savePathProgress(progress); }}>
+					{progress.showKanjiPeek ? 'Kanji: Peek On' : 'Kanji: Progressive'}
+				</button>
+				<button type="button" class="btn btn-ghost btn-xs" onclick={() => (showSkillMap = !showSkillMap)}>{showSkillMap ? 'Hide ASCII' : 'ASCII Map'}</button>
+				<button type="button" class="btn btn-ghost btn-xs" onclick={() => { progress = { ...progress, calibrated: false }; savePathProgress(progress); screen = 'home'; }}>Recalibrate</button>
+			</div>
 		</div>
-		<h1 class="jp-serif" style="font-size:1.7rem">{currentUnit.title} <span class="sub-jp">{currentUnit.jp}</span></h1>
-		<p class="page-desc" style="margin:0">{currentUnit.brief}</p>
+		<div class="hero-main-row">
+			<div class="hero-text">
+				<h1 class="jp-serif" style="font-size:1.52rem">{currentUnit.title} <span class="sub-jp">{currentUnit.jp}</span></h1>
+				<p class="page-desc" style="margin:0.15rem 0 0">{currentUnit.brief}</p>
+			</div>
+			<div class="head-actions">
+				<button type="button" class="btn btn-primary btn-lg" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>
+				<button type="button" class="btn btn-sm" onclick={() => startGuidedSession(currentUnit, true)} disabled={planningLesson}>Test Out</button>
+			</div>
+		</div>
 		<div class="pipeline">
 			<div class="pipe-step" class:muted={!dueItems.length}><span class="pipe-num mono">1</span><div><strong>Spaced Reviews</strong><span>{dueItems.length ? `${dueItems.length} due cards` : 'None due right now'}</span></div></div>
 			<span class="step-sep" aria-hidden="true">→</span>
@@ -472,42 +461,54 @@
 			<span class="step-sep" aria-hidden="true">→</span>
 			<div class="pipe-step"><span class="pipe-num mono">3</span><div><strong>Fair Socratic Check</strong><span>Strictly scoped to taught lessons</span></div></div>
 		</div>
-		<div class="head-actions">
-			<button type="button" class="btn btn-primary btn-xl" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing your lesson…' : 'Next Lesson →'}</button>
-			<button type="button" class="btn" onclick={() => startGuidedSession(currentUnit, true)} disabled={planningLesson}>Already know this? Test out</button>
-		</div>
 	</section>
 
-	{#if runningMistakes.length}
+	{#if showStudyGuide}
 		<section class="panel card">
 			<div class="panel-head">
-				<div>
-					<h2>Running Mistake Log</h2>
-					<p class="panel-sub">{runningMistakes.length} tracked · <strong class:accent-num={repeatMistakeCount > 0}>{repeatMistakeCount} repeated (2×+)</strong> — automatically fed into Next Lesson & Socratic Exams</p>
-				</div>
-				<button type="button" class="btn btn-primary btn-sm" onclick={startAdaptiveNextLesson} disabled={planningLesson}>Drill These Now →</button>
+				<div><h2>Grammar & Concept Study Guide</h2><p class="panel-sub">Every rule tested in Socratic Checks and Exams lives here. Click any example to hear native audio.</p></div>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={() => (showStudyGuide = false)}>Close</button>
 			</div>
-			<MistakeList mistakes={runningMistakes} limit={12} onClear={(k) => (mistakeLog = clearMistake(mistakeLog, k))} />
+			<div class="record-table">
+				{#each FLUENCY_PATH as unit}
+					{@const unlocked = unit.order <= currentUnit.order || (progress.unitMastery[unit.id] ?? 0) >= 4}
+					<details class="guide-unit" open={unit.id === currentUnit.id}>
+						<summary class="guide-summary">
+							<span class="mono bad-c" style="font-size:0.75rem;font-weight:700">Unit {String(unit.order).padStart(2, '0')}</span>
+							<strong style="flex:1">{unit.title}</strong>
+							<span class="badge" class:badge-success={unlocked}>{unlocked ? `${unit.lessons.length} lessons` : 'Upcoming'}</span>
+						</summary>
+						<div style="margin-top:0.65rem"><LessonList lessons={unit.lessons} compact /></div>
+					</details>
+				{/each}
+			</div>
 		</section>
 	{/if}
 
-	<section>
-		<div class="page-head">
-			<div>
-				<h2 class="jp-serif" style="font-size:1.4rem">Your Fluency Path</h2>
-				<p class="panel-sub">Ordered for maximum retention and zero wasted effort. Complete each unit to unlock the next.</p>
-			</div>
-			<div class="head-actions">
-				<button type="button" class="btn btn-sm" class:btn-primary={progress.showKanjiPeek} onclick={() => { progress = { ...progress, showKanjiPeek: !progress.showKanjiPeek }; savePathProgress(progress); }}>
-					{progress.showKanjiPeek ? 'Kanji: Peek On' : 'Kanji: Progressive'}
-				</button>
-				<button type="button" class="btn btn-sm" onclick={() => (showSkillMap = !showSkillMap)}>{showSkillMap ? 'Hide ASCII Map' : 'ASCII Skill Map'}</button>
-				<button type="button" class="btn btn-ghost btn-sm" onclick={() => { progress = { ...progress, calibrated: false }; savePathProgress(progress); screen = 'home'; }}>Recalibrate</button>
-			</div>
-		</div>
-		{#if showSkillMap}<pre class="ascii-box mono" style="margin-bottom:1rem">{asciiMap}</pre>{/if}
+	{#if showSkillMap}<pre class="ascii-box mono" style="margin-bottom:1rem">{asciiMap}</pre>{/if}
 
-		<div class="unit-list">
+	<!-- Multi-Lane N5 -> N4 Path Header & View Switcher -->
+	<div class="page-head" style="margin-bottom:0.75rem">
+		<div>
+			<h2 class="jp-serif" style="font-size:1.38rem">Multi-Lane Fluency Roadmap <span class="sub-jp">N5 → N4 進路マップ</span></h2>
+			<p class="panel-sub">Track every skill area in parallel — see exactly what to do next in Kana, Grammar, Vocab, Kanji, and Exams for JLPT N5, then advance into JLPT N4.</p>
+		</div>
+		<div class="seg-toggle" role="group" aria-label="Path Layout">
+			<button type="button" class:active={pathView === 'roadmap'} onclick={() => (pathView = 'roadmap')}>Multi-Lane Map</button>
+			<button type="button" class:active={pathView === 'list'} onclick={() => (pathView = 'list')}>Unit List ({masteredCount}/{FLUENCY_PATH.length})</button>
+		</div>
+	</div>
+
+	{#if pathView === 'roadmap'}
+		<MultiLaneRoadmap
+			{roadmap}
+			bind:activeTrack
+			onStartUnit={(unitId, testOut) => startGuidedSession(getUnitById(unitId), testOut)}
+			onOpenNotes={(unitId) => openUnitNotesModal(unitId)}
+			onOpenStudyGuide={() => (showStudyGuide = true)}
+		/>
+	{:else}
+		<div class="unit-list" style="margin-bottom:1.25rem">
 			{#each FLUENCY_PATH as unit, idx}
 				{@const lvl = progress.unitMastery[unit.id] ?? 0}
 				{@const isCurrent = idx === progress.currentUnitIndex}
@@ -551,7 +552,7 @@
 				</article>
 
 				{#if cp}
-					{@const cpUnlocked = isAssessmentUnlocked(cp, progress)}
+					{@const cpUnlocked = isAssessmentUnlocked(cp, progress, transcript)}
 					{@const cpBest = transcript.bestByAssessment[cp.id]}
 					<article class="rec-row card cp-card" class:cp-due={cpUnlocked && !cpBest?.passed} class:cp-passed={cpBest?.passed} class:locked={!cpUnlocked && !cpBest}>
 						<div class="unit-left">
@@ -573,7 +574,41 @@
 				{/if}
 			{/each}
 		</div>
-	</section>
+	{/if}
+
+	{#if runningMistakes.length}
+		<section class="panel card">
+			<div class="panel-head">
+				<div>
+					<h2>Running Mistake Log</h2>
+					<p class="panel-sub">{runningMistakes.length} tracked · <strong class:accent-num={repeatMistakeCount > 0}>{repeatMistakeCount} repeated (2×+)</strong> — automatically fed into Next Lesson & Socratic Exams</p>
+				</div>
+				<button type="button" class="btn btn-primary btn-sm" onclick={startAdaptiveNextLesson} disabled={planningLesson}>Drill These Now →</button>
+			</div>
+			<MistakeList mistakes={runningMistakes} limit={12} onClear={(k) => (mistakeLog = clearMistake(mistakeLog, k))} />
+		</section>
+	{/if}
+
+	{#if notesModalUnit}
+		<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={`Unit ${notesModalUnit.order} lesson notes`}>
+			<div class="modal card notes-modal">
+				<div class="panel-head">
+					<div>
+						<span class="badge badge-indigo">Unit {notesModalUnit.order} Concept Lessons</span>
+						<h3 style="margin-top:0.2rem">{notesModalUnit.title} <span class="sub-jp">{notesModalUnit.jp}</span></h3>
+					</div>
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (notesModalUnitId = null)}>Close</button>
+				</div>
+				<div class="notes-modal-body">
+					<LessonList lessons={notesModalUnit.lessons} numbered compact />
+				</div>
+				<div class="modal-actions">
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (notesModalUnitId = null)}>Close</button>
+					<button type="button" class="btn btn-primary btn-sm" onclick={() => { const u = notesModalUnit!; notesModalUnitId = null; startGuidedSession(u, false); }}>Study Unit {notesModalUnit.order} →</button>
+				</div>
+			</div>
+		</div>
+	{/if}
 {:else}
 	<div class="session-topbar">
 		<button type="button" class="btn btn-ghost btn-sm" onclick={exitToHome}>← Exit to Path</button>
@@ -716,13 +751,13 @@
 	.onboard-choice { text-align: left; padding: 1.1rem; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; gap: 0.3rem; }
 	.onboard-choice:hover { border-color: var(--primary); }
 	.onboard-choice p { font-size: 0.82rem; color: var(--text-secondary); }
-	.pillars-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.65rem; }
-	.pillar-card { padding: 0.85rem 0.95rem; display: flex; flex-direction: column; gap: 0.14rem; text-align: left; color: var(--text); }
-	.pillar-card:hover, .pillar-card.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface)); }
-	.pillar-card strong { font-size: 1.15rem; }
 	.guide-unit { padding: 0.72rem 0.9rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); }
 	.guide-summary { display: flex; align-items: center; gap: 0.6rem; cursor: pointer; list-style: none; }
 	.next-hero { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+	.hero-main-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+	.hero-text { flex: 1; min-width: 240px; }
+	.notes-modal { max-width: 720px; max-height: 85vh; }
+	.notes-modal-body { overflow-y: auto; padding-right: 0.2rem; }
 	.pipeline { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.7rem 0.85rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); }
 	.pipe-step { display: flex; align-items: center; gap: 0.5rem; font-size: 0.84rem; }
 	.pipe-step.muted { opacity: 0.55; }
@@ -746,5 +781,5 @@
 	.preview-tile:hover { border-color: var(--primary); }
 	.socratic-card { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; height: calc(100vh - 10.5rem); min-height: 520px; overflow: hidden; }
 	.socratic-head { padding: 0.95rem 1.2rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; gap: 0.85rem; flex-wrap: wrap; }
-	@media (max-width: 920px) { .pillars-grid { grid-template-columns: repeat(2, 1fr); } .onboard-grid { grid-template-columns: 1fr; } }
+	@media (max-width: 920px) { .onboard-grid { grid-template-columns: 1fr; } }
 </style>

@@ -3,7 +3,7 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import {
-		SYLLABUS_ASSESSMENTS, computeCourseAverage, generateExamQuestions, getAssessmentById,
+		ALL_ASSESSMENTS, N4_ASSESSMENTS, SYLLABUS_ASSESSMENTS, computeCourseAverage, generateExamQuestions, getAssessmentById,
 		getCoveredUnitLessons, getUnstudiedCoveredItems, isAssessmentUnlocked, loadTranscript,
 		recordAssessmentAttempt, toLetterGrade, type AssessmentAttempt, type AssessmentDef,
 		type ExamQuestion, type TranscriptState
@@ -84,7 +84,7 @@
 			const match = transcript.attempts.find((a) => String(a.date) === reviewDate)
 				?? Object.values(transcript.bestByAssessment).find((a) => String(a.date) === reviewDate);
 			if (match) openAttemptReview(match);
-		} else if (startId && SYLLABUS_ASSESSMENTS.some((a) => a.id === startId)) {
+		} else if (startId && ALL_ASSESSMENTS.some((a) => a.id === startId)) {
 			startAssessment(getAssessmentById(startId));
 		}
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
@@ -171,7 +171,7 @@
 				prompt: r.item.questionLabel ? `${r.item.questionLabel} (${r.item.audioText || r.item.prompt})` : r.item.prompt,
 				answer: r.item.answer, wrongInput: r.userAnswer
 			}));
-			const isEarly = !isAssessmentUnlocked(activeDef, progress);
+			const isEarly = !isAssessmentUnlocked(activeDef, progress, transcript);
 			const learnerProfile = computeLearnerKnowledgeProfile(progress, mastery, {
 				includeUnitOrder: isEarly ? activeDef.unlockAfterUnitOrder : undefined,
 				maxUnitOrder: activeDef.unlockAfterUnitOrder,
@@ -247,7 +247,7 @@
 
 	<section class="syllabus-list">
 		{#each SYLLABUS_ASSESSMENTS as def (def.id)}
-			{@const unlocked = isAssessmentUnlocked(def, progress)}
+			{@const unlocked = isAssessmentUnlocked(def, progress, transcript)}
 			{@const best = transcript.bestByAssessment[def.id]}
 			{@const isDue = unlocked && !best?.passed}
 			{@const unstudied = unlocked ? getUnstudiedCoveredItems(def, progress).length : 0}
@@ -299,6 +299,42 @@
 						{/each}
 					</div>
 				{/if}
+			</article>
+		{/each}
+	</section>
+
+	<section class="syllabus-list">
+		<div class="panel-head" style="margin-top:0.4rem">
+			<div>
+				<span class="badge badge-indigo">STAGE 2 · JLPT N4 TRACK</span>
+				<h2 style="font-size:1.18rem;margin-top:0.2rem">JLPT N4 Checkpoints <span class="sub-jp">N4 試験</span></h2>
+			</div>
+			<a href={`${base}/?track=N4`} class="btn btn-ghost btn-sm">Open N4 Roadmap →</a>
+		</div>
+		{#each N4_ASSESSMENTS as def (def.id)}
+			{@const unlocked = isAssessmentUnlocked(def, progress, transcript)}
+			{@const best = transcript.bestByAssessment[def.id]}
+			{@const isDue = unlocked && !best?.passed}
+			<article class="panel card exam-row" class:due={isDue} class:passed={best?.passed}>
+				<div class="panel-head">
+					<div>
+						<div class="chip-row" style="margin-bottom:0.35rem">
+							<span class="badge badge-indigo">N4 {kindLabels[def.kind]}</span>
+							<span class="rec-meta">Unlocks after JLPT N5 Mock Final · Pass: {def.passPercent}%</span>
+							{#if isDue}<span class="badge badge-primary">Due Now</span>
+							{:else if best?.passed}<span class="badge badge-success">Passed · {best.letterGrade} ({best.finalPercent}%)</span>
+							{:else if best}<span class="badge badge-primary">Failed · {best.finalPercent}% (Retake)</span>{/if}
+						</div>
+						<h2 class="exam-title">{def.title} <span class="sub-jp">{def.jp}</span></h2>
+						<p class="panel-sub" style="max-width:64ch">{def.description}</p>
+					</div>
+					<div class="head-actions">
+						{#if best}<button type="button" class="btn btn-ghost btn-sm" onclick={() => openAttemptReview(best)}>Review</button>{/if}
+						<button type="button" class="btn" class:btn-primary={isDue} onclick={() => startAssessment(def)}>
+							{best?.passed ? 'Retake' : unlocked ? 'Start N4 Exam →' : 'Challenge Early'}
+						</button>
+					</div>
+				</div>
 			</article>
 		{/each}
 	</section>
