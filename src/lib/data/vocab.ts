@@ -4,8 +4,9 @@ import { katakanaToHiragana } from '$lib/kanaIme';
 import { shuffle } from '$lib/utils';
 import { hiragana, hiraganaDakuten, hiraganaYoon } from './kana';
 import { DUPLICATE_VOCAB_IDS, lookupVocabDisambiguation, type VocabCloze } from './vocabDisambiguation';
+import { N4_TOPIC_UNITS, N5_TOPIC_UNITS, type TopicUnitDef } from './vocabTopics';
 
-export type { VocabCloze };
+export type { VocabCloze, TopicUnitDef };
 
 export type VocabItem = {
 	id: string;
@@ -15,6 +16,9 @@ export type VocabItem = {
 	meaning: string;
 	unit: number;
 	pathUnit: number;
+	topicId: string;
+	topicTitle: string;
+	topicJp: string;
 	setLabel: string;
 	genkiLesson: number | null;
 	pos?: string;
@@ -28,14 +32,33 @@ export type VocabItem = {
 export interface VocabSet {
 	id: string;
 	label: string;
+	shortLabel: string;
+	topicId: string;
+	topicTitle: string;
+	topicJp: string;
 	pathUnit: number;
+	partIndex: number;
+	partCount: number;
 	words: VocabItem[];
+}
+
+export interface VocabTopicUnit {
+	id: string;
+	level: 'n5' | 'n4';
+	pathUnit: number;
+	title: string;
+	jp: string;
+	description: string;
+	words: VocabItem[];
+	sets: VocabSet[];
 }
 
 export interface VocabChapter {
 	pathUnit: number;
 	title: string;
+	shortTitle: string;
 	jp: string;
+	topics: VocabTopicUnit[];
 	sets: VocabSet[];
 	totalWords: number;
 }
@@ -357,29 +380,65 @@ export function gradeVocabRecall(userInput: string, target: VocabItem, searchPoo
 const N5_UNITS = [6, 7, 8, 9, 10, 11, 12] as const;
 const N4_CHAPTERS = [1, 2, 3, 4, 5, 6] as const;
 
-const N5_CHAPTER_META: Record<number, { title: string; jp: string }> = {
-	6: { title: 'Unit 6 Vocab: Identity, People, Classroom & Objects', jp: '第6課 語彙' },
-	7: { title: 'Unit 7 Vocab: Daily Actions, Places, Food & Transport', jp: '第7課 語彙' },
-	8: { title: 'Unit 8 Vocab: Time, Numbers, Counters & Weather', jp: '第8課 語彙' },
-	9: { title: 'Unit 9 Vocab: Daily Routines, Family, Verbs & Work', jp: '第9課 語彙' },
-	10: { title: 'Unit 10 Vocab: Adjectives, Descriptions & Travel', jp: '第10課 語彙' },
-	11: { title: 'Unit 11 Vocab: Health, Hobbies & Everyday Connectors', jp: '第11課 語彙' },
-	12: { title: 'Unit 12 Vocab: Complete JLPT N5 Synthesis Deck', jp: '第12課 総合語彙' }
+const N5_CHAPTER_META: Record<number, { title: string; shortTitle: string; jp: string }> = {
+	6: { title: 'Stage 6: Basics, Ko-So-A-Do & Family', shortTitle: 'Basics & Family', jp: '基本・こそあど・家族' },
+	7: { title: 'Stage 7: Food, Home & Everyday Objects', shortTitle: 'Food & Home', jp: '食・家・日用品' },
+	8: { title: 'Stage 8: Numbers, Calendar & Time', shortTitle: 'Numbers & Time', jp: '数字・暦・時間' },
+	9: { title: 'Stage 9: Nature, Weather, Places & Travel', shortTitle: 'Nature & Town', jp: '自然・天気・町・交通' },
+	10: { title: 'Stage 10: Colors, Clothes, Body & Adjectives', shortTitle: 'Colors & Adj.', jp: '色・服・体・形容詞' },
+	11: { title: 'Stage 11: School, Work, Hobbies & Core Verbs', shortTitle: 'School & Verbs', jp: '学校・仕事・趣味・動詞' },
+	12: { title: 'Stage 12: Action Verbs & Connectors', shortTitle: 'Actions & Flow', jp: '動作動詞・接続詞' }
 };
 
-const N4_CHAPTER_META: Record<number, { title: string; jp: string }> = {
-	1: { title: 'N4 Ch.1: Work, Experience & Daily Routines', jp: 'N4 第1課 語彙' },
-	2: { title: 'N4 Ch.2: Relationships, Giving & Social Life', jp: 'N4 第2課 語彙' },
-	3: { title: 'N4 Ch.3: Travel, City & Errands', jp: 'N4 第3課 語彙' },
-	4: { title: 'N4 Ch.4: Actions, States & Transitivity Pairs', jp: 'N4 第4課 語彙' },
-	5: { title: 'N4 Ch.5: Opinions, Health & Modality', jp: 'N4 第5課 語彙' },
-	6: { title: 'N4 Ch.6: Formal Japanese, Society & Synthesis', jp: 'N4 第6課 総合語彙' }
+const N4_CHAPTER_META: Record<number, { title: string; shortTitle: string; jp: string }> = {
+	1: { title: 'N4 Stage 1: Work, School & Schedules', shortTitle: 'Work & Study', jp: '仕事・学問・予定' },
+	2: { title: 'N4 Stage 2: Family, Social Life & Keigo', shortTitle: 'Social & Keigo', jp: '家族・付き合い・敬語' },
+	3: { title: 'N4 Stage 3: Food, Home, City & Transit', shortTitle: 'City & Transit', jp: '食・暮らし・町・交通' },
+	4: { title: 'N4 Stage 4: Nature, Body, Hobbies & Transitivity', shortTitle: 'Nature & Pairs', jp: '自然・体・自他動詞' },
+	5: { title: 'N4 Stage 5: Emotions, Adjectives & Motion', shortTitle: 'Feelings & Motion', jp: '気持ち・形容詞・動作' },
+	6: { title: 'N4 Stage 6: Society, Logic & Grammar Nuance', shortTitle: 'Society & Nuance', jp: '社会・副詞・文型' }
 };
 
-function parseVocabCsv(csv: string, level: string): VocabItem[] {
+function splitTopicIntoBalancedSets(def: TopicUnitDef, words: VocabItem[]): VocabSet[] {
+	if (!words.length) return [];
+	// Keep small/medium topic units (<=19 words, like Colors, Animals, Weather, Keigo) as 1 direct unit!
+	const partCount = words.length <= 19 ? 1 : Math.ceil(words.length / 18);
+	const sets: VocabSet[] = [];
+	let offset = 0;
+	for (let p = 0; p < partCount; p++) {
+		const remaining = words.length - offset;
+		const remainingParts = partCount - p;
+		const size = Math.ceil(remaining / remainingParts);
+		const slice = words.slice(offset, offset + size);
+		offset += size;
+		const partIndex = p + 1;
+		const id = partCount === 1 ? def.id : `${def.id}-p${partIndex}`;
+		const label = partCount === 1 ? def.title : `${def.title} (Part ${partIndex}/${partCount})`;
+		const shortLabel = partCount === 1 ? `${slice.length} words` : `Part ${partIndex}`;
+		for (const item of slice) {
+			item.setLabel = partCount === 1 ? def.title : `${def.title} (${partIndex}/${partCount})`;
+		}
+		sets.push({
+			id,
+			label,
+			shortLabel,
+			topicId: def.id,
+			topicTitle: def.title,
+			topicJp: def.jp,
+			pathUnit: def.pathUnit,
+			partIndex,
+			partCount,
+			words: slice
+		});
+	}
+	return sets;
+}
+
+function buildVocabDeck(csv: string, level: 'n5' | 'n4', topicDefs: TopicUnitDef[]) {
 	const rows = csv.trim().split(/\r?\n/).slice(1);
 	const unitSize = Math.ceil(rows.length / 5);
-	const raw: VocabItem[] = [];
+	const byKey = new Map<string, VocabItem[]>();
+	const allParsed: VocabItem[] = [];
 
 	rows.forEach((row, index) => {
 		const [word, kana, meaning, tags = ''] = [...row.matchAll(/(?:^|,)\s*(?:"([^"]*(?:""[^"]*)*)"|([^,]*))/g)].map(
@@ -390,14 +449,17 @@ function parseVocabCsv(csv: string, level: string): VocabItem[] {
 
 		const lessons = [...tags.matchAll(/Genki_Ln\.(\d+)/g)].map((m) => Number(m[1]));
 		const meta = lookupVocabDisambiguation(level, word, kana);
-		raw.push({
+		const item: VocabItem = {
 			id,
 			word,
 			kana,
 			romaji: kanaToRomaji(kana),
 			meaning,
 			unit: Math.floor(index / unitSize) + 1,
-			pathUnit: 12,
+			pathUnit: level === 'n5' ? 12 : 6,
+			topicId: '',
+			topicTitle: '',
+			topicJp: '',
 			setLabel: '',
 			genkiLesson: lessons.length ? Math.min(...lessons) : null,
 			...(meta?.pos ? { pos: meta.pos } : {}),
@@ -405,81 +467,89 @@ function parseVocabCsv(csv: string, level: string): VocabItem[] {
 			...(meta?.groups ? { groups: meta.groups } : {}),
 			...(meta?.cloze ? { cloze: meta.cloze } : {}),
 			...(meta?.altReadings ? { altReadings: meta.altReadings } : {})
-		});
+		};
+		allParsed.push(item);
+		const key = `${word}:${kana}`;
+		const arr = byKey.get(key);
+		if (arr) arr.push(item);
+		else byKey.set(key, [item]);
 	});
 
 	// Automatically flag same-level kana homophones (e.g. はし, あめ, はな, あつい, はやい)
 	const kanaCounts = new Map<string, number>();
-	for (const item of raw) {
+	for (const item of allParsed) {
 		const k = normalizeReading(item.kana);
 		kanaCounts.set(k, (kanaCounts.get(k) ?? 0) + 1);
 	}
-	for (const item of raw) {
+	for (const item of allParsed) {
 		if ((kanaCounts.get(normalizeReading(item.kana)) ?? 0) > 1) item.isHomophone = true;
 	}
 
-	if (level !== 'n5') {
-		const buckets: Record<number, VocabItem[]> = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
-		const untagged: VocabItem[] = [];
-		for (const item of raw) {
-			const ch = item.genkiLesson === null ? null : Math.max(1, Math.min(6, Math.floor((item.genkiLesson - 13) / 2) + 1));
-			(ch !== null ? buckets[ch] : untagged).push(item);
-		}
-		for (const c of N4_CHAPTERS) buckets[c].sort((a, b) => (a.genkiLesson ?? 99) - (b.genkiLesson ?? 99));
-		let cursor = 0;
-		const targetSize = Math.ceil(raw.length / 6);
-		for (const c of [1, 2, 3, 4, 5]) {
-			while (buckets[c].length < targetSize && cursor < untagged.length) buckets[c].push(untagged[cursor++]);
-		}
-		while (cursor < untagged.length) buckets[6].push(untagged[cursor++]);
-		const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-		for (const c of N4_CHAPTERS) {
-			buckets[c].forEach((item, idx) => {
-				item.pathUnit = c;
-				const s = Math.floor(idx / 15);
-				item.setLabel = `N4-${c}${letters[s] ?? String(s + 1)}`;
-			});
-		}
-		return raw;
-	}
+	const usedIds = new Set<string>();
+	const topicUnits: VocabTopicUnit[] = [];
+	const orderedVocab: VocabItem[] = [];
 
-	const buckets: Record<number, VocabItem[]> = { 6: [], 7: [], 8: [], 9: [], 10: [], 11: [], 12: [] };
-	const untagged: VocabItem[] = [];
-	for (const item of raw) {
-		const u = item.genkiLesson === null ? null : Math.min(12, 6 + Math.floor((item.genkiLesson - 1) / 2));
-		(u !== null ? buckets[u] : untagged).push(item);
-	}
-	for (const u of N5_UNITS) buckets[u].sort((a, b) => (a.genkiLesson ?? 99) - (b.genkiLesson ?? 99));
-
-	let cursor = 0;
-	for (const u of [6, 7, 8, 9, 10, 11]) {
-		while (buckets[u].length < 100 && cursor < untagged.length) buckets[u].push(untagged[cursor++]);
-	}
-	while (cursor < untagged.length) buckets[12].push(untagged[cursor++]);
-
-	const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-	for (const u of N5_UNITS) {
-		buckets[u].forEach((item, idx) => {
-			item.pathUnit = u;
-			const s = Math.floor(idx / 15);
-			item.setLabel = `${u}${letters[s] ?? String(s + 1)}`;
+	for (const def of topicDefs) {
+		const words: VocabItem[] = [];
+		for (const key of def.keys) {
+			const bucket = byKey.get(key);
+			if (!bucket) continue;
+			const next = bucket.find((it) => !usedIds.has(it.id));
+			if (!next) continue;
+			usedIds.add(next.id);
+			next.pathUnit = def.pathUnit;
+			next.topicId = def.id;
+			next.topicTitle = def.title;
+			next.topicJp = def.jp;
+			words.push(next);
+		}
+		const sets = splitTopicIntoBalancedSets(def, words);
+		topicUnits.push({
+			id: def.id,
+			level,
+			pathUnit: def.pathUnit,
+			title: def.title,
+			jp: def.jp,
+			description: def.description,
+			words,
+			sets
 		});
+		orderedVocab.push(...words);
 	}
-	return raw;
+
+	// Safety net: if any future CSV row is not yet classified, attach cleanly to the last topic unit
+	const leftovers = allParsed.filter((it) => !usedIds.has(it.id));
+	if (leftovers.length && topicUnits.length) {
+		const lastDef = topicDefs[topicDefs.length - 1];
+		const lastUnit = topicUnits[topicUnits.length - 1];
+		for (const it of leftovers) {
+			it.pathUnit = lastDef.pathUnit;
+			it.topicId = lastDef.id;
+			it.topicTitle = lastDef.title;
+			it.topicJp = lastDef.jp;
+			lastUnit.words.push(it);
+			orderedVocab.push(it);
+		}
+		lastUnit.sets = splitTopicIntoBalancedSets(lastDef, lastUnit.words);
+	}
+
+	return { vocab: orderedVocab, topicUnits };
 }
 
-export const n4Vocab: VocabItem[] = parseVocabCsv(n4Csv, 'n4');
-export const n5Vocab: VocabItem[] = parseVocabCsv(n5Csv, 'n5');
+const builtN5 = buildVocabDeck(n5Csv, 'n5', N5_TOPIC_UNITS);
+const builtN4 = buildVocabDeck(n4Csv, 'n4', N4_TOPIC_UNITS);
+
+export const n5Vocab: VocabItem[] = builtN5.vocab;
+export const n4Vocab: VocabItem[] = builtN4.vocab;
+export const n5TopicUnits: VocabTopicUnit[] = builtN5.topicUnits;
+export const n4TopicUnits: VocabTopicUnit[] = builtN4.topicUnits;
 
 export function getN5VocabChapters(): VocabChapter[] {
 	return N5_UNITS.map((pathUnit) => {
-		const words = n5Vocab.filter((v) => v.pathUnit === pathUnit);
-		const map = new Map<string, VocabItem[]>();
-		for (const w of words) map.set(w.setLabel, [...(map.get(w.setLabel) ?? []), w]);
-		const sets = [...map.entries()]
-			.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-			.map(([id, w]) => ({ id, label: `List ${id}`, pathUnit, words: w }));
-		return { pathUnit, ...N5_CHAPTER_META[pathUnit], sets, totalWords: words.length };
+		const topics = n5TopicUnits.filter((t) => t.pathUnit === pathUnit);
+		const sets = topics.flatMap((t) => t.sets);
+		const totalWords = topics.reduce((sum, t) => sum + t.words.length, 0);
+		return { pathUnit, ...N5_CHAPTER_META[pathUnit], topics, sets, totalWords };
 	});
 }
 
@@ -488,13 +558,10 @@ export const getN5VocabForPathUnit = (pathUnit: number): VocabItem[] =>
 
 export function getN4VocabChapters(): VocabChapter[] {
 	return N4_CHAPTERS.map((ch) => {
-		const words = n4Vocab.filter((v) => v.pathUnit === ch);
-		const map = new Map<string, VocabItem[]>();
-		for (const w of words) map.set(w.setLabel, [...(map.get(w.setLabel) ?? []), w]);
-		const sets = [...map.entries()]
-			.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-			.map(([id, w]) => ({ id, label: `List ${id}`, pathUnit: ch, words: w }));
-		return { pathUnit: ch, ...N4_CHAPTER_META[ch], sets, totalWords: words.length };
+		const topics = n4TopicUnits.filter((t) => t.pathUnit === ch);
+		const sets = topics.flatMap((t) => t.sets);
+		const totalWords = topics.reduce((sum, t) => sum + t.words.length, 0);
+		return { pathUnit: ch, ...N4_CHAPTER_META[ch], topics, sets, totalWords };
 	});
 }
 

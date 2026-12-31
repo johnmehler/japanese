@@ -502,8 +502,8 @@ export function buildFullRoadmap(
 					mkUnitGrammarNode(7, 'Particles & Polite Verbs', 'は/が/を/に/へ/で/と/の · ます/ました')
 				],
 				vocab: [
-					mkVocabUnitNode(6, 'Identity & Objects'),
-					mkVocabUnitNode(7, 'Actions, Food & Travel')
+					mkVocabUnitNode(6, 'Basics, Ko-So-A-Do & Family'),
+					mkVocabUnitNode(7, 'Food, Home & Objects')
 				],
 				conversations: [
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[0], progress, conversations, n5ReadyForN4)
@@ -527,9 +527,9 @@ export function buildFullRoadmap(
 					mkUnitGrammarNode(10, 'て-Form & い/な Adjectives', 'てください/ている/てもいい · きれい')
 				],
 				vocab: [
-					mkVocabUnitNode(8, 'Time & Weather'),
-					mkVocabUnitNode(9, 'Routines & Verbs'),
-					mkVocabUnitNode(10, 'Adjectives & Places')
+					mkVocabUnitNode(8, 'Numbers, Calendar & Time'),
+					mkVocabUnitNode(9, 'Nature, Places & Travel'),
+					mkVocabUnitNode(10, 'Colors, Clothes & Adjectives')
 				],
 				conversations: [
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[1], progress, conversations, n5ReadyForN4),
@@ -548,7 +548,7 @@ export function buildFullRoadmap(
 		},
 		{
 			id: 'n5-p4', number: 4, title: 'JLPT N5 Synthesis & Certification', jp: 'JLPT N5 合格準備',
-			subtitle: 'Finish N5 connectors, all 92 N5 kanji, 716 N5 words, your capstone Tokyo conversation, and the JLPT N5 Mock Final to unlock N4.',
+			subtitle: `Finish N5 connectors, all 92 N5 kanji, ${n5VocabTotal} N5 words, your capstone Tokyo conversation, and the JLPT N5 Mock Final to unlock N4.`,
 			unitRange: 'Units 11–12', status: phase4Status,
 			lanes: {
 				script: [
@@ -560,8 +560,8 @@ export function buildFullRoadmap(
 					mkUnitGrammarNode(12, 'Existence & Passages', 'いる vs ある · zero-pronoun reading')
 				],
 				vocab: [
-					mkVocabUnitNode(11, 'Health & Hobbies'),
-					mkVocabUnitNode(12, 'N5 Synthesis Deck')
+					mkVocabUnitNode(11, 'School, Work, Hobbies & Verbs'),
+					mkVocabUnitNode(12, 'Action Verbs & Connectors')
 				],
 				conversations: [
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[3], progress, conversations, n5ReadyForN4)
@@ -659,7 +659,7 @@ export function buildFullRoadmap(
 	const n5GateChecks: GateCheck[] = [
 		{ id: 'g-script', label: 'Master Script: 150 Kana + 92 JLPT N5 Kanji', done: scriptDone, total: scriptTotal, met: kanaKnown >= Math.round(kanaTotal * 0.9) && n5KanjiCombined >= n5KanjiTotal, action: { kind: 'href', label: 'Script Hub', href: '/script' } },
 		{ id: 'g-units', label: 'Master all 12 N5 Fluency Path Units (4/5+)', done: masteredUnits, total: FLUENCY_PATH.length, met: n5UnitsComplete, action: { kind: 'unit', label: `Study U${currentUnit.order}`, unitId: currentUnit.id } },
-		{ id: 'g-vocab', label: 'Build N5 Vocab Mastery (80%+ of 716 words)', done: n5VocabKnown, total: n5VocabTotal, met: n5VocabKnown >= Math.round(n5VocabTotal * 0.8), action: { kind: 'href', label: 'Vocab Lists', href: `/vocab?pathUnit=${nextN5VocabUnit}` } },
+		{ id: 'g-vocab', label: `Build N5 Vocab Mastery (80%+ of ${n5VocabTotal} words)`, done: n5VocabKnown, total: n5VocabTotal, met: n5VocabKnown >= Math.round(n5VocabTotal * 0.8), action: { kind: 'href', label: 'Vocab Topics', href: `/vocab?pathUnit=${nextN5VocabUnit}` } },
 		{ id: 'g-convs', label: 'Complete all 4 Mandatory N5 Back-and-Forth Conversations', done: n5ConvsDone, total: N5_MANDATORY_CONVERSATIONS.length, met: n5AllConvsComplete, action: { kind: 'href', label: 'Conversations', href: `/tutor?conv=${nextN5Conv.id}` } },
 		{ id: 'g-final', label: 'Pass JLPT N5 Mock Final Exam (80%+)', done: n5MockPassed ? 1 : 0, total: 1, met: n5MockPassed, action: { kind: 'href', label: 'N5 Final', href: '/exam?id=final-n5-mock' } }
 	];
@@ -757,7 +757,7 @@ export function buildFullRoadmap(
 					mkSocraticNode('relative-clauses', 'reading-nuance', 'Relative Clauses', '連体修飾', '昨日買った本 · は→が inside modifiers', 'Teach and quiz me Socratically on Japanese relative clauses (e.g. 昨日買った本) and why は becomes が inside modifiers.'),
 					{ id: 'n4v-pot', title: 'Potential & Volitional', jp: '可能・意向', subtitle: '話せる / 食べられる / 食べよう stems', status: n5ReadyForN4 ? 'active' : 'locked', action: { kind: 'href', label: 'Verb Lab', href: '/verbs' } }
 				],
-				'n4-vocab': [mkN4VocabNode(1, 'Work & Experience'), mkN4VocabNode(2, 'Social & Giving')],
+				'n4-vocab': [mkN4VocabNode(1, 'Work, School & Plans'), mkN4VocabNode(2, 'Family, Social & Keigo')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[0], progress, conversations, n5ReadyForN4)],
 				'n4-exams': [mkSocraticNode('vocab-verbs-collocations', 'vocab-context', 'Natural Collocations', '連語表現', '薬を飲む / 眼鏡をかける / 着る vs はく', 'Quiz me Socratically on natural Japanese verb collocations like 薬を飲む, 眼鏡をかける, and 着る vs はく.')]
 			}
@@ -772,7 +772,7 @@ export function buildFullRoadmap(
 					mkSocraticNode('transitive-intransitive', 'vocab-context', 'Transitive vs Intransitive', '自他動詞', 'ドアを開ける (を) vs ドアが開く (が)', 'Teach and grill me Socratically on transitive vs intransitive verb pairs (自他動詞) like 開ける/開く and 消す/消える.'),
 					mkSocraticNode('n4-connectors-modality', 'vocab-context', 'Connectors & Modality', 'のに・ので・はず', 'のに / ので / はず / そうだ / ようだ', 'Teach and drill me Socratically on N4 connectors and modality: のに, ので, はず, そうだ, and ようだ.')
 				],
-				'n4-vocab': [mkN4VocabNode(3, 'Travel & City'), mkN4VocabNode(4, 'States & Transitivity')],
+				'n4-vocab': [mkN4VocabNode(3, 'Food, Home & Transit'), mkN4VocabNode(4, 'Nature, Body & Pairs')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[1], progress, conversations, n5ReadyForN4)],
 				'n4-exams': [makeExamNode(N4_ASSESSMENTS[0], progress, transcript)]
 			}
@@ -788,7 +788,7 @@ export function buildFullRoadmap(
 					mkSocraticNode('conditionals-four', 'reading-nuance', 'Four Conditionals', 'と・ば・たら・なら', 'Natural law, hypothetical, trigger & context', 'Teach and quiz me Socratically on choosing between と, ば, たら, and なら.'),
 					mkSocraticNode('keigo-register', 'reading-nuance', 'Keigo Register', '尊敬語・謙譲語', 'いらっしゃる / 召し上がる vs 参る / いただく', 'Teach and quiz me Socratically on JLPT N4 Keigo: honorific (尊敬語) vs humble (謙譲語) verbs.')
 				],
-				'n4-vocab': [mkN4VocabNode(5, 'Opinions & Health'), mkN4VocabNode(6, 'Formal & N4 Synthesis')],
+				'n4-vocab': [mkN4VocabNode(5, 'Emotions & Motion'), mkN4VocabNode(6, 'Society & Grammar Nuance')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[2], progress, conversations, n5ReadyForN4)],
 				'n4-exams': [makeExamNode(N4_ASSESSMENTS[1], progress, transcript)]
 			}
@@ -852,7 +852,7 @@ export function buildFullRoadmap(
 			track: 'N4',
 			title: 'JLPT N4 Path',
 			jp: '中級への架け橋・N4ルート',
-			subtitle: 'Unlocks when N5 is complete: N4 kanji, perspective, transitivity, passive/causative, keigo, N4 conversations & 668 N4 words.',
+			subtitle: `Unlocks when N5 is complete: N4 kanji, perspective, transitivity, passive/causative, keigo, N4 conversations & ${n4VocabTotal} N4 words.`,
 			overallPct: n4OverallPct,
 			unlocked: n5ReadyForN4,
 			complete: n4ExamsPassed >= N4_ASSESSMENTS.length && n4ConvsDone >= N4_MANDATORY_CONVERSATIONS.length && n4OverallPct >= 80,

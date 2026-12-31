@@ -2,12 +2,12 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
-	import { getN4VocabChapters, getN5VocabChapters, gradeVocabRecall, n4Vocab, n5Vocab, pickSafeDistractors, type VocabItem, type VocabSet } from '$lib/data/vocab';
+	import { getN4VocabChapters, getN5VocabChapters, gradeVocabRecall, n4TopicUnits, n4Vocab, n5TopicUnits, n5Vocab, pickSafeDistractors, type VocabItem, type VocabSet, type VocabTopicUnit } from '$lib/data/vocab';
 	import { countByStatus, getRecord, isDueForSrs, isWeakOrFlagged, loadMasteryMap, loadMistakeLog, logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap } from '$lib/masteryStore';
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
 	import { loadSocraticState } from '$lib/socratic';
-	import { computeN4VocabPacing, computeN5VocabPacing, isUnitHeldByVocab } from '$lib/vocabPacing';
+	import { computeN4VocabPacing, computeN5VocabPacing } from '$lib/vocabPacing';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import { streamVocabSentenceCoach } from '$lib/tutorClient';
@@ -29,7 +29,8 @@
 	let unlockedKanji = $state<Set<string>>(new Set());
 	let pathCurrentOrder = $state(6);
 	let vocabLevel = $state<'n5' | 'n4'>('n5');
-	let activePathUnit = $state(6);
+	let stageFilter = $state<'all' | number>('all');
+	let topicSearch = $state('');
 	let showKanji = $state(false);
 	let showBrowser = $state(false);
 	let browserLevel = $state<'n5' | 'n4'>('n5');
@@ -85,27 +86,33 @@
 		if (paramLevel === 'n4') {
 			vocabLevel = 'n4';
 			const paramCh = Number($page.url.searchParams.get('chapter'));
-			activePathUnit = paramCh >= 1 && paramCh <= 6 ? paramCh : 1;
+			stageFilter = paramCh >= 1 && paramCh <= 6 ? paramCh : 'all';
 		} else {
 			const paramUnit = Number($page.url.searchParams.get('pathUnit'));
-			const initialPacing = computeN5VocabPacing(mastery, pathCurrentOrder);
-			const defaultUnit = initialPacing.earliestUnmastered?.pathUnit ?? Math.max(6, Math.min(12, pathCurrentOrder));
-			activePathUnit = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : defaultUnit;
+			stageFilter = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : 'all';
 		}
 
 		const onSync = () => { if (mode === 'browse') loadAll(); };
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 
 		const paramSet = $page.url.searchParams.get('set');
+		const paramTopic = $page.url.searchParams.get('topic');
 		if (paramSet) {
 			for (const ch of [...n5Chapters, ...n4Chapters]) {
 				const found = ch.sets.find((s) => s.id.toLowerCase() === paramSet.toLowerCase());
 				if (found) {
 					vocabLevel = found.id.toLowerCase().startsWith('n4-') ? 'n4' : 'n5';
-					activePathUnit = ch.pathUnit;
+					stageFilter = ch.pathUnit;
 					openStudySet(found);
 					break;
 				}
+			}
+		} else if (paramTopic) {
+			const foundTopic = [...n5TopicUnits, ...n4TopicUnits].find((t) => t.id.toLowerCase() === paramTopic.toLowerCase());
+			if (foundTopic) {
+				vocabLevel = foundTopic.level;
+				stageFilter = foundTopic.pathUnit;
+				openStudySet(nextSetForTopic(foundTopic));
 			}
 		} else if ($page.url.searchParams.get('mode') === 'weak') startWeakDoubleDown();
 
@@ -113,15 +120,34 @@
 	});
 
 	let chapters = $derived(vocabLevel === 'n4' ? n4Chapters : n5Chapters);
+	let levelTopicUnits = $derived(vocabLevel === 'n4' ? n4TopicUnits : n5TopicUnits);
 	let levelWords = $derived(vocabLevel === 'n4' ? n4Vocab : n5Vocab);
-	let activeChapter = $derived(chapters.find((c) => c.pathUnit === activePathUnit) ?? chapters[0]);
 	let levelStats = $derived(countByStatus(mastery, levelWords.map((v) => vocabKey(v.id))));
 	let pacing = $derived(
 		vocabLevel === 'n4'
-			? computeN4VocabPacing(mastery, activePathUnit)
+			? computeN4VocabPacing(mastery, typeof stageFilter === 'number' ? stageFilter : 1)
 			: computeN5VocabPacing(mastery, pathCurrentOrder)
 	);
-	let activeChapterHeld = $derived(isUnitHeldByVocab(pacing, activeChapter.pathUnit));
+	let visibleChapters = $derived.by(() => {
+		const baseList = stageFilter === 'all' ? chapters : chapters.filter((c) => c.pathUnit === stageFilter);
+		const q = topicSearch.trim().toLowerCase();
+		if (!q) return baseList;
+		return baseList
+			.map((ch) => ({
+				...ch,
+				topics: ch.topics.filter(
+					(t) =>
+						t.title.toLowerCase().includes(q) ||
+						t.jp.toLowerCase().includes(q) ||
+						t.description.toLowerCase().includes(q) ||
+						t.words.some((w) => w.kana.includes(q) || w.word.includes(q) || w.romaji.toLowerCase().includes(q) || w.meaning.toLowerCase().includes(q))
+				)
+			}))
+			.filter((ch) => ch.topics.length > 0);
+	});
+	let masteredTopicCount = $derived(
+		levelTopicUnits.filter((t) => t.words.every((w) => getRecord(mastery, vocabKey(w.id)).status === 'known')).length
+	);
 	let weakAndDueWords = $derived.by(() => {
 		const now = Date.now();
 		return levelWords.filter((v) => { const r = getRecord(mastery, vocabKey(v.id)); return isWeakOrFlagged(r) || isDueForSrs(r, now); })
@@ -130,16 +156,25 @@
 
 	function switchVocabLevel(lvl: 'n5' | 'n4') {
 		vocabLevel = lvl;
-		const p = lvl === 'n4' ? computeN4VocabPacing(mastery, 1) : computeN5VocabPacing(mastery, pathCurrentOrder);
-		activePathUnit = p.earliestUnmastered?.pathUnit ?? (lvl === 'n4' ? 1 : 6);
+		stageFilter = 'all';
+		topicSearch = '';
 	}
 
 	let recommendedNextSet = $derived.by((): VocabSet => {
 		if (pacing.earliestUnmastered?.nextSet) return pacing.earliestUnmastered.nextSet;
-		for (const ch of [activeChapter, ...chapters.filter((c) => c.pathUnit !== activeChapter.pathUnit)]) {
+		for (const ch of chapters) {
 			for (const s of ch.sets) if (s.words.some((w) => getRecord(mastery, vocabKey(w.id)).status !== 'known')) return s;
 		}
 		return chapters[0].sets[0];
+	});
+
+	let nextSetAfterActive = $derived.by((): VocabSet => {
+		if (activeSet && activeSet.partCount > 1 && activeSet.partIndex < activeSet.partCount) {
+			const topic = levelTopicUnits.find((t) => t.id === activeSet?.topicId);
+			const nextPart = topic?.sets.find((s) => s.partIndex === (activeSet?.partIndex ?? 0) + 1);
+			if (nextPart) return nextPart;
+		}
+		return recommendedNextSet;
 	});
 
 	let filteredBrowserWords = $derived(
@@ -149,20 +184,21 @@
 			if (browserFilter === 'known' && r.status !== 'known') return false;
 			if (browserFilter === 'unseen' && r.status !== 'unseen' && r.status !== 'learning') return false;
 			const q = search.trim().toLowerCase();
-			return !q || v.word.toLowerCase().includes(q) || v.kana.toLowerCase().includes(q) || v.romaji.toLowerCase().includes(q) || v.meaning.toLowerCase().includes(q) || (v.pos?.toLowerCase().includes(q) ?? false) || (v.nuance?.toLowerCase().includes(q) ?? false);
+			return !q || v.word.toLowerCase().includes(q) || v.kana.toLowerCase().includes(q) || v.romaji.toLowerCase().includes(q) || v.meaning.toLowerCase().includes(q) || v.topicTitle.toLowerCase().includes(q) || (v.pos?.toLowerCase().includes(q) ?? false) || (v.nuance?.toLowerCase().includes(q) ?? false);
 		}).slice(0, 120)
 	);
 
 	const displayWord = (item: VocabItem) => (showKanji && item.word ? item.word : item.kana || item.word);
 	const setStats = (s: VocabSet) => countByStatus(mastery, s.words.map((w) => vocabKey(w.id)));
+	const topicStats = (t: VocabTopicUnit) => countByStatus(mastery, t.words.map((w) => vocabKey(w.id)));
+	const nextSetForTopic = (t: VocabTopicUnit): VocabSet =>
+		t.sets.find((s) => s.words.some((w) => getRecord(mastery, vocabKey(w.id)).status !== 'known')) ?? t.sets[0];
 
 	function openStudySet(s: VocabSet) {
-		if (isUnitHeldByVocab(pacing, s.pathUnit) && pacing.earliestUnmastered) {
-			activePathUnit = pacing.earliestUnmastered.pathUnit;
-			return;
-		}
 		clearTimer(); streamAbort?.abort(); isStreaming = false;
-		activeSet = s; activeSetTitle = `${vocabLevel === 'n4' ? `N4 Ch.${s.pathUnit}` : `Unit ${s.pathUnit}`} · ${s.label}`; activeSetUnitOrder = vocabLevel === 'n4' ? 12 : s.pathUnit;
+		activeSet = s;
+		activeSetTitle = s.label;
+		activeSetUnitOrder = vocabLevel === 'n4' ? 12 : s.pathUnit;
 		isWeakDoubleDown = false; setMissedIds = []; sentenceMsgs = []; sentenceSummary = null; sentenceError = null;
 		setStage = 'list'; mode = 'study-set';
 	}
@@ -178,9 +214,21 @@
 	function startWeakDoubleDown() {
 		const batch = weakAndDueWords.slice(0, 15);
 		if (!batch.length) { openStudySet(recommendedNextSet); return; }
-		activeSet = { id: 'weak-review', label: 'Weak & Due SM-2 Review', pathUnit: activePathUnit, words: batch };
+		const fallbackUnit = typeof stageFilter === 'number' ? stageFilter : (vocabLevel === 'n4' ? 1 : 6);
+		activeSet = {
+			id: 'weak-review',
+			label: 'Weak & Due SM-2 Review',
+			shortLabel: `${batch.length} words`,
+			topicId: 'weak-review',
+			topicTitle: 'Weak & Due SM-2 Review',
+			topicJp: '弱点復習',
+			pathUnit: fallbackUnit,
+			partIndex: 1,
+			partCount: 1,
+			words: batch
+		};
 		activeSetTitle = `Double Down · ${batch.length} Stubborn & Due Words`;
-		activeSetUnitOrder = activePathUnit; isWeakDoubleDown = true;
+		activeSetUnitOrder = vocabLevel === 'n4' ? 12 : fallbackUnit; isWeakDoubleDown = true;
 		setMissedIds = []; sentenceMsgs = []; sentenceSummary = null; sentenceError = null;
 		startRecallStage(batch); mode = 'study-set';
 	}
@@ -354,7 +402,7 @@
 			<span style="font-size:0.9rem">{item.meaning}</span>
 			{#if item.pos}<span class="pos-pill">{item.pos}</span>{/if}
 		</div>
-		{#if !sheet && item.setLabel}<span class="badge">{item.setLabel}</span>{/if}
+		{#if !sheet && item.topicTitle}<span class="badge">{item.topicTitle}</span>{/if}
 		<div class="head-actions">
 			<button type="button" class="btn btn-xs" class:btn-primary={rec.status === 'known'} onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'known'))}>{rec.status === 'known' ? 'Known ✓' : sheet ? 'Already Know' : 'Mark Known'}</button>
 			<button type="button" class="btn btn-ghost btn-xs" onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'flagged'))}>{sheet ? (isWeakOrFlagged(rec) ? 'Flagged ✗' : 'Flag Weak') : 'Flag'}</button>
@@ -365,8 +413,8 @@
 {#if mode === 'browse'}
 	<header class="page-head">
 		<div>
-			<h1>JLPT {vocabLevel.toUpperCase()} Vocabulary Classroom <span class="sub-jp">語彙クラス</span></h1>
-			<p class="page-desc">All {levelWords.length} JLPT {vocabLevel.toUpperCase()} words organized into Genki-aligned chapter lists of 15 words. Master each list through 4 stages: Study Sheet → Rote Recognition → Active Recall Typing → Sentence Use.</p>
+			<h1>JLPT {vocabLevel.toUpperCase()} Topic Units <span class="sub-jp">テーマ別語彙</span></h1>
+			<p class="page-desc">All {levelWords.length} JLPT {vocabLevel.toUpperCase()} words grouped into {levelTopicUnits.length} named Topic Units (Colors, Food, Animals, Family, Numbers, etc.). All previously mastered words carry over automatically.</p>
 		</div>
 		<div class="head-actions">
 			<div class="seg-toggle" role="group" aria-label="JLPT Level">
@@ -380,12 +428,12 @@
 	<section class="panel card">
 		<div class="panel-head">
 			<div>
-				<span class="badge" class:badge-primary={vocabLevel === 'n5'} class:badge-indigo={vocabLevel === 'n4'}>JLPT {vocabLevel.toUpperCase()} Vocabulary Mastery</span>
+				<span class="badge" class:badge-primary={vocabLevel === 'n5'} class:badge-indigo={vocabLevel === 'n4'}>JLPT {vocabLevel.toUpperCase()} Vocabulary Mastery · {masteredTopicCount}/{levelTopicUnits.length} Topic Units Complete</span>
 				<h2 style="font-size:1.45rem;margin-top:0.35rem">{levelStats.known} <span class="rec-meta" style="font-size:0.96rem">/ {levelWords.length} {vocabLevel.toUpperCase()} words mastered</span></h2>
 				<p class="panel-sub">{levelStats.learning} in progress · {levelStats.weak} weak/stubborn · {levelStats.due} due for SM-2 review</p>
 			</div>
 			<div class="head-actions">
-				<button type="button" class="btn btn-primary" onclick={() => openStudySet(recommendedNextSet)}>Study {recommendedNextSet.label} (4 Stages) →</button>
+				<button type="button" class="btn btn-primary" onclick={() => openStudySet(recommendedNextSet)}>Study {recommendedNextSet.label} →</button>
 				{#if weakAndDueWords.length}<button type="button" class="btn" onclick={startWeakDoubleDown}>Double Down on Weak & Due ({weakAndDueWords.length})</button>{/if}
 			</div>
 		</div>
@@ -398,18 +446,18 @@
 			<div class="panel-head">
 				<div>
 					<span class="badge" class:badge-primary={pacing.isBlockedForCurrent} class:badge-warn={!pacing.isBlockedForCurrent}>
-						{pacing.isBlockedForCurrent ? `PATH VOCAB HOLD · MAX ${pacing.maxLeadUnits} UNITS AHEAD` : `VOCAB PACING · ${pacing.leadOverEarliest}/${pacing.maxLeadUnits} UNITS AHEAD`}
+						{pacing.isBlockedForCurrent ? `PATH VOCAB HOLD · MAX ${pacing.maxLeadUnits} STAGES AHEAD` : `PATH PACING · ${pacing.leadOverEarliest}/${pacing.maxLeadUnits} STAGES AHEAD`}
 					</span>
 					<p class="panel-sub" style="margin-top:0.28rem">
 						{#if pacing.isBlockedForCurrent}
-							<strong>{vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} Vocab</strong> is at <strong>{b.known}/{b.total} ({b.pct}%)</strong> — master <strong>{b.remainingToMaster} more words</strong> (to {pacing.thresholdPct}%) to unlock {vocabLevel === 'n4' ? `N4 Ch.${pacing.maxAllowedUnitOrder + 1}` : `Unit ${pacing.maxAllowedUnitOrder + 1}`}.
+							<strong>{b.title}</strong> is at <strong>{b.known}/{b.total} ({b.pct}%)</strong> — master <strong>{b.remainingToMaster} more words</strong> (to {pacing.thresholdPct}%) to unlock {vocabLevel === 'n4' ? `N4 Stage ${pacing.maxAllowedUnitOrder + 1}` : `Path Unit ${pacing.maxAllowedUnitOrder + 1}`}. You can still browse and study any topic unit below.
 						{:else}
-							Finish <strong>{b.remainingToMaster} more words</strong> in <strong>Unit {b.pathUnit} Vocab</strong> ({b.pct}% / {pacing.thresholdPct}%) before advancing past Unit {pacing.maxAllowedUnitOrder}.
+							Finish <strong>{b.remainingToMaster} more words</strong> in <strong>{b.title}</strong> ({b.pct}% / {pacing.thresholdPct}%) before advancing past Path Unit {pacing.maxAllowedUnitOrder}.
 						{/if}
 					</p>
 				</div>
 				{#if b.nextSet}
-					<button type="button" class="btn btn-primary btn-sm" onclick={() => { activePathUnit = b.pathUnit; openStudySet(b.nextSet!); }}>
+					<button type="button" class="btn btn-primary btn-sm" onclick={() => { stageFilter = b.pathUnit; openStudySet(b.nextSet!); }}>
 						Study {b.nextSet.label} →
 					</button>
 				{/if}
@@ -418,59 +466,103 @@
 	{/if}
 
 	<section>
-		<div class="chapter-tabs">
-			{#each chapters as ch}
-				{@const cs = countByStatus(mastery, ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id))))}
-				{@const paceU = pacing.units.find((u) => u.pathUnit === ch.pathUnit)}
-				{@const chHeld = isUnitHeldByVocab(pacing, ch.pathUnit)}
-				{@const isEarliest = pacing.earliestUnmastered?.pathUnit === ch.pathUnit}
-				<button type="button" class="chapter-tab" class:active={activePathUnit === ch.pathUnit} class:ch-done={paceU?.mastered} class:ch-priority={isEarliest && !paceU?.mastered} class:ch-held={chHeld} onclick={() => (activePathUnit = ch.pathUnit)}>
-					<strong>{vocabLevel === 'n4' ? `N4 Ch.${ch.pathUnit}` : `Unit ${ch.pathUnit}`}{#if paceU?.mastered} ✓{:else if chHeld} 🔒{/if}</strong>
-					<span class="mono rec-meta">{cs.known}/{ch.totalWords} ({paceU?.pct ?? 0}%)</span>
+		<div class="topic-toolbar">
+			<div class="chapter-tabs" style="margin-bottom:0;flex:1">
+				<button type="button" class="chapter-tab" class:active={stageFilter === 'all'} onclick={() => (stageFilter = 'all')}>
+					<strong>All Topics ({levelTopicUnits.length})</strong>
+					<span class="mono rec-meta">{levelStats.known}/{levelWords.length}</span>
 				</button>
-			{/each}
-		</div>
-
-		<div class="page-head" style="margin-bottom:0.85rem">
-			<div>
-				<h2 style="font-size:1.2rem">{activeChapter.title} <span class="sub-jp">{activeChapter.jp}</span></h2>
-				<p class="panel-sub">{activeChapter.totalWords} words split into {activeChapter.sets.length} bite-sized high-school vocab lists · target {pacing.thresholdPct}% mastery per unit.</p>
-			</div>
-			<a href={`${base}/`} class="btn btn-ghost btn-sm">← Back to Core Path</a>
-		</div>
-
-		{#if activeChapterHeld && pacing.earliestUnmastered}
-			{@const b = pacing.earliestUnmastered}
-			<section class="panel card accent-banner">
-				<div class="panel-head">
-					<div>
-						<span class="badge badge-primary">VOCAB PACING HOLD</span>
-						<h3 style="margin-top:0.25rem">Finish {vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} Vocab Before Advancing Here</h3>
-						<p class="panel-sub">To keep vocabulary within {pacing.maxLeadUnits} units of your lessons, reach {pacing.thresholdPct}% on <strong>{vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`}</strong> first ({b.known}/{b.targetKnown} words · {b.remainingToMaster} remaining).</p>
-					</div>
-					<button type="button" class="btn btn-primary" onclick={() => { activePathUnit = b.pathUnit; if (b.nextSet) openStudySet(b.nextSet); }}>
-						Go to {vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} ({b.nextSet?.label ?? 'Lists'}) →
+				{#each chapters as ch}
+					{@const cs = countByStatus(mastery, ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id))))}
+					{@const paceU = pacing.units.find((u) => u.pathUnit === ch.pathUnit)}
+					{@const isEarliest = pacing.earliestUnmastered?.pathUnit === ch.pathUnit}
+					<button type="button" class="chapter-tab" class:active={stageFilter === ch.pathUnit} class:ch-done={paceU?.mastered} class:ch-priority={isEarliest && !paceU?.mastered} onclick={() => (stageFilter = ch.pathUnit)}>
+						<strong>{vocabLevel === 'n4' ? `S${ch.pathUnit}` : `U${ch.pathUnit}`} · {ch.shortTitle}{#if paceU?.mastered} ✓{/if}</strong>
+						<span class="mono rec-meta">{cs.known}/{ch.totalWords} ({paceU?.pct ?? 0}%)</span>
 					</button>
-				</div>
+				{/each}
+			</div>
+			<div class="head-actions" style="align-self:flex-start">
+				<input type="search" class="search-box topic-filter-input" bind:value={topicSearch} placeholder="Filter topics (e.g. color, food, animal)…" />
+				<a href={`${base}/`} class="btn btn-ghost btn-sm">← Core Path</a>
+			</div>
+		</div>
+
+		{#if !visibleChapters.length}
+			<section class="panel card" style="text-align:center;padding:2rem">
+				<p class="panel-sub">No topic units match "{topicSearch}".</p>
+				<div><button type="button" class="btn btn-sm" onclick={() => { topicSearch = ''; stageFilter = 'all'; }}>Show All Topics</button></div>
 			</section>
 		{:else}
-			<div class="sets-grid">
-				{#each activeChapter.sets as s (s.id)}
-					{@const st = setStats(s)}
-					{@const pct = Math.round((st.known / Math.max(1, s.words.length)) * 100)}
-					<article class="set-card card" class:complete={pct === 100}>
-						<div class="chip-row">
-							<span class="badge" class:badge-success={pct === 100} class:badge-indigo={pct < 100}>{s.label}</span>
-							<span class="mono rec-meta">{st.known}/{s.words.length} mastered</span>
-							{#if st.weak > 0}<span class="badge badge-primary">{st.weak} weak</span>{/if}
+			<div class="stage-sections">
+				{#each visibleChapters as ch (ch.pathUnit)}
+					{@const cs = countByStatus(mastery, ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id))))}
+					{@const paceU = pacing.units.find((u) => u.pathUnit === ch.pathUnit)}
+					{@const isPriority = pacing.earliestUnmastered?.pathUnit === ch.pathUnit && !paceU?.mastered}
+					<div class="stage-group">
+						<div class="stage-group-head">
+							<div class="chip-row">
+								<h2 style="font-size:1.12rem">{ch.title} <span class="sub-jp">{ch.jp}</span></h2>
+								{#if paceU?.mastered}
+									<span class="badge badge-success">{paceU.pct}% Stage Goal Met ✓</span>
+								{:else if isPriority}
+									<span class="badge badge-warn">Priority · {paceU?.remainingToMaster ?? 0} left for {pacing.thresholdPct}%</span>
+								{/if}
+							</div>
+							<span class="mono rec-meta">{cs.known}/{ch.totalWords} words · {ch.topics.length} topic{ch.topics.length === 1 ? '' : 's'}</span>
 						</div>
-						<div class="chip-row">
-							{#each s.words.slice(0, 5) as w}<span class="word-chip">{displayWord(w)}</span>{/each}
-							{#if s.words.length > 5}<span class="word-chip rec-meta">+{s.words.length - 5} more</span>{/if}
+
+						<div class="sets-grid">
+							{#each ch.topics as topic (topic.id)}
+								{@const st = topicStats(topic)}
+								{@const pct = Math.round((st.known / Math.max(1, topic.words.length)) * 100)}
+								{@const nextPart = nextSetForTopic(topic)}
+								<article class="set-card card" class:complete={pct === 100}>
+									<div class="topic-card-top">
+										<div>
+											<h3 class="topic-title">{topic.title}</h3>
+											<span class="topic-jp">{topic.jp}</span>
+										</div>
+										<div class="chip-row" style="justify-content:flex-end">
+											<span class="badge" class:badge-success={pct === 100} class:badge-indigo={pct > 0 && pct < 100}>
+												{st.known}/{topic.words.length}{#if pct === 100} ✓{/if}
+											</span>
+											{#if st.weak > 0}<span class="badge badge-primary">{st.weak} weak</span>{/if}
+										</div>
+									</div>
+									<p class="topic-desc">{topic.description}</p>
+									<div class="chip-row">
+										{#each topic.words.slice(0, 6) as w}
+											{@const knownWord = getRecord(mastery, vocabKey(w.id)).status === 'known'}
+											<span class="word-chip" class:word-known={knownWord}>{displayWord(w)}</span>
+										{/each}
+										{#if topic.words.length > 6}<span class="word-chip rec-meta">+{topic.words.length - 6} more</span>{/if}
+									</div>
+									<div class="progress-bar mini"><div class="progress-fill" style={`width: ${pct}%`}></div></div>
+									{#if topic.sets.length === 1}
+										<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(topic.sets[0])}>
+											{pct === 100 ? 'Review Unit' : `Study Unit (${topic.words.length} words) →`}
+										</button>
+									{:else}
+										<div class="topic-parts-row">
+											<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(nextPart)}>
+												{pct === 100 ? 'Review Part 1' : `${st.known > 0 ? 'Continue' : 'Study'} ${nextPart.shortLabel} (${nextPart.words.length}) →`}
+											</button>
+											<div class="chip-row">
+												{#each topic.sets as part (part.id)}
+													{@const ps = setStats(part)}
+													{@const pDone = ps.known >= part.words.length}
+													<button type="button" class="part-pill" class:part-done={pDone} onclick={() => openStudySet(part)} title={`Study ${part.label}`}>
+														{part.shortLabel} · {ps.known}/{part.words.length}{#if pDone} ✓{/if}
+													</button>
+												{/each}
+											</div>
+										</div>
+									{/if}
+								</article>
+							{/each}
 						</div>
-						<div class="progress-bar mini"><div class="progress-fill" style={`width: ${pct}%`}></div></div>
-						<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(s)}>{pct === 100 ? 'Review List' : 'Study List (4 Stages) →'}</button>
-					</article>
+					</div>
 				{/each}
 			</div>
 		{/if}
@@ -491,7 +583,7 @@
 				{#each ['all', 'weak', 'known', 'unseen'] as const as f}
 					<button type="button" class="btn btn-sm" class:btn-primary={browserFilter === f} class:btn-ghost={browserFilter !== f} onclick={() => (browserFilter = f)}>{f}</button>
 				{/each}
-				<input type="search" class="search-box" bind:value={search} placeholder="Search kana, kanji, romaji, or English…" />
+				<input type="search" class="search-box" bind:value={search} placeholder="Search kana, kanji, romaji, English, or topic…" />
 			</div>
 			<div class="record-table">
 				{#each filteredBrowserWords as item (item.id)}{@render vocabRow(item, false)}{/each}
@@ -500,7 +592,7 @@
 	{/if}
 {:else if mode === 'study-set' && activeSet}
 	<div class="session-topbar">
-		<button type="button" class="btn btn-ghost btn-sm" onclick={() => { clearTimer(); streamAbort?.abort(); isStreaming = false; mode = 'browse'; }}>← Exit to Chapter Lists</button>
+		<button type="button" class="btn btn-ghost btn-sm" onclick={() => { clearTimer(); streamAbort?.abort(); isStreaming = false; mode = 'browse'; }}>← Exit to Topic Units</button>
 		<div class="stepper">
 			{#each stagesOrder as [st, lbl], i}
 				{#if i > 0}<span class="step-sep">›</span>{/if}
@@ -514,7 +606,7 @@
 			<div class="panel-head">
 				<div>
 					<span class="badge badge-indigo">Stage 1 of 4 · Study Sheet</span>
-					<h2>{activeSetTitle} ({activeSet.words.length} words)</h2>
+					<h2>{activeSetTitle} <span class="sub-jp">{activeSet.topicJp}</span> <span class="rec-meta" style="font-size:0.86rem">({activeSet.words.length} words)</span></h2>
 					<p class="panel-sub">Read through the list, tap 🔊 to hear each word aloud, and mark any words you already know cold. Next you'll drill recognition, active recall typing, and real Japanese sentences.</p>
 				</div>
 				<button type="button" class="btn btn-primary" onclick={startRecognitionStage}>Start Stage 2: Rote Recognition →</button>
@@ -637,9 +729,9 @@
 				</div>
 			{/if}
 			<div class="head-actions">
-				<button type="button" class="btn btn-primary" onclick={() => openStudySet(recommendedNextSet)}>Study Next List ({recommendedNextSet.label}) →</button>
+				<button type="button" class="btn btn-primary" onclick={() => openStudySet(nextSetAfterActive)}>Study {nextSetAfterActive.label} →</button>
 				{#if setMissedIds.length}<button type="button" class="btn" onclick={startWeakDoubleDown}>Double Down on Weak Words Now</button>{/if}
-				<button type="button" class="btn btn-ghost" onclick={() => (mode = 'browse')}>Back to Chapter Lists</button>
+				<button type="button" class="btn btn-ghost" onclick={() => (mode = 'browse')}>Back to Topic Units</button>
 			</div>
 		</section>
 	{/if}
@@ -651,12 +743,25 @@
 	.chapter-tab { display: flex; flex-direction: column; align-items: flex-start; padding: 0.52rem 0.85rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); font-size: 0.84rem; }
 	.chapter-tab.ch-done { border-left: 3px solid var(--success); }
 	.chapter-tab.ch-priority { border-color: color-mix(in srgb, var(--warn) 65%, var(--border)); }
-	.chapter-tab.ch-held { opacity: 0.65; border-style: dashed; }
 	.chapter-tab.active { border-color: var(--primary); background: var(--primary-soft); opacity: 1; }
-	.sets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.85rem; }
-	.set-card { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.65rem; }
+	.topic-toolbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1.15rem; }
+	.topic-filter-input { max-width: 260px; min-width: 190px; }
+	.stage-sections { display: flex; flex-direction: column; gap: 1.55rem; }
+	.stage-group { display: flex; flex-direction: column; gap: 0.75rem; }
+	.stage-group-head { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding-bottom: 0.35rem; border-bottom: 1px solid var(--border); }
+	.sets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 0.85rem; }
+	.set-card { padding: 1.02rem 1.12rem; display: flex; flex-direction: column; gap: 0.58rem; }
 	.set-card.complete { border-left: 3px solid var(--success); }
-	.word-chip { font-size: 0.78rem; padding: 0.16rem 0.48rem; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); }
+	.topic-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.55rem; }
+	.topic-title { font-size: 1rem; line-height: 1.25; }
+	.topic-jp { font-size: 0.78rem; color: var(--primary); font-weight: 500; }
+	.topic-desc { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.42; }
+	.word-chip { font-size: 0.77rem; padding: 0.14rem 0.46rem; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); }
+	.word-chip.word-known { border-color: color-mix(in srgb, var(--success) 55%, var(--border)); background: var(--success-soft); color: var(--success); }
+	.topic-parts-row { display: flex; flex-direction: column; gap: 0.45rem; }
+	.part-pill { padding: 0.18rem 0.52rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text-secondary); font-size: 0.72rem; font-weight: 600; transition: 0.14s; }
+	.part-pill:hover { border-color: var(--primary); color: var(--text); }
+	.part-pill.part-done { border-color: color-mix(in srgb, var(--success) 55%, var(--border)); background: var(--success-soft); color: var(--success); }
 	.row-known { border-left: 3px solid var(--success); }
 	.row-weak { border-left: 3px solid var(--primary); }
 	.sent-head { padding: 1.2rem 1.35rem 0.9rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.75rem; }

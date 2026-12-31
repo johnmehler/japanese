@@ -15,7 +15,7 @@
 		logMistake, recordAttempt, setManualStatus, weaknessScore, type MasteryMap, type MistakeEntry
 	} from '$lib/masteryStore';
 	import { getKana } from '$lib/data/kana';
-	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
+	import { getN5VocabForPathUnit, n4Vocab, n5TopicUnits, n5Vocab } from '$lib/data/vocab';
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
 	import {
 		N5_MANDATORY_CONVERSATIONS, createDefaultConversationState, getBlockingConversationForUnit,
@@ -658,6 +658,7 @@
 				{@const isLocked = (idx > progress.currentUnitIndex && !isMastered) || Boolean(convBlock) || vocabHeld}
 				{@const unstudied = isMastered ? unit.items.filter((i) => !progress.srsCards[i.id]).length : 0}
 				{@const chVocab = unit.order >= 6 ? getN5VocabForPathUnit(unit.order) : []}
+				{@const chTopics = unit.order >= 6 ? n5TopicUnits.filter((t) => t.pathUnit === unit.order) : []}
 				{@const chKnown = chVocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length}
 				{@const cp = SYLLABUS_ASSESSMENTS.find((a) => a.unlockAfterUnitOrder === unit.order)}
 				{@const convAfter = N5_MANDATORY_CONVERSATIONS.find((c) => c.requiredAfterUnitOrder === unit.order)}
@@ -679,13 +680,13 @@
 									{#each unit.pillars as p}<span class="badge">{PILLAR_LABELS[p]}</span>{/each}
 									<span class="mono rec-meta">{unit.lessons.length} lesson{unit.lessons.length === 1 ? '' : 's'}{#if progress.lessonsRead[unit.id] || isMastered} · read ✓{/if}</span>
 								</div>
-								{#if chVocab.length}<p class="mono rec-meta" style="margin-top:0.2rem">N5 Vocab Deck: {chKnown} / {chVocab.length} words mastered ({Math.ceil(chVocab.length / 15)} lists)</p>{/if}
+								{#if chVocab.length}<p class="mono rec-meta" style="margin-top:0.2rem">N5 Vocab Topics: {chKnown} / {chVocab.length} words mastered ({chTopics.map((t) => t.title).join(' · ')})</p>{/if}
 							</div>
 						</div>
 						<div class="head-actions">
 							<button type="button" class="btn btn-ghost btn-sm" onclick={() => toggleUnitNotes(unit.id)}>{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}</button>
 							{#if unit.order >= 7 && unit.order <= 10 && !isLocked}<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">Verb Lab →</a>{/if}
-							{#if chVocab.length && !isLocked}<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">Vocab Lists →</a>{/if}
+							{#if chVocab.length && !isLocked}<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">Vocab Topics →</a>{/if}
 							{#if convBlock}<a href={`${base}/tutor?conv=${convBlock.id}`} class="btn btn-primary btn-sm">Start Chat →</a>
 							{:else if vocabHeld && vocabPacing.earliestUnmastered}<a href={`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`} class="btn btn-primary btn-sm">Finish U{vocabPacing.earliestUnmastered.pathUnit} Vocab →</a>
 							{:else if isCurrent}<button type="button" class="btn btn-primary btn-sm" onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>Study →</button>

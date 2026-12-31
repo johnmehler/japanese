@@ -79,7 +79,7 @@
 			<div class="stage-title-row">
 				<h2>JLPT N5 Path <span class="sub-jp">基礎・N5</span></h2>
 			</div>
-			<p class="stage-sub">Parallel Script (Kana + Kanji) → Grammar → 716 N5 Vocab → 4 Mandatory Chats → N5 Final</p>
+			<p class="stage-sub">Parallel Script (Kana + Kanji) → Grammar → 26 N5 Topic Units → 4 Mandatory Chats → N5 Final</p>
 			<div class="progress-bar mini"><div class="progress-fill" style={`width: ${roadmap.n5.overallPct}%`}></div></div>
 		</button>
 
@@ -106,7 +106,7 @@
 			<div class="stage-title-row">
 				<h2>JLPT N4 Path <span class="sub-jp">中級基礎・N4</span></h2>
 			</div>
-			<p class="stage-sub">N4 Kanji → Perspective, Clauses & Keigo → 668 N4 Vocab → N4 Conversations → N4 Final</p>
+			<p class="stage-sub">N4 Kanji → Perspective, Clauses & Keigo → 19 N4 Topic Units → N4 Conversations → N4 Final</p>
 			<div class="progress-bar mini"><div class="progress-fill n4-fill" style={`width: ${roadmap.n4.overallPct}%`}></div></div>
 		</button>
 	</div>
