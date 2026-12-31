@@ -7,6 +7,7 @@
 	import { getUnlockedKanjiSet, loadPathProgress } from '$lib/pathStore';
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
 	import { loadSocraticState } from '$lib/socratic';
+	import { computeN4VocabPacing, computeN5VocabPacing, isUnitHeldByVocab } from '$lib/vocabPacing';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import { streamVocabSentenceCoach } from '$lib/tutorClient';
@@ -25,6 +26,7 @@
 
 	let mastery = $state<MasteryMap>({});
 	let unlockedKanji = $state<Set<string>>(new Set());
+	let pathCurrentOrder = $state(6);
 	let vocabLevel = $state<'n5' | 'n4'>('n5');
 	let activePathUnit = $state(6);
 	let showKanji = $state(false);
@@ -69,7 +71,12 @@
 	onDestroy(() => { clearTimer(); streamAbort?.abort(); });
 
 	onMount(() => {
-		const loadAll = () => { mastery = loadMasteryMap(); unlockedKanji = getUnlockedKanjiSet(loadPathProgress()); };
+		const loadAll = () => {
+			mastery = loadMasteryMap();
+			const prog = loadPathProgress();
+			unlockedKanji = getUnlockedKanjiSet(prog);
+			pathCurrentOrder = prog.currentUnitIndex + 1;
+		};
 		loadAll();
 		const paramLevel = $page.url.searchParams.get('level')?.toLowerCase();
 		if (paramLevel === 'n4') {
@@ -78,7 +85,9 @@
 			activePathUnit = paramCh >= 1 && paramCh <= 6 ? paramCh : 1;
 		} else {
 			const paramUnit = Number($page.url.searchParams.get('pathUnit'));
-			activePathUnit = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : Math.max(6, Math.min(12, loadPathProgress().currentUnitIndex + 1));
+			const initialPacing = computeN5VocabPacing(mastery, pathCurrentOrder);
+			const defaultUnit = initialPacing.earliestUnmastered?.pathUnit ?? Math.max(6, Math.min(12, pathCurrentOrder));
+			activePathUnit = paramUnit >= 6 && paramUnit <= 12 ? paramUnit : defaultUnit;
 		}
 
 		const onSync = () => { if (mode === 'browse') loadAll(); };
@@ -104,6 +113,12 @@
 	let levelWords = $derived(vocabLevel === 'n4' ? n4Vocab : n5Vocab);
 	let activeChapter = $derived(chapters.find((c) => c.pathUnit === activePathUnit) ?? chapters[0]);
 	let levelStats = $derived(countByStatus(mastery, levelWords.map((v) => vocabKey(v.id))));
+	let pacing = $derived(
+		vocabLevel === 'n4'
+			? computeN4VocabPacing(mastery, activePathUnit)
+			: computeN5VocabPacing(mastery, pathCurrentOrder)
+	);
+	let activeChapterHeld = $derived(isUnitHeldByVocab(pacing, activeChapter.pathUnit));
 	let weakAndDueWords = $derived.by(() => {
 		const now = Date.now();
 		return levelWords.filter((v) => { const r = getRecord(mastery, vocabKey(v.id)); return isWeakOrFlagged(r) || isDueForSrs(r, now); })
@@ -112,10 +127,12 @@
 
 	function switchVocabLevel(lvl: 'n5' | 'n4') {
 		vocabLevel = lvl;
-		activePathUnit = lvl === 'n4' ? 1 : 6;
+		const p = lvl === 'n4' ? computeN4VocabPacing(mastery, 1) : computeN5VocabPacing(mastery, pathCurrentOrder);
+		activePathUnit = p.earliestUnmastered?.pathUnit ?? (lvl === 'n4' ? 1 : 6);
 	}
 
 	let recommendedNextSet = $derived.by((): VocabSet => {
+		if (pacing.earliestUnmastered?.nextSet) return pacing.earliestUnmastered.nextSet;
 		for (const ch of [activeChapter, ...chapters.filter((c) => c.pathUnit !== activeChapter.pathUnit)]) {
 			for (const s of ch.sets) if (s.words.some((w) => getRecord(mastery, vocabKey(w.id)).status !== 'known')) return s;
 		}
@@ -137,10 +154,22 @@
 	const setStats = (s: VocabSet) => countByStatus(mastery, s.words.map((w) => vocabKey(w.id)));
 
 	function openStudySet(s: VocabSet) {
+		if (isUnitHeldByVocab(pacing, s.pathUnit) && pacing.earliestUnmastered) {
+			activePathUnit = pacing.earliestUnmastered.pathUnit;
+			return;
+		}
 		clearTimer(); streamAbort?.abort(); isStreaming = false;
 		activeSet = s; activeSetTitle = `${vocabLevel === 'n4' ? `N4 Ch.${s.pathUnit}` : `Unit ${s.pathUnit}`} · ${s.label}`; activeSetUnitOrder = vocabLevel === 'n4' ? 12 : s.pathUnit;
 		isWeakDoubleDown = false; setMissedIds = []; sentenceMsgs = []; sentenceSummary = null; sentenceError = null;
 		setStage = 'list'; mode = 'study-set';
+	}
+
+	function markEntireActiveSetKnown() {
+		if (!activeSet) return;
+		let next = mastery;
+		for (const w of activeSet.words) next = setManualStatus(next, vocabKey(w.id), 'known');
+		mastery = next;
+		setStage = 'done';
 	}
 
 	function startWeakDoubleDown() {
@@ -338,12 +367,41 @@
 		<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.round((levelStats.known / Math.max(1, levelWords.length)) * 100)}%`}></div></div>
 	</section>
 
+	{#if pacing.earliestUnmastered && (pacing.isBlockedForCurrent || (vocabLevel === 'n5' && pacing.leadOverEarliest >= 1))}
+		{@const b = pacing.earliestUnmastered}
+		<section class="panel card" class:accent-banner={pacing.isBlockedForCurrent}>
+			<div class="panel-head">
+				<div>
+					<span class="badge" class:badge-primary={pacing.isBlockedForCurrent} class:badge-warn={!pacing.isBlockedForCurrent}>
+						{pacing.isBlockedForCurrent ? `PATH VOCAB HOLD · MAX ${pacing.maxLeadUnits} UNITS AHEAD` : `VOCAB PACING · ${pacing.leadOverEarliest}/${pacing.maxLeadUnits} UNITS AHEAD`}
+					</span>
+					<p class="panel-sub" style="margin-top:0.28rem">
+						{#if pacing.isBlockedForCurrent}
+							<strong>{vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} Vocab</strong> is at <strong>{b.known}/{b.total} ({b.pct}%)</strong> — master <strong>{b.remainingToMaster} more words</strong> (to {pacing.thresholdPct}%) to unlock {vocabLevel === 'n4' ? `N4 Ch.${pacing.maxAllowedUnitOrder + 1}` : `Unit ${pacing.maxAllowedUnitOrder + 1}`}.
+						{:else}
+							Finish <strong>{b.remainingToMaster} more words</strong> in <strong>Unit {b.pathUnit} Vocab</strong> ({b.pct}% / {pacing.thresholdPct}%) before advancing past Unit {pacing.maxAllowedUnitOrder}.
+						{/if}
+					</p>
+				</div>
+				{#if b.nextSet}
+					<button type="button" class="btn btn-primary btn-sm" onclick={() => { activePathUnit = b.pathUnit; openStudySet(b.nextSet!); }}>
+						Study {b.nextSet.label} →
+					</button>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
 	<section>
 		<div class="chapter-tabs">
 			{#each chapters as ch}
 				{@const cs = countByStatus(mastery, ch.sets.flatMap((s) => s.words.map((w) => vocabKey(w.id))))}
-				<button type="button" class="chapter-tab" class:active={activePathUnit === ch.pathUnit} onclick={() => (activePathUnit = ch.pathUnit)}>
-					<strong>{vocabLevel === 'n4' ? `N4 Ch.${ch.pathUnit}` : `Unit ${ch.pathUnit}`}</strong><span class="mono rec-meta">{cs.known}/{ch.totalWords}</span>
+				{@const paceU = pacing.units.find((u) => u.pathUnit === ch.pathUnit)}
+				{@const chHeld = isUnitHeldByVocab(pacing, ch.pathUnit)}
+				{@const isEarliest = pacing.earliestUnmastered?.pathUnit === ch.pathUnit}
+				<button type="button" class="chapter-tab" class:active={activePathUnit === ch.pathUnit} class:ch-done={paceU?.mastered} class:ch-priority={isEarliest && !paceU?.mastered} class:ch-held={chHeld} onclick={() => (activePathUnit = ch.pathUnit)}>
+					<strong>{vocabLevel === 'n4' ? `N4 Ch.${ch.pathUnit}` : `Unit ${ch.pathUnit}`}{#if paceU?.mastered} ✓{:else if chHeld} 🔒{/if}</strong>
+					<span class="mono rec-meta">{cs.known}/{ch.totalWords} ({paceU?.pct ?? 0}%)</span>
 				</button>
 			{/each}
 		</div>
@@ -351,30 +409,46 @@
 		<div class="page-head" style="margin-bottom:0.85rem">
 			<div>
 				<h2 style="font-size:1.2rem">{activeChapter.title} <span class="sub-jp">{activeChapter.jp}</span></h2>
-				<p class="panel-sub">{activeChapter.totalWords} words split into {activeChapter.sets.length} bite-sized high-school vocab lists.</p>
+				<p class="panel-sub">{activeChapter.totalWords} words split into {activeChapter.sets.length} bite-sized high-school vocab lists · target {pacing.thresholdPct}% mastery per unit.</p>
 			</div>
 			<a href={`${base}/`} class="btn btn-ghost btn-sm">← Back to Core Path</a>
 		</div>
 
-		<div class="sets-grid">
-			{#each activeChapter.sets as s (s.id)}
-				{@const st = setStats(s)}
-				{@const pct = Math.round((st.known / Math.max(1, s.words.length)) * 100)}
-				<article class="set-card card" class:complete={pct === 100}>
-					<div class="chip-row">
-						<span class="badge" class:badge-success={pct === 100} class:badge-indigo={pct < 100}>{s.label}</span>
-						<span class="mono rec-meta">{st.known}/{s.words.length} mastered</span>
-						{#if st.weak > 0}<span class="badge badge-primary">{st.weak} weak</span>{/if}
+		{#if activeChapterHeld && pacing.earliestUnmastered}
+			{@const b = pacing.earliestUnmastered}
+			<section class="panel card accent-banner">
+				<div class="panel-head">
+					<div>
+						<span class="badge badge-primary">VOCAB PACING HOLD</span>
+						<h3 style="margin-top:0.25rem">Finish {vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} Vocab Before Advancing Here</h3>
+						<p class="panel-sub">To keep vocabulary within {pacing.maxLeadUnits} units of your lessons, reach {pacing.thresholdPct}% on <strong>{vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`}</strong> first ({b.known}/{b.targetKnown} words · {b.remainingToMaster} remaining).</p>
 					</div>
-					<div class="chip-row">
-						{#each s.words.slice(0, 5) as w}<span class="word-chip">{displayWord(w)}</span>{/each}
-						{#if s.words.length > 5}<span class="word-chip rec-meta">+{s.words.length - 5} more</span>{/if}
-					</div>
-					<div class="progress-bar mini"><div class="progress-fill" style={`width: ${pct}%`}></div></div>
-					<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(s)}>{pct === 100 ? 'Review List' : 'Study List (4 Stages) →'}</button>
-				</article>
-			{/each}
-		</div>
+					<button type="button" class="btn btn-primary" onclick={() => { activePathUnit = b.pathUnit; if (b.nextSet) openStudySet(b.nextSet); }}>
+						Go to {vocabLevel === 'n4' ? `N4 Ch.${b.pathUnit}` : `Unit ${b.pathUnit}`} ({b.nextSet?.label ?? 'Lists'}) →
+					</button>
+				</div>
+			</section>
+		{:else}
+			<div class="sets-grid">
+				{#each activeChapter.sets as s (s.id)}
+					{@const st = setStats(s)}
+					{@const pct = Math.round((st.known / Math.max(1, s.words.length)) * 100)}
+					<article class="set-card card" class:complete={pct === 100}>
+						<div class="chip-row">
+							<span class="badge" class:badge-success={pct === 100} class:badge-indigo={pct < 100}>{s.label}</span>
+							<span class="mono rec-meta">{st.known}/{s.words.length} mastered</span>
+							{#if st.weak > 0}<span class="badge badge-primary">{st.weak} weak</span>{/if}
+						</div>
+						<div class="chip-row">
+							{#each s.words.slice(0, 5) as w}<span class="word-chip">{displayWord(w)}</span>{/each}
+							{#if s.words.length > 5}<span class="word-chip rec-meta">+{s.words.length - 5} more</span>{/if}
+						</div>
+						<div class="progress-bar mini"><div class="progress-fill" style={`width: ${pct}%`}></div></div>
+						<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(s)}>{pct === 100 ? 'Review List' : 'Study List (4 Stages) →'}</button>
+					</article>
+				{/each}
+			</div>
+		{/if}
 	</section>
 
 	<div style="margin-top:1.4rem;text-align:center">
@@ -426,6 +500,7 @@
 			<div class="head-actions">
 				<button type="button" class="btn btn-primary btn-lg" onclick={startRecognitionStage}>Start Stage 2: Rote Recognition →</button>
 				<button type="button" class="btn btn-ghost" onclick={() => startRecallStage()}>Skip to Stage 3 (Active Recall Typing)</button>
+				<button type="button" class="btn btn-ghost btn-sm" onclick={markEntireActiveSetKnown}>I already know all {activeSet.words.length} words</button>
 			</div>
 		</section>
 	{:else if setStage === 'recognition' && currentCard}
@@ -530,7 +605,10 @@
 	.kanji-toggle { display: inline-flex; align-items: center; gap: 0.42rem; font-size: 0.86rem; color: var(--text-secondary); cursor: pointer; }
 	.chapter-tabs { display: flex; gap: 0.45rem; flex-wrap: wrap; margin-bottom: 1rem; }
 	.chapter-tab { display: flex; flex-direction: column; align-items: flex-start; padding: 0.52rem 0.85rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); font-size: 0.84rem; }
-	.chapter-tab.active { border-color: var(--primary); background: var(--primary-soft); }
+	.chapter-tab.ch-done { border-left: 3px solid var(--success); }
+	.chapter-tab.ch-priority { border-color: color-mix(in srgb, var(--warn) 65%, var(--border)); }
+	.chapter-tab.ch-held { opacity: 0.65; border-style: dashed; }
+	.chapter-tab.active { border-color: var(--primary); background: var(--primary-soft); opacity: 1; }
 	.sets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.85rem; }
 	.set-card { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.65rem; }
 	.set-card.complete { border-left: 3px solid var(--success); }

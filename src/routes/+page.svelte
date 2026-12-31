@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { FLUENCY_PATH, PILLAR_LABELS, getUnitById, resolveItemDisplay, type PathItem, type PathUnit, type UnitLesson } from '$lib/data/path';
 	import { computeLearnerKnowledgeProfile, getPastTenseCatchUpBundle } from '$lib/learnerProfile';
@@ -18,6 +19,7 @@
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
 	import { createDefaultState, loadSocraticState, type SocraticState } from '$lib/socratic';
 	import { buildFullRoadmap } from '$lib/roadmap';
+	import { getVocabHoldHref, isUnitHeldByVocab } from '$lib/vocabPacing';
 	import type { AdaptiveLessonPlan } from '$lib/adaptivePlanner';
 	import type { MasteryLevel } from '$lib/data/curriculum';
 	import { preloadJapaneseAudio, speakJapanese } from '$lib/audio';
@@ -116,6 +118,8 @@
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
 	let dueAssessment = $derived(getNextDueAssessment(progress, transcript));
 	let roadmap = $derived(buildFullRoadmap(progress, mastery, transcript, socraticState));
+	let vocabPacing = $derived(roadmap.n5VocabPacing);
+	let blockingVocab = $derived(vocabPacing.isBlockedForCurrent ? vocabPacing.earliestUnmastered : null);
 	let notesModalUnit = $derived(notesModalUnitId ? getUnitById(notesModalUnitId) : null);
 
 	onMount(() => {
@@ -189,8 +193,23 @@
 		missedInSession = []; checkPassed = null; socraticMsgs = []; offlineSocratic = false; offlineIdx = 0; offlineTries = 0;
 	}
 
+	function startDueReviewsOnly() {
+		const due = getDueReviewItems(progress, 15);
+		if (!due.length) return;
+		initSession(currentUnit, false, null);
+		drillQueue = shuffle(due);
+		phaseTotal = drillQueue.length;
+		phaseDone = 0;
+		screen = 'reviews';
+		loadNextDrillItem();
+	}
+
 	async function startAdaptiveNextLesson() {
 		if (planningLesson) return;
+		if (blockingVocab && (progress.unitMastery[currentUnit.id] ?? 0) < 4) {
+			void goto(`${base}${getVocabHoldHref(blockingVocab, 'n5')}`);
+			return;
+		}
 		planningLesson = true;
 		try {
 			const { weakKana, weakVocab, knownKeys } = gatherWeakProfile();
@@ -213,6 +232,10 @@
 	}
 
 	function startGuidedSession(unit: PathUnit = currentUnit, testOut = false) {
+		if ((progress.unitMastery[unit.id] ?? 0) < 4 && isUnitHeldByVocab(vocabPacing, unit.order) && vocabPacing.earliestUnmastered) {
+			void goto(`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`);
+			return;
+		}
 		initSession(unit, testOut, null);
 		if (testOut) { void enterSocraticPhase(); return; }
 		const due = getDueReviewItems(progress, 12);
@@ -249,7 +272,13 @@
 		clearTimer();
 		if (!drillQueue.length) {
 			currentItem = null;
-			if (screen === 'reviews') screen = 'preview';
+			if (screen === 'reviews') {
+				if (blockingVocab && (progress.unitMastery[sessionUnit.id] ?? 0) < 4 && isUnitHeldByVocab(vocabPacing, sessionUnit.order)) {
+					screen = 'home';
+				} else {
+					screen = 'preview';
+				}
+			}
 			else if (screen === 'drill') {
 				if (isPastCatchUp) { isPastCatchUp = false; screen = 'home'; catchUpNotice = 'Past tense catch-up complete — polite past tense (でした / 〜ました) is now unlocked across all Socratic tutors.'; }
 				else void enterSocraticPhase();
@@ -429,10 +458,14 @@
 	{/if}
 
 	<!-- Compact Daily Command Strip -->
-	<section class="panel card next-hero">
+	<section class="panel card next-hero" class:accent-banner={Boolean(blockingVocab)}>
 		<div class="panel-head">
 			<div class="chip-row">
-				<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
+				{#if blockingVocab}
+					<span class="badge badge-primary">VOCAB PACING HOLD · MAX {vocabPacing.maxLeadUnits} UNITS AHEAD</span>
+				{:else}
+					<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
+				{/if}
 				<span class="mono rec-meta">~{currentUnit.estimatedMin} min · <strong class:accent-num={dueItems.length > 0}>{dueItems.length} due</strong>{#if weakKanaCount + weakVocabCount > 0} · <strong class="accent-num">{weakKanaCount + weakVocabCount} weak</strong>{/if}</span>
 			</div>
 			<div class="head-actions">
@@ -444,23 +477,69 @@
 				<button type="button" class="btn btn-ghost btn-xs" onclick={() => { progress = { ...progress, calibrated: false }; savePathProgress(progress); screen = 'home'; }}>Recalibrate</button>
 			</div>
 		</div>
-		<div class="hero-main-row">
-			<div class="hero-text">
-				<h1 class="jp-serif" style="font-size:1.52rem">{currentUnit.title} <span class="sub-jp">{currentUnit.jp}</span></h1>
-				<p class="page-desc" style="margin:0.15rem 0 0">{currentUnit.brief}</p>
+
+		{#if blockingVocab}
+			<div class="hero-main-row">
+				<div class="hero-text">
+					<h1 class="jp-serif" style="font-size:1.48rem">Catch Up Unit {blockingVocab.pathUnit} Vocab Before Unit {currentUnit.order}</h1>
+					<p class="page-desc" style="margin:0.15rem 0 0">
+						To prevent outrunning your vocabulary, Unit {currentUnit.order} stays paused until <strong>Unit {blockingVocab.pathUnit} Vocab</strong> reaches <strong>{vocabPacing.thresholdPct}% mastery</strong>
+						(currently <strong>{blockingVocab.known}/{blockingVocab.total}</strong> · <strong>{blockingVocab.remainingToMaster} words left</strong>, ~{Math.max(1, Math.ceil(blockingVocab.remainingToMaster / 15))} study list{Math.ceil(blockingVocab.remainingToMaster / 15) === 1 ? '' : 's'}).
+					</p>
+				</div>
+				<div class="head-actions">
+					<a href={`${base}${getVocabHoldHref(blockingVocab, 'n5')}`} class="btn btn-primary btn-lg">
+						Study Unit {blockingVocab.pathUnit} Vocab{blockingVocab.nextSet ? ` (${blockingVocab.nextSet.label})` : ''} →
+					</a>
+					{#if dueItems.length}
+						<button type="button" class="btn btn-sm" onclick={startDueReviewsOnly}>Review {dueItems.length} Due Cards</button>
+					{/if}
+				</div>
 			</div>
-			<div class="head-actions">
-				<button type="button" class="btn btn-primary btn-lg" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>
-				<button type="button" class="btn btn-sm" onclick={() => startGuidedSession(currentUnit, true)} disabled={planningLesson}>Test Out</button>
+			<div class="vocab-hold-bar">
+				<div class="panel-head" style="font-size:0.78rem">
+					<strong>Unit {blockingVocab.pathUnit} Vocab Progress (Target: {blockingVocab.targetKnown}/{blockingVocab.total} = {vocabPacing.thresholdPct}%)</strong>
+					<span class="mono">{blockingVocab.known} / {blockingVocab.targetKnown} ({blockingVocab.pct}%)</span>
+				</div>
+				<div class="progress-bar"><div class="progress-fill" style={`width: ${Math.min(100, Math.round((blockingVocab.known / Math.max(1, blockingVocab.targetKnown)) * 100))}%`}></div></div>
+				{#if vocabPacing.laggingUnits.length > 1}
+					<div class="chip-row" style="margin-top:0.2rem">
+						<span class="rec-meta">Also behind:</span>
+						{#each vocabPacing.laggingUnits.slice(1) as lag}
+							<a href={`${base}${getVocabHoldHref(lag, 'n5')}`} class="badge">Unit {lag.pathUnit}: {lag.known}/{lag.total} ({lag.pct}%)</a>
+						{/each}
+					</div>
+				{/if}
 			</div>
-		</div>
-		<div class="pipeline">
-			<div class="pipe-step" class:muted={!dueItems.length}><span class="pipe-num mono">1</span><div><strong>Spaced Reviews</strong><span>{dueItems.length ? `${dueItems.length} due cards` : 'None due right now'}</span></div></div>
-			<span class="step-sep" aria-hidden="true">→</span>
-			<div class="pipe-step"><span class="pipe-num mono">2</span><div><strong>Concept Lessons + Drill</strong><span>{currentUnit.lessons.length} lessons · {currentUnit.items.length} recall items</span></div></div>
-			<span class="step-sep" aria-hidden="true">→</span>
-			<div class="pipe-step"><span class="pipe-num mono">3</span><div><strong>Fair Socratic Check</strong><span>Strictly scoped to taught lessons</span></div></div>
-		</div>
+		{:else}
+			<div class="hero-main-row">
+				<div class="hero-text">
+					<h1 class="jp-serif" style="font-size:1.52rem">{currentUnit.title} <span class="sub-jp">{currentUnit.jp}</span></h1>
+					<p class="page-desc" style="margin:0.15rem 0 0">{currentUnit.brief}</p>
+				</div>
+				<div class="head-actions">
+					<button type="button" class="btn btn-primary btn-lg" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>
+					<button type="button" class="btn btn-sm" onclick={() => startGuidedSession(currentUnit, true)} disabled={planningLesson}>Test Out</button>
+				</div>
+			</div>
+			{#if currentUnit.order >= 6 && vocabPacing.earliestUnmastered && vocabPacing.leadOverEarliest >= 1}
+				{@const e = vocabPacing.earliestUnmastered}
+				<div class="pacing-cue">
+					<span>
+						<strong>Vocab Pacing ({vocabPacing.leadOverEarliest}/{vocabPacing.maxLeadUnits} units ahead):</strong>
+						Unit {e.pathUnit} Vocab is at <strong>{e.known}/{e.total} ({e.pct}%)</strong> — reach {vocabPacing.thresholdPct}% ({e.remainingToMaster} words left) before Unit {vocabPacing.maxAllowedUnitOrder + 1}.
+					</span>
+					<a href={`${base}${getVocabHoldHref(e, 'n5')}`} class="btn btn-xs">Study U{e.pathUnit} Vocab →</a>
+				</div>
+			{/if}
+			<div class="pipeline">
+				<div class="pipe-step" class:muted={!dueItems.length}><span class="pipe-num mono">1</span><div><strong>Spaced Reviews</strong><span>{dueItems.length ? `${dueItems.length} due cards` : 'None due right now'}</span></div></div>
+				<span class="step-sep" aria-hidden="true">→</span>
+				<div class="pipe-step"><span class="pipe-num mono">2</span><div><strong>Concept Lessons + Drill</strong><span>{currentUnit.lessons.length} lessons · {currentUnit.items.length} recall items</span></div></div>
+				<span class="step-sep" aria-hidden="true">→</span>
+				<div class="pipe-step"><span class="pipe-num mono">3</span><div><strong>Fair Socratic Check</strong><span>Strictly scoped to taught lessons</span></div></div>
+			</div>
+		{/if}
 	</section>
 
 	{#if showStudyGuide}
@@ -513,20 +592,22 @@
 				{@const lvl = progress.unitMastery[unit.id] ?? 0}
 				{@const isCurrent = idx === progress.currentUnitIndex}
 				{@const isMastered = lvl >= 4}
-				{@const isLocked = idx > progress.currentUnitIndex && !isMastered}
+				{@const vocabHeld = !isMastered && isUnitHeldByVocab(vocabPacing, unit.order)}
+				{@const isLocked = (idx > progress.currentUnitIndex && !isMastered) || vocabHeld}
 				{@const unstudied = isMastered ? unit.items.filter((i) => !progress.srsCards[i.id]).length : 0}
 				{@const chVocab = unit.order >= 6 ? getN5VocabForPathUnit(unit.order) : []}
 				{@const chKnown = chVocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length}
 				{@const cp = SYLLABUS_ASSESSMENTS.find((a) => a.unlockAfterUnitOrder === unit.order)}
 
-				<article class="panel card unit-card" class:current={isCurrent} class:mastered={isMastered} class:locked={isLocked}>
+				<article class="panel card unit-card" class:current={isCurrent && !vocabHeld} class:mastered={isMastered} class:locked={isLocked}>
 					<div class="panel-head">
 						<div class="unit-left">
-							<span class="status-dot mono">{isMastered ? '✓' : isCurrent ? '●' : unit.order}</span>
+							<span class="status-dot mono">{isMastered ? '✓' : vocabHeld ? '!' : isCurrent ? '●' : unit.order}</span>
 							<div>
 								<div class="chip-row" style="margin-bottom:0.2rem">
 									<span class="rec-meta">{unit.stageLabel}</span>
 									{#if isMastered}<span class="badge badge-success">{lvl}/5 Mastered</span>{#if unstudied}<span class="badge badge-primary">+{unstudied} new items</span>{/if}
+									{:else if vocabHeld && vocabPacing.earliestUnmastered}<span class="badge badge-warn">Vocab Hold · Finish U{vocabPacing.earliestUnmastered.pathUnit} ({vocabPacing.earliestUnmastered.pct}% / {vocabPacing.thresholdPct}%)</span>
 									{:else if isCurrent}<span class="badge badge-primary">Current Focus</span>{/if}
 								</div>
 								<h3 class="unit-title">Unit {unit.order}: {unit.title} <span class="sub-jp">{unit.jp}</span></h3>
@@ -541,7 +622,8 @@
 							<button type="button" class="btn btn-ghost btn-sm" onclick={() => toggleUnitNotes(unit.id)}>{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}</button>
 							{#if unit.order >= 7 && unit.order <= 10 && !isLocked}<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">Verb Lab →</a>{/if}
 							{#if chVocab.length && !isLocked}<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">Vocab Lists →</a>{/if}
-							{#if isCurrent}<button type="button" class="btn btn-primary btn-sm" onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>Study →</button>
+							{#if vocabHeld && vocabPacing.earliestUnmastered}<a href={`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`} class="btn btn-primary btn-sm">Finish U{vocabPacing.earliestUnmastered.pathUnit} Vocab →</a>
+							{:else if isCurrent}<button type="button" class="btn btn-primary btn-sm" onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>Study →</button>
 							{:else if isMastered}<button type="button" class="btn btn-sm" class:btn-primary={unstudied > 0} onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>{unstudied ? 'Drill New →' : 'Review'}</button>
 							{:else}<button type="button" class="btn btn-ghost btn-sm" onclick={() => startGuidedSession(unit, true)} disabled={planningLesson}>Test Out</button>{/if}
 						</div>
@@ -729,7 +811,11 @@
 					<div><span class="badge badge-success">Unit {sessionUnit.order} Mastered ({checkPassed.mastery}/5)</span><p style="margin-top:0.3rem">{checkPassed.summary}</p></div>
 					<div class="head-actions">
 						<button type="button" class="btn" onclick={exitToHome}>Back to Path</button>
-						{#if sessionUnit.order < FLUENCY_PATH.length}<button type="button" class="btn btn-primary" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>{/if}
+						{#if blockingVocab}
+							<a href={`${base}${getVocabHoldHref(blockingVocab, 'n5')}`} class="btn btn-primary">Catch Up Unit {blockingVocab.pathUnit} Vocab →</a>
+						{:else if sessionUnit.order < FLUENCY_PATH.length}
+							<button type="button" class="btn btn-primary" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>
+						{/if}
 					</div>
 				</div>
 			{:else}
@@ -756,6 +842,8 @@
 	.next-hero { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 	.hero-main-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 	.hero-text { flex: 1; min-width: 240px; }
+	.vocab-hold-bar { display: flex; flex-direction: column; gap: 0.42rem; padding: 0.72rem 0.88rem; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
+	.pacing-cue { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.52rem 0.78rem; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); font-size: 0.8rem; }
 	.notes-modal { max-width: 720px; max-height: 85vh; }
 	.notes-modal-body { overflow-y: auto; padding-right: 0.2rem; }
 	.pipeline { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.7rem 0.85rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); }

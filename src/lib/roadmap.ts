@@ -10,6 +10,10 @@ import { getRecord, isWeakOrFlagged, type MasteryMap } from '$lib/masteryStore';
 import { getMasteredUnitCount, getUnlockedKanjiSet, type PathProgress } from '$lib/pathStore';
 import type { SocraticState } from '$lib/socratic';
 import { readLocalJson } from '$lib/utils';
+import {
+	computeN4VocabPacing, computeN5VocabPacing, getVocabHoldHref, isUnitHeldByVocab,
+	type VocabPacingStatus
+} from '$lib/vocabPacing';
 
 export type NodeStatus = 'done' | 'active' | 'due' | 'upcoming' | 'locked';
 export type LaneTone = 'crimson' | 'indigo' | 'emerald' | 'amber' | 'plum';
@@ -87,6 +91,8 @@ export interface FullRoadmapState {
 	n4: TrackRoadmap;
 	n5GateChecks: GateCheck[];
 	n5ReadyForN4: boolean;
+	n5VocabPacing: VocabPacingStatus;
+	n4VocabPacing: VocabPacingStatus;
 }
 
 const pct = (done: number, total: number) => Math.min(100, Math.round((done / Math.max(1, total)) * 100));
@@ -196,6 +202,7 @@ export function buildFullRoadmap(
 
 	// ── N5 EXAMS ──
 	const n5ExamsPassed = SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length;
+	const n5VocabPacing = computeN5VocabPacing(mastery, currentOrder);
 	const n5Readiness = computeN5Readiness({
 		kanaKnown, kanaTotal, n5VocabKnown, n5VocabTotal,
 		n5KanjiUnlocked: unlockedKanji.size, n5KanjiTotal,
@@ -209,6 +216,22 @@ export function buildFullRoadmap(
 		const st = unitStatus(u, progress);
 		const lvl = progress.unitMastery[u.id] ?? 0;
 		const read = Boolean(progress.lessonsRead[u.id] || lvl >= 4);
+		const held = lvl < 4 && isUnitHeldByVocab(n5VocabPacing, order);
+		if (held && n5VocabPacing.earliestUnmastered) {
+			const b = n5VocabPacing.earliestUnmastered;
+			return {
+				id: `gram:u${order}`,
+				title: `U${order}: ${shortTitle}`,
+				jp: u.jp,
+				subtitle: `Vocab hold · hit ${n5VocabPacing.thresholdPct}% on Unit ${b.pathUnit} vocab (${b.remainingToMaster} left) first`,
+				status: 'locked',
+				done: lvl,
+				total: 5,
+				badge: `HOLD · U${b.pathUnit}`,
+				unitId: u.id,
+				action: { kind: 'href', label: `Finish U${b.pathUnit} Vocab`, href: getVocabHoldHref(b, 'n5') }
+			};
+		}
 		return {
 			id: `gram:u${order}`,
 			title: `U${order}: ${shortTitle}`,
@@ -225,32 +248,64 @@ export function buildFullRoadmap(
 
 	const mkVocabUnitNode = (order: number, label: string): RoadmapNode => {
 		const stats = n5VocabByUnit(order);
-		const unlocked = currentOrder >= order || (progress.unitMastery[byOrder(order).id] ?? 0) >= 4 || stats.known > 0;
-		const status: NodeStatus = stats.known >= stats.total && stats.total > 0
+		const paceUnit = n5VocabPacing.units.find((u) => u.pathUnit === order);
+		const isBlocking = n5VocabPacing.isBlockedForCurrent && n5VocabPacing.earliestUnmastered?.pathUnit === order;
+		const isLagging = !paceUnit?.mastered && n5VocabPacing.earliestUnmastered?.pathUnit === order && n5VocabPacing.leadOverEarliest >= 1;
+		const held = isUnitHeldByVocab(n5VocabPacing, order);
+		const unlocked = !held && (currentOrder >= order || (progress.unitMastery[byOrder(order).id] ?? 0) >= 4 || stats.known > 0);
+		const status: NodeStatus = paceUnit?.mastered
 			? 'done'
-			: unlocked
-				? (currentOrder === order || stats.weak > 0 ? 'active' : stats.known > 0 ? 'active' : 'upcoming')
-				: 'locked';
+			: isBlocking
+				? 'due'
+				: isLagging
+					? 'active'
+					: unlocked
+						? (currentOrder === order || stats.weak > 0 || stats.known > 0 ? 'active' : 'upcoming')
+						: 'locked';
+		const b = n5VocabPacing.earliestUnmastered;
 		return {
 			id: `vocab:u${order}`,
 			title: `U${order}: ${label}`,
-			subtitle: !unlocked
-				? `${stats.total} words · opens at Unit ${order}`
-				: stats.weak > 0
-					? `${stats.known}/${stats.total} mastered · ${stats.weak} weak`
-					: `${stats.known}/${stats.total} words · ${Math.ceil(stats.total / 15)} lists`,
+			subtitle: isBlocking && paceUnit
+				? `Holding Unit ${currentOrder} · need ${paceUnit.remainingToMaster} more words (${paceUnit.pct}% / ${n5VocabPacing.thresholdPct}%)`
+				: held && b
+					? `Finish Unit ${b.pathUnit} vocab (${b.pct}% / ${n5VocabPacing.thresholdPct}%) first — max ${n5VocabPacing.maxLeadUnits} units ahead`
+					: !unlocked
+						? `${stats.total} words · opens at Unit ${order}`
+						: isLagging && paceUnit
+							? `${stats.known}/${stats.total} (${paceUnit.pct}%) · ${paceUnit.remainingToMaster} left to keep pace`
+							: stats.weak > 0
+								? `${stats.known}/${stats.total} mastered · ${stats.weak} weak`
+								: `${stats.known}/${stats.total} words · ${Math.ceil(stats.total / 15)} lists`,
 			status,
 			done: stats.known,
 			total: stats.total,
 			weakCount: stats.weak,
-			badge: status === 'done' ? '100%' : stats.weak > 0 ? `${stats.weak} weak` : undefined,
-			action: { kind: 'href', label: 'Open Lists', href: `/vocab?pathUnit=${order}` }
+			badge: paceUnit?.mastered ? `${paceUnit.pct}% ✓` : isBlocking ? 'CATCH UP' : held && b ? `WAIT U${b.pathUnit}` : stats.weak > 0 ? `${stats.weak} weak` : undefined,
+			action: held && b
+				? { kind: 'href', label: `Finish U${b.pathUnit} First`, href: getVocabHoldHref(b, 'n5') }
+				: { kind: 'href', label: isBlocking ? 'Catch Up Now' : 'Open Lists', href: paceUnit ? getVocabHoldHref(paceUnit, 'n5') : `/vocab?pathUnit=${order}` }
 		};
 	};
 
 	const mkKanjiUnitNode = (order: number, label: string): RoadmapNode => {
 		const { done, total, u } = unitKanjiProgress(order);
 		const uMastered = (progress.unitMastery[u.id] ?? 0) >= 4;
+		const held = !uMastered && done === 0 && isUnitHeldByVocab(n5VocabPacing, order);
+		if (held && n5VocabPacing.earliestUnmastered) {
+			const b = n5VocabPacing.earliestUnmastered;
+			return {
+				id: `kanji:u${order}`,
+				title: `U${order}: ${label}`,
+				subtitle: `Vocab hold · master Unit ${b.pathUnit} vocab (${b.pct}% / ${n5VocabPacing.thresholdPct}%) first`,
+				status: 'locked',
+				done,
+				total,
+				badge: `HOLD · U${b.pathUnit}`,
+				unitId: u.id,
+				action: { kind: 'href', label: `Finish U${b.pathUnit} Vocab`, href: getVocabHoldHref(b, 'n5') }
+			};
+		}
 		const unlocked = currentOrder >= order || uMastered || done > 0;
 		const status: NodeStatus = done >= total && total > 0 ? 'done' : unlocked ? (currentOrder === order ? 'active' : 'upcoming') : 'locked';
 		return {
@@ -473,15 +528,29 @@ export function buildFullRoadmap(
 		{
 			id: 'grammar', num: 2, title: 'Grammar & Verbs', jp: '文法・動詞', tone: 'indigo',
 			done: masteredUnits, total: FLUENCY_PATH.length, pct: pct(masteredUnits, FLUENCY_PATH.length), unitLabel: 'units',
-			nextTodo: masteredUnits >= FLUENCY_PATH.length ? 'All 12 N5 units mastered' : `Unit ${currentUnit.order}: ${currentUnit.title.slice(0, 26)}`,
-			nextAction: { kind: 'unit', label: `Study U${currentUnit.order}`, unitId: currentUnit.id },
+			nextTodo: n5VocabPacing.isBlockedForCurrent && n5VocabPacing.earliestUnmastered
+				? `Held · finish U${n5VocabPacing.earliestUnmastered.pathUnit} vocab first`
+				: masteredUnits >= FLUENCY_PATH.length ? 'All 12 N5 units mastered' : `Unit ${currentUnit.order}: ${currentUnit.title.slice(0, 26)}`,
+			nextAction: n5VocabPacing.isBlockedForCurrent && n5VocabPacing.earliestUnmastered
+				? { kind: 'href', label: `Catch Up U${n5VocabPacing.earliestUnmastered.pathUnit}`, href: getVocabHoldHref(n5VocabPacing.earliestUnmastered, 'n5') }
+				: { kind: 'unit', label: `Study U${currentUnit.order}`, unitId: currentUnit.id },
 			labHref: '/verbs'
 		},
 		{
 			id: 'vocab', num: 3, title: 'N5 Vocab', jp: '語彙', tone: 'emerald',
 			done: n5VocabKnown, total: n5VocabTotal, pct: pct(n5VocabKnown, n5VocabTotal), unitLabel: 'words',
-			nextTodo: currentOrder < 6 ? 'Starts in Unit 6 (Kana-first)' : n5VocabWeak > 0 ? `Double down on ${n5VocabWeak} weak` : n5VocabKnown >= n5VocabTotal ? 'All N5 vocab mastered' : `Unit ${nextN5VocabUnit} lists`,
-			nextAction: { kind: 'href', label: 'Open Vocab', href: n5VocabWeak > 0 ? '/vocab?mode=weak' : `/vocab?pathUnit=${nextN5VocabUnit}` },
+			nextTodo: currentOrder < 6
+				? 'Starts in Unit 6 (Kana-first)'
+				: n5VocabPacing.isBlockedForCurrent && n5VocabPacing.earliestUnmastered
+					? `HOLD: U${n5VocabPacing.earliestUnmastered.pathUnit} (${n5VocabPacing.earliestUnmastered.remainingToMaster} words left)`
+					: n5VocabPacing.leadOverEarliest >= 1 && n5VocabPacing.earliestUnmastered
+						? `Catch up U${n5VocabPacing.earliestUnmastered.pathUnit} (${n5VocabPacing.earliestUnmastered.pct}% / ${n5VocabPacing.thresholdPct}%)`
+						: n5VocabWeak > 0
+							? `Double down on ${n5VocabWeak} weak`
+							: n5VocabKnown >= n5VocabTotal ? 'All N5 vocab mastered' : `Unit ${nextN5VocabUnit} lists`,
+			nextAction: n5VocabPacing.earliestUnmastered && currentOrder >= 6
+				? { kind: 'href', label: 'Catch Up Vocab', href: getVocabHoldHref(n5VocabPacing.earliestUnmastered, 'n5') }
+				: { kind: 'href', label: 'Open Vocab', href: n5VocabWeak > 0 ? '/vocab?mode=weak' : `/vocab?pathUnit=${nextN5VocabUnit}` },
 			labHref: '/vocab'
 		},
 		{
@@ -540,20 +609,34 @@ export function buildFullRoadmap(
 		if (r.status === 'known') n4VocabKnown++;
 		if (isWeakOrFlagged(r)) n4VocabWeak++;
 	}
+	const n4ActiveCh = [1, 2, 3, 4, 5, 6].find((ch) => {
+		const list = getN4VocabForChapter(ch);
+		const known = list.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length;
+		return known < Math.ceil(list.length * 0.8);
+	}) ?? 6;
+	const n4VocabPacing = computeN4VocabPacing(mastery, n4ActiveCh);
 	const mkN4VocabNode = (ch: number, label: string): RoadmapNode => {
 		const list = getN4VocabForChapter(ch);
+		const paceCh = n4VocabPacing.units.find((u) => u.pathUnit === ch);
+		const held = isUnitHeldByVocab(n4VocabPacing, ch);
 		let known = 0, weak = 0;
 		for (const v of list) {
 			const r = getRecord(mastery, `vocab:${v.id}`);
 			if (r.status === 'known') known++;
 			if (isWeakOrFlagged(r)) weak++;
 		}
-		const status: NodeStatus = known >= list.length && list.length > 0 ? 'done' : known > 0 ? 'active' : n5ReadyForN4 ? 'upcoming' : 'locked';
+		const b = n4VocabPacing.earliestUnmastered;
+		const status: NodeStatus = paceCh?.mastered ? 'done' : held ? 'locked' : known > 0 ? 'active' : n5ReadyForN4 ? 'upcoming' : 'locked';
 		return {
 			id: `n4v:${ch}`, title: `N4 Ch.${ch}: ${label}`,
-			subtitle: `${known}/${list.length} words · ${Math.ceil(list.length / 15)} lists`,
+			subtitle: held && b
+				? `Finish N4 Ch.${b.pathUnit} (${b.pct}% / ${n4VocabPacing.thresholdPct}%) first — max ${n4VocabPacing.maxLeadUnits} chapters ahead`
+				: `${known}/${list.length} words · ${Math.ceil(list.length / 15)} lists`,
 			status, done: known, total: list.length, weakCount: weak,
-			action: { kind: 'href', label: 'Study N4 Lists', href: `/vocab?level=n4&chapter=${ch}` }
+			badge: paceCh?.mastered ? `${paceCh.pct}% ✓` : held && b ? `WAIT Ch.${b.pathUnit}` : undefined,
+			action: held && b
+				? { kind: 'href', label: `Finish N4 Ch.${b.pathUnit}`, href: getVocabHoldHref(b, 'n4') }
+				: { kind: 'href', label: 'Study N4 Lists', href: paceCh ? getVocabHoldHref(paceCh, 'n4') : `/vocab?level=n4&chapter=${ch}` }
 		};
 	};
 
@@ -735,6 +818,8 @@ export function buildFullRoadmap(
 			phases: n4Phases
 		},
 		n5GateChecks,
-		n5ReadyForN4
+		n5ReadyForN4,
+		n5VocabPacing,
+		n4VocabPacing
 	};
 }
