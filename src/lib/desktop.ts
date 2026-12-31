@@ -5,15 +5,13 @@ import { FLUENCY_PATH } from '$lib/data/path';
 import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
 import { readLocalJson, writeLocalJson } from '$lib/utils';
 
-export type DesktopAiMode = 'auto' | 'vercel' | 'local-llm' | 'gemini-direct' | 'offline-only';
+export type DesktopAiMode = 'gemini-direct' | 'offline-only';
 export type ChimePreset = 'temple_bell' | 'warm_fifth' | 'deep_gong';
 
 export interface DesktopSettings {
 	apiOrigin: string;
 	apiBasePath: string;
 	aiMode: DesktopAiMode;
-	ollamaUrl: string;
-	ollamaModel: string;
 	geminiModel: string;
 }
 
@@ -67,6 +65,7 @@ export interface DaemonStatus {
 	tts_cache_count: number;
 	tts_cache_bytes: number;
 	has_gemini_key: boolean;
+	gemini_key_source: string | null;
 }
 
 export interface SrsCardSnapshot {
@@ -100,8 +99,6 @@ export interface DesktopTtsResult {
 }
 
 export interface DesktopAiChatRequest {
-	provider: 'ollama' | 'gemini';
-	endpoint: string;
 	model: string;
 	system: string;
 	messages: { role: 'user' | 'assistant'; content: string }[];
@@ -117,9 +114,7 @@ const DEFAULT_API_ORIGIN =
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
 	apiOrigin: DEFAULT_API_ORIGIN,
 	apiBasePath: '/japanese',
-	aiMode: 'auto',
-	ollamaUrl: 'http://localhost:11434',
-	ollamaModel: 'qwen2.5:7b',
+	aiMode: 'gemini-direct',
 	geminiModel: 'gemini-3.8-flash'
 };
 
@@ -135,15 +130,14 @@ export function getBuildSupabaseEnv(): { url: string; key: string } {
 }
 
 export function loadDesktopSettings(): DesktopSettings {
-	const saved = readLocalJson<Partial<DesktopSettings>>(SETTINGS_KEY);
+	const saved = readLocalJson<Partial<DesktopSettings> & { aiMode?: string }>(SETTINGS_KEY);
 	if (!saved) return { ...DEFAULT_DESKTOP_SETTINGS };
+	const aiMode: DesktopAiMode = saved.aiMode === 'offline-only' ? 'offline-only' : 'gemini-direct';
 	return {
 		...DEFAULT_DESKTOP_SETTINGS,
-		...saved,
+		aiMode,
 		apiOrigin: (saved.apiOrigin || DEFAULT_API_ORIGIN).trim().replace(/\/+$/, ''),
 		apiBasePath: typeof saved.apiBasePath === 'string' ? saved.apiBasePath.trim().replace(/\/+$/, '') : '/japanese',
-		ollamaUrl: (saved.ollamaUrl || DEFAULT_DESKTOP_SETTINGS.ollamaUrl).trim().replace(/\/+$/, ''),
-		ollamaModel: (saved.ollamaModel || DEFAULT_DESKTOP_SETTINGS.ollamaModel).trim(),
 		geminiModel: (saved.geminiModel || DEFAULT_DESKTOP_SETTINGS.geminiModel).trim()
 	};
 }
@@ -251,9 +245,9 @@ export async function desktopAiChat(request: DesktopAiChatRequest): Promise<stri
 	return tauriInvoke<string>('desktop_ai_chat', { request });
 }
 
-export async function testOllamaConnection(endpoint: string): Promise<{ ok: boolean; models: string[]; error?: string }> {
-	if (!isDesktopApp()) return { ok: false, models: [], error: 'Desktop app required.' };
-	return tauriInvoke<{ ok: boolean; models: string[]; error?: string }>('test_ollama_connection', { endpoint });
+export async function testGeminiConnection(model: string): Promise<{ ok: boolean; model: string; message: string }> {
+	if (!isDesktopApp()) return { ok: false, model, message: 'Desktop app required.' };
+	return tauriInvoke<{ ok: boolean; model: string; message: string }>('test_gemini_connection', { model });
 }
 
 /**

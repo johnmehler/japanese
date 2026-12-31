@@ -20,9 +20,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tts_ai::{
-    check_ollama_connection, get_or_fetch_tts, has_gemini_key,
+    check_gemini_connection, gemini_key_source, get_or_fetch_tts, has_gemini_key,
     read_tts_cache_stats, run_desktop_ai_chat, save_gemini_key, DesktopAiChatRequest,
-    DesktopTtsResult, OllamaTestResult, TtsCacheStats,
+    DesktopTtsResult, GeminiTestResult, TtsCacheStats,
 };
 
 const APP_AUMID: &str = "com.nihongo.path";
@@ -48,6 +48,7 @@ struct DaemonStatusResponse {
     tts_cache_count: usize,
     tts_cache_bytes: u64,
     has_gemini_key: bool,
+    gemini_key_source: Option<String>,
 }
 
 impl AppState {
@@ -249,6 +250,7 @@ fn build_status_response(app: &AppHandle, state: &AppState) -> DaemonStatusRespo
         tts_cache_count: stats.count,
         tts_cache_bytes: stats.bytes,
         has_gemini_key: has_gemini_key(&state.data_dir),
+        gemini_key_source: gemini_key_source(&state.data_dir),
     }
 }
 
@@ -400,8 +402,11 @@ async fn desktop_ai_chat(
 }
 
 #[tauri::command]
-async fn test_ollama_connection(endpoint: String) -> OllamaTestResult {
-    check_ollama_connection(&endpoint).await
+async fn test_gemini_connection(
+    state: State<'_, AppState>,
+    model: String,
+) -> Result<GeminiTestResult, String> {
+    Ok(check_gemini_connection(&state.data_dir, &model).await)
 }
 
 fn spawn_background_daemon(app: AppHandle, data_dir: PathBuf, daemon: Arc<Mutex<DaemonInner>>) {
@@ -600,7 +605,7 @@ pub fn run() {
             clear_tts_cache,
             save_local_gemini_key,
             desktop_ai_chat,
-            test_ollama_connection,
+            test_gemini_connection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nihongo Path desktop application");

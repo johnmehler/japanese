@@ -21,15 +21,12 @@ function preserveTags(original: string, rewritten: string): string {
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
-async function runDesktopDirectOrLocalSpec(spec: BuiltPromptSpec, provider: 'ollama' | 'gemini'): Promise<string> {
+async function runDesktopGeminiSpec(spec: BuiltPromptSpec): Promise<string> {
 	const s = loadDesktopSettings();
-	const endpoint = provider === 'ollama' ? s.ollamaUrl : 'https://generativelanguage.googleapis.com';
-	const model = provider === 'ollama' ? s.ollamaModel : s.geminiModel;
+	const model = s.geminiModel || 'gemini-3.8-flash';
 
 	const callOnce = (system: string, messages: BuiltPromptSpec['messages'], temperature: number) =>
 		desktopAiChat({
-			provider,
-			endpoint,
 			model,
 			system,
 			messages,
@@ -85,61 +82,18 @@ async function callTutorEndpoint(
 	}
 
 	const settings = loadDesktopSettings();
-
 	if (settings.aiMode === 'offline-only') {
 		throw new Error('Offline-only mode enabled');
 	}
-
-	if (settings.aiMode === 'local-llm') {
-		const spec = buildSpec();
-		if (!spec) throw new Error('Invalid prompt spec');
-		const text = await runDesktopDirectOrLocalSpec(spec, 'ollama');
-		if (!signal?.aborted) onDelta(text);
-		return text;
+	if (!isOnline()) {
+		throw new Error('Device is offline');
 	}
 
-	if (settings.aiMode === 'gemini-direct') {
-		if (!isOnline()) throw new Error('Device is offline');
-		const spec = buildSpec();
-		if (!spec) throw new Error('Invalid prompt spec');
-		const text = await runDesktopDirectOrLocalSpec(spec, 'gemini');
-		if (!signal?.aborted) onDelta(text);
-		return text;
-	}
-
-	// 'vercel' or 'auto'
-	if (isOnline()) {
-		try {
-			return await streamPostText(resolveApiUrl(apiPath), payload, onDelta, signal);
-		} catch (err) {
-			if (signal?.aborted || settings.aiMode === 'vercel') throw err;
-			// 'auto': try local Ollama silently as a secondary backend if running
-			const spec = buildSpec();
-			if (spec) {
-				try {
-					const localText = await runDesktopDirectOrLocalSpec(spec, 'ollama');
-					if (localText.trim()) {
-						if (!signal?.aborted) onDelta(localText);
-						return localText;
-					}
-				} catch { /* fall through to built-in offline engine */ }
-			}
-			throw err;
-		}
-	}
-
-	// Offline in 'auto' mode: try local Ollama if running, else fall back immediately
 	const spec = buildSpec();
-	if (spec) {
-		try {
-			const localText = await runDesktopDirectOrLocalSpec(spec, 'ollama');
-			if (localText.trim()) {
-				if (!signal?.aborted) onDelta(localText);
-				return localText;
-			}
-		} catch { /* fall through */ }
-	}
-	throw new Error('Offline mode');
+	if (!spec) throw new Error('Invalid prompt spec');
+	const text = await runDesktopGeminiSpec(spec);
+	if (!signal?.aborted) onDelta(text);
+	return text;
 }
 
 export async function requestAdaptiveLessonPlan(payload: NextLessonRequest): Promise<AdaptiveLessonPlan> {
@@ -158,15 +112,15 @@ export async function requestAdaptiveLessonPlan(payload: NextLessonRequest): Pro
 		};
 	};
 
-	if (settings?.aiMode === 'offline-only') return fallback;
-
-	if (settings && (settings.aiMode === 'local-llm' || settings.aiMode === 'gemini-direct')) {
+	if (settings) {
+		if (settings.aiMode === 'offline-only' || !isOnline()) return fallback;
 		try {
-			const provider = settings.aiMode === 'local-llm' ? 'ollama' : 'gemini';
-			const text = await runDesktopDirectOrLocalSpec(
-				{ system: '', messages: [{ role: 'user', content: prompt }], temperature: 0.3, maxOutputTokens: 700 },
-				provider
-			);
+			const text = await runDesktopGeminiSpec({
+				system: '',
+				messages: [{ role: 'user', content: prompt }],
+				temperature: 0.3,
+				maxOutputTokens: 700
+			});
 			return parseAiPlan(text);
 		} catch {
 			return fallback;

@@ -6,8 +6,8 @@
 		clearSnoozeAndMute, clearTtsCache, getCoreOfflineAudioClips, getDaemonStatus, getTtsCacheStats,
 		isDesktopApp, listenDesktopEvent, loadDesktopSettings, pauseNudgesToday, playChimePreview,
 		prefetchOfflineAudioPack, saveDesktopSettings, saveLocalGeminiKey, scheduleDesktopSrsPush,
-		sendTestNudge, setAutostart, smoothOverdueBacklog, snoozeNudges, testOllamaConnection, updateDaemonConfig,
-		type ChimePreset, type DaemonConfig, type DaemonStatus, type DesktopAiMode, type DesktopSettings
+		sendTestNudge, setAutostart, smoothOverdueBacklog, snoozeNudges, testGeminiConnection, updateDaemonConfig,
+		type ChimePreset, type DaemonConfig, type DaemonStatus, type DesktopSettings
 	} from '$lib/desktop';
 
 	let desktop = $state(false);
@@ -21,9 +21,8 @@
 	let errorMsg = $state<string | null>(null);
 
 	let geminiKeyInput = $state('');
-	let ollamaTestMsg = $state<string | null>(null);
-	let ollamaModels = $state<string[]>([]);
-	let testingOllama = $state(false);
+	let testingGemini = $state(false);
+	let geminiTestRes = $state<{ ok: boolean; message: string } | null>(null);
 
 	let cachingPack = $state(false);
 	let cacheDone = $state(0);
@@ -35,14 +34,6 @@
 		{ id: 'temple_bell', title: 'Bronze Orin (おりん)', subtitle: 'Warm Japanese singing bowl with gentle acoustic shimmer', tones: 'D3 147 Hz → A3 220 Hz' },
 		{ id: 'warm_fifth', title: 'Low Wooden Fifth', subtitle: 'Sonorous baritone cello & marimba fifth bloom', tones: 'C3 131 Hz → G3 196 Hz' },
 		{ id: 'deep_gong', title: 'Deep Temple Resonance', subtitle: 'Grounding low-frequency meditative drone chord', tones: 'A2 110 Hz + E3 165 Hz' }
-	];
-
-	const AI_MODES: { id: DesktopAiMode; label: string; desc: string }[] = [
-		{ id: 'auto', label: 'Auto (Recommended)', desc: 'Calls Vercel /api/* when online; automatically uses Local Ollama or Built-in Offline Coach when offline.' },
-		{ id: 'vercel', label: 'Vercel Cloud API', desc: 'Always calls your Vercel deployment /japanese/api/*.' },
-		{ id: 'local-llm', label: 'Local AI (Ollama / LM Studio)', desc: '100% offline live Socratic tutor running on your PC — zero internet or Vercel needed.' },
-		{ id: 'gemini-direct', label: 'Direct Gemini API (BYOK)', desc: 'Calls Google Gemini directly from this desktop app using your own API key — bypasses Vercel.' },
-		{ id: 'offline-only', label: 'Built-in Offline Only', desc: 'Pure zero-network airplane mode using built-in Socratic checks, local planner & disk audio cache.' }
 	];
 
 	async function refresh() {
@@ -153,40 +144,51 @@
 
 	function persistFrontendSettings() {
 		saveDesktopSettings(settings);
-		notice = 'Desktop connection & AI preferences saved.';
+		notice = 'Gemini AI settings saved.';
 		errorMsg = null;
 	}
 
 	async function handleSaveGeminiKey() {
-		errorMsg = null; notice = null;
+		errorMsg = null; notice = null; geminiTestRes = null;
 		try {
-			const hasKey = await saveLocalGeminiKey(geminiKeyInput);
+			persistFrontendSettings();
+			const trimmed = geminiKeyInput.trim();
+			if (!trimmed) {
+				notice = `Gemini model saved (${settings.geminiModel}).`;
+				return;
+			}
+			const hasKey = await saveLocalGeminiKey(trimmed);
 			geminiKeyInput = '';
-			if (status) status = { ...status, has_gemini_key: hasKey };
-			notice = hasKey ? 'Gemini API key stored locally on this PC (never synced to cloud).' : 'Local Gemini API key removed.';
+			const s = await getDaemonStatus();
+			if (s) status = s;
+			notice = hasKey ? 'Local Gemini API key saved on this PC (never synced to cloud).' : 'Local Gemini API key removed.';
 		} catch (e) {
 			errorMsg = e instanceof Error ? e.message : 'Failed to save key.';
 		}
 	}
 
-	async function handleTestOllama() {
-		testingOllama = true; ollamaTestMsg = null; ollamaModels = [];
+	async function handleRemoveGeminiKey() {
+		errorMsg = null; notice = null; geminiTestRes = null;
 		try {
-			const res = await testOllamaConnection(settings.ollamaUrl);
-			if (res.ok) {
-				ollamaModels = res.models;
-				if (res.models.length && !res.models.includes(settings.ollamaModel)) {
-					settings = { ...settings, ollamaModel: res.models[0] };
-					saveDesktopSettings(settings);
-				}
-				ollamaTestMsg = res.models.length
-					? `Connected! Found ${res.models.length} local model(s).`
-					: 'Connected to local AI server (no models listed yet — pull one with `ollama pull qwen2.5:7b`).';
-			} else {
-				ollamaTestMsg = res.error || 'Could not connect to local AI server.';
-			}
+			await saveLocalGeminiKey('');
+			geminiKeyInput = '';
+			const s = await getDaemonStatus();
+			if (s) status = s;
+			notice = 'Local Gemini API key removed.';
+		} catch (e) {
+			errorMsg = e instanceof Error ? e.message : 'Failed to remove key.';
+		}
+	}
+
+	async function handleTestGemini() {
+		testingGemini = true; geminiTestRes = null; errorMsg = null;
+		try {
+			saveDesktopSettings(settings);
+			geminiTestRes = await testGeminiConnection(settings.geminiModel);
+		} catch (e) {
+			geminiTestRes = { ok: false, message: e instanceof Error ? e.message : 'Gemini test failed.' };
 		} finally {
-			testingOllama = false;
+			testingGemini = false;
 		}
 	}
 
@@ -419,60 +421,52 @@
 			</div>
 		</section>
 
-		<!-- 4. AI Backend & Offline / Zero-Vercel Mode -->
+		<!-- 4. AI Tutor — Local Gemini API Key -->
 		<section class="card panel">
-			<div>
-				<h2>AI Tutor Backend & Zero-Vercel / Offline Mode</h2>
-				<p class="panel-sub">By default, this app calls your Vercel <code>/api/*</code> when online and degrades smoothly offline. Switch to Local AI (Ollama) or Direct Gemini if you want live Socratic tutoring without Vercel or without internet.</p>
-			</div>
-
-			<div class="mode-list">
-				{#each AI_MODES as m}
-					<label class="mode-row" class:selected={settings.aiMode === m.id}>
-						<input type="radio" name="ai-mode" value={m.id} checked={settings.aiMode === m.id}
-							onchange={() => { settings = { ...settings, aiMode: m.id }; persistFrontendSettings(); }} />
-						<div><strong>{m.label}</strong><span class="rec-meta" style="display:block">{m.desc}</span></div>
-					</label>
-				{/each}
-			</div>
-
-			<div class="cols-2">
-				<div class="sub-box">
-					<span class="stat-label">Vercel Cloud API Origin</span>
-					<input type="url" class="text-in" bind:value={settings.apiOrigin} placeholder="https://japanese-orcin.vercel.app" />
-					<button type="button" class="btn btn-sm" onclick={persistFrontendSettings}>Save API Origin</button>
+			<div class="panel-head">
+				<div>
+					<h2>AI Tutor — Local Gemini API Key</h2>
+					<p class="panel-sub">Calls Google Gemini directly from this PC using your local API key — zero Vercel required. Stored only in AppData (or read from <code>GOOGLE_GENERATIVE_AI_API_KEY</code>) and never synced to cloud; falls back seamlessly to built-in offline coaches when offline.</p>
 				</div>
-
-				<div class="sub-box">
-					<span class="stat-label">Local AI Server (Ollama / LM Studio — 100% Offline)</span>
-					<input type="url" class="text-in" bind:value={settings.ollamaUrl} placeholder="http://localhost:11434" />
-					<div class="chip-row">
-						<input type="text" class="text-in" style="flex:1" bind:value={settings.ollamaModel} placeholder="qwen2.5:7b" />
-						<button type="button" class="btn btn-sm" onclick={handleTestOllama} disabled={testingOllama}>{testingOllama ? 'Testing…' : 'Test'}</button>
-						<button type="button" class="btn btn-primary btn-sm" onclick={persistFrontendSettings}>Save</button>
-					</div>
-					{#if ollamaModels.length}
-						<div class="chip-row">
-							{#each ollamaModels.slice(0, 6) as mdl}
-								<button type="button" class="chip" class:active={settings.ollamaModel === mdl} onclick={() => { settings = { ...settings, ollamaModel: mdl }; persistFrontendSettings(); }}>{mdl}</button>
-							{/each}
-						</div>
+				<span class="badge" class:badge-success={status.has_gemini_key && settings.aiMode !== 'offline-only'} class:badge-warn={!status.has_gemini_key || settings.aiMode === 'offline-only'}>
+					{#if settings.aiMode === 'offline-only'}
+						Offline-Only Mode
+					{:else if status.gemini_key_source === 'saved'}
+						Key Saved Locally ✓
+					{:else if status.gemini_key_source === 'env'}
+						Using Env Variable ✓
+					{:else}
+						No Key Set (Offline Fallback)
 					{/if}
-					{#if ollamaTestMsg}<p class="rec-meta">{ollamaTestMsg}</p>{/if}
-				</div>
+				</span>
 			</div>
 
 			<div class="sub-box">
-				<div class="panel-head">
-					<span class="stat-label">Direct Gemini API Key (Optional · Stored Locally Only · No Vercel Required)</span>
-					<span class="badge" class:badge-success={status.has_gemini_key}>{status.has_gemini_key ? 'Key Saved Locally ✓' : 'Not Set'}</span>
-				</div>
+				<span class="stat-label">Local Gemini API Key & Model</span>
 				<div class="chip-row">
-					<input type="password" class="text-in" style="flex:1" bind:value={geminiKeyInput} placeholder={status.has_gemini_key ? 'Enter new key to replace (or save empty to remove)' : 'AIza...'} />
-					<input type="text" class="text-in" style="width:185px" bind:value={settings.geminiModel} placeholder="gemini-3.8-flash" />
-					<button type="button" class="btn btn-sm" onclick={() => { persistFrontendSettings(); void handleSaveGeminiKey(); }}>Save Key</button>
+					<input type="password" class="text-in" style="flex:1;min-width:220px" bind:value={geminiKeyInput} placeholder={status.has_gemini_key ? 'Enter a new key to replace saved key' : 'AIza...'} />
+					<input type="text" class="text-in" style="width:190px" bind:value={settings.geminiModel} placeholder="gemini-3.8-flash" onchange={persistFrontendSettings} />
+					<button type="button" class="btn btn-primary btn-sm" onclick={handleSaveGeminiKey}>Save Key</button>
+					<button type="button" class="btn btn-sm" onclick={handleTestGemini} disabled={testingGemini || !status.has_gemini_key || !online}>
+						{testingGemini ? 'Testing…' : 'Test Key'}
+					</button>
+					{#if status.gemini_key_source === 'saved'}
+						<button type="button" class="btn btn-ghost btn-sm" onclick={handleRemoveGeminiKey}>Remove</button>
+					{/if}
 				</div>
+				{#if geminiTestRes}
+					<div class={geminiTestRes.ok ? 'msg-ok' : 'msg-err'}>{geminiTestRes.message}</div>
+				{/if}
 			</div>
+
+			<label class="toggle-row">
+				<input type="checkbox" checked={settings.aiMode === 'offline-only'}
+					onchange={(e) => { settings = { ...settings, aiMode: (e.target as HTMLInputElement).checked ? 'offline-only' : 'gemini-direct' }; persistFrontendSettings(); }} />
+				<span>
+					<strong>Offline-Only Mode (Airplane Mode)</strong>
+					<small>Disable all Gemini & TTS network calls and run purely on built-in offline tutors, conversations, and cached disk audio</small>
+				</span>
+			</label>
 		</section>
 	{/if}
 </section>
@@ -491,10 +485,6 @@
 	.sliders-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; padding-top: 0.25rem; }
 	.field-box { display: flex; flex-direction: column; gap: 0.32rem; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); }
 	.field-box select, .text-in { padding: 0.48rem 0.72rem; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); font-size: 0.86rem; }
-	.mode-list { display: flex; flex-direction: column; gap: 0.42rem; }
-	.mode-row { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); cursor: pointer; font-size: 0.88rem; }
-	.mode-row.selected { border-color: var(--primary); background: var(--primary-soft); }
-	.mode-row input { margin-top: 0.22rem; accent-color: var(--primary); }
 	.sub-box { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.85rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); }
 	@media (max-width: 780px) { .chime-grid, .controls-grid, .sliders-grid { grid-template-columns: 1fr; } }
 </style>
