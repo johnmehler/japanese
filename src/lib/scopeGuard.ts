@@ -69,7 +69,7 @@ export function containsPastTense(text: string): boolean {
 }
 
 const stripXmlTags = (t: string) =>
-	t.replace(/<(?:mistake|unit_check|skill_update|exam_grade|vocab_check)>[\s\S]*?<\/(?:mistake|unit_check|skill_update|exam_grade|vocab_check)>/g, '').trim();
+	t.replace(/<(?:mistake|unit_check|skill_update|exam_grade|vocab_check|conv_state)>[\s\S]*?<\/(?:mistake|unit_check|skill_update|exam_grade|vocab_check|conv_state)>/g, '').trim();
 
 function hasUnannotatedKanji(text: string, allowedKanji: string[]): boolean {
 	const allowed = new Set(allowedKanji);

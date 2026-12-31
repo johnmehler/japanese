@@ -18,13 +18,15 @@
 	let online = $state(true);
 
 	const navLinks = [
-		['/', 'Path'], ['/letters', 'Kana'], ['/vocab', 'Vocab'], ['/verbs', 'Verbs'],
-		['/kanji', 'Kanji'], ['/tutor', 'Tutor'], ['/exam', 'Exams'], ['/transcript', 'Transcript']
+		['/', 'Path'], ['/script', 'Script'], ['/vocab', 'Vocab'], ['/verbs', 'Verbs'],
+		['/tutor', 'Conversations'], ['/exam', 'Exams'], ['/transcript', 'Transcript']
 	] as const;
 
 	function isActive(href: string, pathname: string): boolean {
 		const rel = pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname;
-		return href === '/' ? rel === '/' : rel.startsWith(href);
+		if (href === '/') return rel === '/';
+		if (href === '/script') return rel.startsWith('/script') || rel.startsWith('/letters') || rel.startsWith('/kanji');
+		return rel.startsWith(href);
 	}
 
 	$effect(() => { if (typeof window !== 'undefined') bindCloudSync(supabase, user?.id ?? null); });

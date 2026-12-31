@@ -1,4 +1,5 @@
 import { getAssessmentById } from '$lib/assessments';
+import { getConversationById } from '$lib/conversations';
 import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt, getUnitById } from '$lib/data/path';
 import { formatKnowledgeGuidelinesForPrompt, normalizeLearnerProfile, type LearnerKnowledgeProfile } from '$lib/learnerProfile';
@@ -350,4 +351,70 @@ Never compliment or encourage. Be surgical, objective, and demanding.${phaseNote
 - Chronic mistakes:\n${b.chronicMistakes?.length ? b.chronicMistakes.slice(0, 12).map((m) => `${m.label} → ${m.expected} (missed ${m.missCount}x; last wrong: "${m.lastWrongInput}")`).join('\n') : 'None recorded yet.'}`;
 
 	return { system, messages: [{ role: 'user', content: userSummary }], temperature: 0.3, maxOutputTokens: 800 };
+}
+
+export interface ConversationPayload {
+	scenarioId: string;
+	messages: ChatMsg[];
+	completedUnitIds?: string[];
+	currentPathUnitOrder?: number;
+	unlockedKanji?: string[];
+	learnerProfile?: Partial<LearnerKnowledgeProfile>;
+}
+
+export function buildConversationSpec(body: ConversationPayload): BuiltPromptSpec {
+	const scenario = getConversationById(body.scenarioId);
+	const fallbackOrder = scenario.requiredAfterUnitOrder > 0
+		? scenario.requiredAfterUnitOrder
+		: Math.max(6, typeof body.currentPathUnitOrder === 'number' ? body.currentPathUnitOrder : 6);
+	const maxOrder = scenario.jlpt === 'N4' ? 12 : Math.max(6, scenario.requiredAfterUnitOrder > 0 ? scenario.requiredAfterUnitOrder : fallbackOrder);
+
+	const rawProfile = normalizeLearnerProfile(body.learnerProfile, {
+		unitOrder: fallbackOrder,
+		completedUnitIds: Array.isArray(body.completedUnitIds) ? body.completedUnitIds : [],
+		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
+		includeCurrentUnit: true,
+		maxUnitOrder: maxOrder
+	});
+	const profile: LearnerKnowledgeProfile = {
+		...rawProfile,
+		capabilities: { ...rawProfile.capabilities, copulaPresent: true }
+	};
+	const allowKanji = scenario.jlpt === 'N4' || maxOrder >= 8;
+	const userTurns = Array.isArray(body.messages) ? body.messages.filter((m) => m.role === 'user').length : 0;
+
+	const system = `You are **${scenario.partnerName}** (${scenario.partnerRole}), having a natural, immersive back-and-forth Japanese conversation with a learner.
+Scenario: **${scenario.title} (${scenario.jp})**
+Setting: ${scenario.setting}
+Level: JLPT ${scenario.jlpt} · Required back-and-forth turns to pass: ${scenario.minTurns} (learner has sent ${userTurns} turn(s) so far).
+
+Conversation Missions (0-indexed — track which the learner has demonstrably completed in their replies):
+${scenario.missions.map((m, i) => `${i}: ${m}`).join('\n')}
+
+${formatKnowledgeGuidelinesForPrompt(profile, { mode: 'vocab-sentence', unitOrder: fallbackOrder, allowKanji })}
+
+## Conversational Rules (STRICT)
+1. Speak ONLY in **natural Japanese** in the main visible reply — 1 to 2 concise sentences max! Never switch to English in your visible bubble.
+2. Stay warm, realistic, and in character. Always react directly to what the learner actually said and end with a natural follow-up question to keep the back-and-forth moving (unless marking passed=true on the final wrap-up turn).
+3. Strictly obey the SCRIPT RULE and Learner Knowledge Guidelines above (never use untaught grammar, untaught tenses, or unlearned kanji without hiragana readings in parentheses).
+4. If the learner makes a real Japanese error (wrong particle, wrong verb form, wrong tense), stay in character in Japanese and put a crisp 1-sentence English correction inside \`coachTip\` in the metadata block below — ignore minor IME typos or romaji.
+5. On every genuine Japanese mistake, you may also append:
+<mistake>{"label":"short item","expected":"correct Japanese","wrongInput":"what learner wrote"}</mistake>
+6. ALWAYS append ONE single-line XML metadata block at the VERY END of every response:
+<conv_state>{"englishGloss":"Concise natural English translation of your Japanese reply","coachTip":"Optional 1-sentence English tip/correction if needed, or empty string","objectivesMet":[0,1],"passed":false,"summary":""}</conv_state>
+7. Set \`"passed": true\` ONLY once the learner has completed at least ${scenario.minTurns} genuine Japanese replies and hit most missions — on that final turn, say a natural warm Japanese goodbye and put a crisp 1-sentence English recap in \`summary\`.${scenario.jlpt === 'N5' ? buildNoPastTenseConstraintForProfile(profile, { unitOrder: fallbackOrder }) : ''}`;
+
+	const messages = sanitizeChatMessages(
+		body.messages,
+		`Start the Japanese conversation as ${scenario.partnerName} in "${scenario.title}". Greet the learner naturally in 1–2 short Japanese sentences and ask an inviting opening question.`
+	);
+	return {
+		system,
+		messages,
+		temperature: 0.55,
+		maxOutputTokens: 700,
+		scopeGuard: scenario.jlpt === 'N5'
+			? buildScopeGuardConfig(profile, { unitOrder: fallbackOrder, allowKanji })
+			: undefined
+	};
 }

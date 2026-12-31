@@ -2,369 +2,496 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { page } from '$app/stores';
-	import { CURRICULUM, LEVEL_LABELS, getStageById, renderAsciiSkillMap, type MasteryLevel } from '$lib/data/curriculum';
-	import {
-		OFFLINE_SOCRATIC_BANK, createDefaultState, exportCompactStateBlock, extractSkillUpdates,
-		loadSocraticState, parseCompactStateBlock, saveSocraticState, touchStudyStreak, type SocraticState, type TutorMessage
-	} from '$lib/socratic';
+	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
+	import {
+		FREE_CONVERSATIONS, N4_MANDATORY_CONVERSATIONS, N5_MANDATORY_CONVERSATIONS,
+		createDefaultConversationState, extractConversationMeta, getConversationById,
+		getNextDueMandatoryConversation, isConversationUnlocked, loadConversationState,
+		saveConversationState, type ConversationMessage, type ConversationScenario, type ConversationState
+	} from '$lib/conversations';
+	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
+	import { loadMasteryMap, loadMistakeLog, logMistake, type MasteryMap } from '$lib/masteryStore';
 	import { createDefaultPathProgress, getUnlockedKanjiSet, loadPathProgress, type PathProgress } from '$lib/pathStore';
-	import { loadMasteryMap, type MasteryMap } from '$lib/masteryStore';
-	import { SKILL_CAPABILITIES, computeLearnerKnowledgeProfile, type SkillCapabilityId } from '$lib/learnerProfile';
-	import { streamSocraticTutor } from '$lib/tutorClient';
-	import { stripStreamingTags } from '$lib/utils';
+	import { loadSocraticState } from '$lib/socratic';
+	import { streamConversationTurn } from '$lib/tutorClient';
+	import { extractMistakesAndTag, stripStreamingTags } from '$lib/utils';
 	import KanaInput from '$lib/components/KanaInput.svelte';
-	import ChatFeed from '$lib/components/ChatFeed.svelte';
+	import SocraticGrammarCoach from '$lib/components/SocraticGrammarCoach.svelte';
 	import type { InputMode } from '$lib/kanaIme';
 
-	let tutorState = $state<SocraticState>(createDefaultState());
+	let tutorTab = $state<'conversations' | 'grammar'>('conversations');
+	let convState = $state<ConversationState>(createDefaultConversationState());
 	let pathProg = $state<PathProgress>(createDefaultPathProgress());
 	let masteryMap = $state<MasteryMap>({});
+	let activeScenarioId = $state<string>(N5_MANDATORY_CONVERSATIONS[0].id);
+
 	let input = $state('');
+	let imeMode = $state<InputMode>('hiragana');
+	let inputEl = $state<KanaInput | null>(null);
+	let chatScrollEl = $state<HTMLDivElement | null>(null);
 	let isStreaming = $state(false);
 	let streamingText = $state('');
-	let errorBanner = $state<string | null>(null);
-	let offlineMode = $state(false);
-	let offlineIndex = $state(0);
-	let offlineAttempts = $state(0);
-	let showResumeModal = $state(false);
-	let resumeDraft = $state('');
-	let copiedAscii = $state(false);
-	let chatContainer = $state<HTMLDivElement | null>(null);
-	let imeMode = $state<InputMode>('en');
-	let textareaEl = $state<KanaInput | null>(null);
+	let offlineActive = $state(false);
+	let showStarters = $state(false);
+	let revealedGloss = $state<Record<string, boolean>>({});
 	let streamAbort: AbortController | null = null;
-	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
-	onDestroy(() => { streamAbort?.abort(); if (copiedTimer) clearTimeout(copiedTimer); });
+	onDestroy(() => { streamAbort?.abort(); });
 
-	let activeStage = $derived(getStageById(tutorState.activeStageId));
-	let messages = $derived(tutorState.sessions[activeStage.id] ?? []);
-	let asciiMap = $derived(renderAsciiSkillMap(activeStage, tutorState.levels, tutorState.currentSubskillId, tutorState.targetLevel));
-	let learnerProfile = $derived(computeLearnerKnowledgeProfile(pathProg, masteryMap, { overrides: tutorState.knowledgeOverrides }));
-	let hasManualOverrides = $derived(Object.keys(tutorState.knowledgeOverrides ?? {}).length > 0);
-	let knownCapCount = $derived(SKILL_CAPABILITIES.filter((c) => learnerProfile.capabilities[c.id]).length);
+	let activeScenario = $derived(getConversationById(activeScenarioId));
+	let messages = $derived(convState.threads[activeScenario.id] ?? []);
+	let userTurnCount = $derived(messages.filter((m) => m.role === 'user').length);
+	let metObjectives = $derived(new Set(convState.objectivesByScenario[activeScenario.id] ?? []));
+	let completion = $derived(convState.completed[activeScenario.id] ?? null);
+	let dueMandatory = $derived(getNextDueMandatoryConversation(pathProg, convState));
+	let n5CompletedCount = $derived(N5_MANDATORY_CONVERSATIONS.filter((c) => Boolean(convState.completed[c.id])).length);
 
-	onMount(() => {
-		const loaded = loadSocraticState();
+	function loadAll() {
+		convState = loadConversationState();
 		pathProg = loadPathProgress();
 		masteryMap = loadMasteryMap();
-		const urlStage = $page.url.searchParams.get('stage');
-		const urlPrompt = $page.url.searchParams.get('prompt');
-		let stageChanged = false;
-		if (urlStage && CURRICULUM.some((s) => s.id === urlStage) && loaded.activeStageId !== urlStage) {
-			loaded.activeStageId = urlStage;
-			stageChanged = true;
+	}
+
+	onMount(() => {
+		loadAll();
+		const qConv = $page.url.searchParams.get('conv');
+		const qStage = $page.url.searchParams.get('stage');
+		const qPrompt = $page.url.searchParams.get('prompt');
+
+		if (qStage || qPrompt) {
+			tutorTab = 'grammar';
+		} else if (qConv) {
+			tutorTab = 'conversations';
+			activeScenarioId = getConversationById(qConv).id;
+		} else {
+			tutorTab = 'conversations';
+			const due = getNextDueMandatoryConversation(pathProg, convState);
+			if (due) activeScenarioId = due.id;
+			else {
+				const curUnit = pathProg.currentUnitIndex + 1;
+				activeScenarioId = curUnit < 6 ? FREE_CONVERSATIONS[0].id : N5_MANDATORY_CONVERSATIONS[0].id;
+			}
 		}
-		tutorState = loaded;
-		if (stageChanged) saveSocraticState(tutorState);
 
-		if (urlPrompt?.trim()) sendUserMessage(urlPrompt.trim());
-		else if (!(tutorState.sessions[tutorState.activeStageId] ?? []).length) startStageDiagnostic();
-		else scrollToBottom();
+		if (tutorTab === 'conversations' && !(convState.threads[activeScenarioId] ?? []).length) {
+			void runPartnerTurn(activeScenarioId, []);
+		} else {
+			void scrollToBottom();
+		}
 
-		const onSync = () => { if (!isStreaming) { tutorState = loadSocraticState(); pathProg = loadPathProgress(); masteryMap = loadMasteryMap(); } };
+		const onSync = () => { if (!isStreaming) loadAll(); };
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 		return () => window.removeEventListener(SYNC_UPDATED_EVENT, onSync);
 	});
 
-	async function scrollToBottom() { await tick(); if (chatContainer) chatContainer.scrollTop = chatContainer.scrollHeight; }
-	function persist(next: SocraticState) { tutorState = next; saveSocraticState(next); }
-	function appendMessage(stageId: string, msg: TutorMessage) {
-		persist(touchStudyStreak({ ...tutorState, sessions: { ...tutorState.sessions, [stageId]: [...(tutorState.sessions[stageId] ?? []), msg] } }));
-		scrollToBottom();
+	async function scrollToBottom() {
+		await tick();
+		if (chatScrollEl) chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
 	}
 
-	function abortReset() { streamAbort?.abort(); isStreaming = false; streamingText = ''; errorBanner = null; offlineIndex = 0; offlineAttempts = 0; }
-
-	function selectStage(stageId: string) {
-		abortReset();
-		persist({ ...tutorState, activeStageId: stageId, currentSubskillId: null });
-		if (!(tutorState.sessions[stageId] ?? []).length) startStageDiagnostic(); else scrollToBottom();
+	function persist(next: ConversationState) {
+		convState = next;
+		saveConversationState(next);
 	}
 
-	function resetCurrentStageSession() {
-		abortReset();
-		persist({ ...tutorState, currentSubskillId: null, sessions: { ...tutorState.sessions, [activeStage.id]: [] } });
-		startStageDiagnostic();
-	}
-
-	function toggleKnowledgeOverride(capId: SkillCapabilityId) {
-		persist({ ...tutorState, knowledgeOverrides: { ...(tutorState.knowledgeOverrides ?? {}), [capId]: !learnerProfile.capabilities[capId] } });
-	}
-
-	function handleOfflineTurn(userText?: string) {
-		const bank = OFFLINE_SOCRATIC_BANK[activeStage.id] ?? OFFLINE_SOCRATIC_BANK['particles-syntax'];
-		const cur = bank[offlineIndex % bank.length];
-		const post = (content: string, levelChanges?: TutorMessage['levelChanges']) =>
-			appendMessage(activeStage.id, { id: crypto.randomUUID(), role: 'assistant', timestamp: Date.now(), content, levelChanges });
-
-		if (!userText) {
-			post(`Offline Socratic Mode active for **${activeStage.title} (${activeStage.japaneseTitle})**.\n\nI'll ask you a short sequence of diagnostic questions — one at a time — to test your reasoning.\n\n${cur.question}`);
-			persist({ ...tutorState, currentSubskillId: cur.subskillId });
-			return;
-		}
-		if (userText.toLowerCase().trim() === 'just tell me') {
-			offlineAttempts = 0; offlineIndex = (offlineIndex + 1) % bank.length;
-			const nxt = bank[offlineIndex];
-			post(`${cur.explanation}\n\nLet's test the next concept:\n\n${nxt.question}`);
-			persist({ ...tutorState, currentSubskillId: nxt.subskillId });
-			return;
-		}
-		if (cur.acceptPatterns.some((re) => re.test(userText))) {
-			const oldLevel = (tutorState.levels[cur.subskillId] ?? 0) as MasteryLevel;
-			const newLevel = Math.min(5, oldLevel + 1) as MasteryLevel;
-			offlineAttempts = 0; offlineIndex = (offlineIndex + 1) % bank.length;
-			const nxt = bank[offlineIndex];
-			const levels = { ...tutorState.levels, [cur.subskillId]: newLevel };
-			persist({ ...tutorState, levels, currentSubskillId: nxt.subskillId });
-			post(`Exact. ${cur.explanation}\n\n\`\`\`\n${renderAsciiSkillMap(activeStage, levels, nxt.subskillId, tutorState.targetLevel)}\n\`\`\`\n\nNext question:\n\n${nxt.question}`, [{ subskillId: cur.subskillId, oldLevel, newLevel }]);
-		} else if (++offlineAttempts >= 2) {
-			offlineAttempts = 0;
-			post(`${cur.explanation}\n\nNow re-test this in your own words: why does that distinction matter in Japanese?`);
+	function selectScenario(sc: ConversationScenario) {
+		streamAbort?.abort();
+		isStreaming = false;
+		streamingText = '';
+		offlineActive = false;
+		showStarters = false;
+		activeScenarioId = sc.id;
+		if (!(convState.threads[sc.id] ?? []).length) {
+			void runPartnerTurn(sc.id, []);
 		} else {
-			post(`Not quite. ${cur.probeOnWrong}`);
+			void scrollToBottom();
 		}
 	}
 
-	async function startStageDiagnostic() { if (offlineMode) handleOfflineTurn(); else await runTutorTurn([]); }
+	function restartScenario() {
+		streamAbort?.abort();
+		isStreaming = false;
+		streamingText = '';
+		offlineActive = false;
+		const nextThreads = { ...convState.threads, [activeScenario.id]: [] };
+		const nextObj = { ...convState.objectivesByScenario, [activeScenario.id]: [] };
+		persist({ ...convState, threads: nextThreads, objectivesByScenario: nextObj });
+		void runPartnerTurn(activeScenario.id, []);
+	}
 
-	async function sendUserMessage(rawText?: string) {
-		const text = (rawText ?? input).trim();
+	async function sendReply(override?: string) {
+		const text = (override ?? input).trim();
 		if (!text || isStreaming) return;
-		input = ''; errorBanner = null;
-		const lower = text.toLowerCase();
-		const pushUser = () => { const m: TutorMessage = { id: crypto.randomUUID(), role: 'user', content: text, timestamp: Date.now() }; appendMessage(activeStage.id, m); return m; };
-		const pushBot = (stageId: string, content: string) => appendMessage(stageId, { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() });
-
-		if (lower === 'show progress') { pushUser(); pushBot(activeStage.id, `\`\`\`\n${asciiMap}\n\`\`\`\n\nTarget mastery is ${tutorState.targetLevel}/5. Ready to continue with your current focus, or would you like to switch subskills?`); return; }
-		if (lower === 'save state') { pushUser(); pushBot(activeStage.id, `Copy this compact state block to resume later with \`resume from:\`:\n\n\`\`\`\n${exportCompactStateBlock(tutorState, activeStage)}\n\`\`\``); return; }
-		if (lower.startsWith('resume from:')) {
-			pushUser();
-			const parsed = parseCompactStateBlock(text, tutorState);
-			if (parsed) {
-				persist(parsed.state);
-				const st = getStageById(parsed.stageId);
-				pushBot(st.id, `State restored for **${st.title}**.\n\n\`\`\`\n${renderAsciiSkillMap(st, parsed.state.levels, parsed.state.currentSubskillId, parsed.state.targetLevel)}\n\`\`\`\n\nReady to pick up where we left off?`);
-			} else pushBot(activeStage.id, 'Could not parse a saved state block. Make sure it includes `stage:` and `levels:` lines from `save state`.');
-			return;
-		}
-		if (lower === 'harder' || lower === 'easier') persist({ ...tutorState, difficulty: lower });
-
-		const userMsg = pushUser();
-		const nextHistory = [...messages.slice(0, -1), userMsg];
-		if (offlineMode) handleOfflineTurn(text);
-		else await runTutorTurn(nextHistory);
+		input = '';
+		showStarters = false;
+		const userMsg: ConversationMessage = {
+			id: crypto.randomUUID(),
+			role: 'user',
+			content: text,
+			timestamp: Date.now()
+		};
+		const nextHistory = [...messages, userMsg];
+		persist({
+			...convState,
+			threads: { ...convState.threads, [activeScenario.id]: nextHistory }
+		});
+		await scrollToBottom();
+		await runPartnerTurn(activeScenario.id, nextHistory);
 	}
 
-	async function runTutorTurn(history: TutorMessage[]) {
+	async function runPartnerTurn(scenarioId: string, history: ConversationMessage[]) {
 		streamAbort?.abort();
 		const ctrl = new AbortController();
 		streamAbort = ctrl;
-		const targetStageId = activeStage.id;
-		isStreaming = true; streamingText = ''; errorBanner = null;
+		isStreaming = true;
+		streamingText = '';
 
 		try {
-			pathProg = loadPathProgress();
-			masteryMap = loadMasteryMap();
-			const freshProfile = computeLearnerKnowledgeProfile(pathProg, masteryMap, { overrides: tutorState.knowledgeOverrides });
-			const fullRaw = await streamSocraticTutor({
-				messages: history.map((m) => ({ role: m.role, content: m.content })),
-				stageId: targetStageId, levels: tutorState.levels, currentSubskillId: tutorState.currentSubskillId,
-				targetLevel: tutorState.targetLevel, difficulty: tutorState.difficulty, notes: tutorState.notes,
-				completedUnitIds: freshProfile.completedUnitIds, currentPathUnitOrder: freshProfile.currentUnitOrder,
-				unlockedKanji: [...getUnlockedKanjiSet(pathProg)], learnerProfile: freshProfile
-			}, (full) => { streamingText = stripStreamingTags(full, ['skill_update']); void scrollToBottom(); }, ctrl.signal);
+			const sc = getConversationById(scenarioId);
+			const freshPath = loadPathProgress();
+			const freshMastery = loadMasteryMap();
+			pathProg = freshPath;
+			masteryMap = freshMastery;
 
-			if (ctrl.signal.aborted || activeStage.id !== targetStageId) return;
-			const { cleanText, updates, focusSubskillId, note } = extractSkillUpdates(fullRaw);
-			const levelChanges: NonNullable<TutorMessage['levelChanges']> = [];
-			const nextLevels = { ...tutorState.levels };
-			for (const u of updates) {
-				const oldLevel = (nextLevels[u.subskillId] ?? 0) as MasteryLevel;
-				if (oldLevel !== u.level) { levelChanges.push({ subskillId: u.subskillId, oldLevel, newLevel: u.level }); nextLevels[u.subskillId] = u.level; }
+			const targetOrder = sc.requiredAfterUnitOrder > 0 ? sc.requiredAfterUnitOrder : Math.max(6, freshPath.currentUnitIndex + 1);
+			const profile = computeLearnerKnowledgeProfile(freshPath, freshMastery, {
+				includeUnitOrder: sc.jlpt === 'N4' ? 12 : targetOrder,
+				maxUnitOrder: sc.jlpt === 'N4' ? 12 : targetOrder,
+				overrides: loadSocraticState().knowledgeOverrides
+			});
+
+			const { text: raw, offline } = await streamConversationTurn(
+				{
+					scenarioId,
+					messages: history.map((m) => ({ role: m.role, content: m.content })),
+					completedUnitIds: profile.completedUnitIds,
+					currentPathUnitOrder: profile.currentUnitOrder,
+					unlockedKanji: [...getUnlockedKanjiSet(freshPath)],
+					learnerProfile: profile
+				},
+				(full) => {
+					streamingText = stripStreamingTags(full, ['conv_state', 'mistake']);
+					void scrollToBottom();
+				},
+				ctrl.signal
+			);
+
+			if (ctrl.signal.aborted || activeScenarioId !== scenarioId) return;
+			offlineActive = offline;
+
+			const { clean: withoutMistakes, mistakes } = extractMistakesAndTag<Record<string, unknown>>(raw, 'unused_tag_noop');
+			for (const m of mistakes) {
+				logMistake(loadMistakeLog(), {
+					key: `conv:${m.label.toLowerCase()}`,
+					label: m.label,
+					expected: m.expected,
+					category: 'concept',
+					wrongInput: m.wrongInput
+				});
 			}
+
+			const { cleanJp, meta } = extractConversationMeta(withoutMistakes);
+			const replyText = cleanJp || 'はい、わかりました！ もう少し おしえて ください。';
+			const botMsg: ConversationMessage = {
+				id: crypto.randomUUID(),
+				role: 'assistant',
+				content: replyText,
+				englishGloss: meta?.englishGloss?.trim() || undefined,
+				coachTip: meta?.coachTip?.trim() || undefined,
+				timestamp: Date.now()
+			};
+
+			const prevMet = convState.objectivesByScenario[scenarioId] ?? [];
+			const nextMet = Array.isArray(meta?.objectivesMet)
+				? [...new Set([...prevMet, ...meta.objectivesMet.filter((n) => typeof n === 'number' && n >= 0 && n < sc.missions.length)])]
+				: prevMet;
+
+			const nextHistory = [...history, botMsg];
+			const nextUserTurns = nextHistory.filter((m) => m.role === 'user').length;
+			const didPass = Boolean(meta?.passed) || (nextUserTurns >= sc.minTurns + 1 && nextMet.length >= Math.max(2, sc.missions.length - 1));
+
+			const nextCompleted = { ...convState.completed };
+			if (didPass && !nextCompleted[scenarioId]) {
+				nextCompleted[scenarioId] = {
+					completedAt: Date.now(),
+					turns: nextUserTurns,
+					summary: meta?.summary?.trim() || `Completed ${nextUserTurns} natural Japanese turns in ${sc.title}.`,
+					objectivesMet: nextMet
+				};
+			}
+
 			persist({
-				...tutorState, levels: nextLevels, currentSubskillId: focusSubskillId ?? tutorState.currentSubskillId,
-				notes: note ? [...tutorState.notes.filter((n) => n !== note), note].slice(-8) : tutorState.notes
+				...convState,
+				completed: nextCompleted,
+				threads: { ...convState.threads, [scenarioId]: nextHistory },
+				objectivesByScenario: { ...convState.objectivesByScenario, [scenarioId]: nextMet }
 			});
-			appendMessage(targetStageId, {
-				id: crypto.randomUUID(), role: 'assistant', timestamp: Date.now(),
-				content: cleanText || 'Let’s continue. What is your reasoning?',
-				levelChanges: levelChanges.length ? levelChanges : undefined
-			});
-		} catch (err) {
-			if (ctrl.signal.aborted) return;
-			errorBanner = `Live AI Tutor unavailable (${err instanceof Error ? err.message : 'network error'}). Switched to Offline Socratic Mode so you can keep practicing.`;
-			offlineMode = true;
-			handleOfflineTurn(undefined);
+
+			if (convState.autoSpeak) speakJapanese(replyText);
 		} finally {
-			if (streamAbort === ctrl) { isStreaming = false; streamingText = ''; await tick(); textareaEl?.focus(); }
+			if (streamAbort === ctrl) {
+				isStreaming = false;
+				streamingText = '';
+				await scrollToBottom();
+				await tick();
+				inputEl?.focus();
+			}
 		}
 	}
 
-	async function copyAsciiMap() {
-		try {
-			await navigator.clipboard.writeText(asciiMap);
-			copiedAscii = true;
-			if (copiedTimer) clearTimeout(copiedTimer);
-			copiedTimer = setTimeout(() => { copiedAscii = false; copiedTimer = null; }, 1500);
-		} catch { /* ignore */ }
+	function toggleGloss(id: string) {
+		revealedGloss = { ...revealedGloss, [id]: !revealedGloss[id] };
 	}
 
-	function applyResumeModal() {
-		if (!resumeDraft.trim()) return;
-		const payload = resumeDraft.trim().toLowerCase().startsWith('resume from:') ? resumeDraft.trim() : `resume from:\n${resumeDraft.trim()}`;
-		showResumeModal = false; resumeDraft = '';
-		sendUserMessage(payload);
+	function scenarioStatus(sc: ConversationScenario): 'done' | 'due' | 'open' | 'locked' {
+		if (convState.completed[sc.id]) return 'done';
+		if (sc.kind === 'free') return 'open';
+		if (isConversationUnlocked(sc, pathProg)) return 'due';
+		return 'locked';
 	}
 </script>
 
-<div class="tutor-layout">
-	<section class="chat-panel card">
-		<header class="chat-header">
-			<div class="chip-row">
-				<label for="stage-select" class="sr-only">Curriculum Stage</label>
-				<select id="stage-select" class="stage-select" value={activeStage.id} onchange={(e) => selectStage((e.target as HTMLSelectElement).value)} disabled={isStreaming}>
-					{#each CURRICULUM as stage}
-						<option value={stage.id}>Stage {stage.number}: {stage.title} ({stage.japaneseTitle})</option>
-					{/each}
-				</select>
-				<span class="badge" class:badge-success={!offlineMode} class:badge-primary={offlineMode}>{offlineMode ? 'Offline Drill' : 'Live AI Socratic'}</span>
-			</div>
-			<div class="head-actions">
-				<div class="seg-toggle" role="group" aria-label="Target Mastery">
-					{#each [4, 5] as const as lvl}
-						<button type="button" class:active={tutorState.targetLevel === lvl} onclick={() => persist({ ...tutorState, targetLevel: lvl })}>{lvl === 4 ? 'Target 4/5' : 'Full 5/5'}</button>
-					{/each}
+<svelte:head><title>Conversations · 日本語</title></svelte:head>
+
+<header class="page-head" style="margin-bottom:0.9rem">
+	<div>
+		<h1>Japanese Conversations <span class="sub-jp">実践会話</span></h1>
+		<p class="page-desc">Real back-and-forth Japanese dialogue scoped strictly to what you’ve learned. Mandatory conversations unlock every 2 units on your Fluency Path.</p>
+	</div>
+	<div class="seg-toggle" role="tablist" aria-label="Tutor Mode">
+		<button type="button" role="tab" aria-selected={tutorTab === 'conversations'} class:active={tutorTab === 'conversations'} onclick={() => { tutorTab = 'conversations'; if (!messages.length) void runPartnerTurn(activeScenario.id, []); }}>
+			Conversations ({n5CompletedCount}/{N5_MANDATORY_CONVERSATIONS.length} N5)
+		</button>
+		<button type="button" role="tab" aria-selected={tutorTab === 'grammar'} class:active={tutorTab === 'grammar'} onclick={() => (tutorTab = 'grammar')}>
+			Grammar Coach
+		</button>
+	</div>
+</header>
+
+{#if tutorTab === 'grammar'}
+	<SocraticGrammarCoach />
+{:else}
+	{#if dueMandatory && dueMandatory.id !== activeScenario.id}
+		<div class="panel card accent-banner" style="padding:0.85rem 1.05rem;margin-bottom:0.95rem">
+			<div class="panel-head">
+				<div>
+					<span class="badge badge-primary">MANDATORY PATH CONVERSATION DUE</span>
+					<strong style="margin-left:0.45rem">{dueMandatory.title}</strong>
+					<span class="rec-meta" style="margin-left:0.4rem">({dueMandatory.blocksUnitOrder ? `Required before Unit ${dueMandatory.blocksUnitOrder}` : 'Required for N5 completion'})</span>
 				</div>
-				{#if offlineMode}<button type="button" class="btn btn-sm" onclick={() => { offlineMode = false; errorBanner = null; }}>Retry Live AI</button>{/if}
-				<button type="button" class="btn btn-sm" onclick={resetCurrentStageSession} disabled={isStreaming}>Restart Stage</button>
+				<button type="button" class="btn btn-primary btn-sm" onclick={() => selectScenario(dueMandatory!)}>Open Required Chat →</button>
 			</div>
-		</header>
-
-		{#if errorBanner}<div class="notice-banner" role="status">{errorBanner}</div>{/if}
-
-		<ChatFeed bind:container={chatContainer} {messages} {isStreaming} {streamingText} codeBlocks thinkingText="Formulating next Socratic question…" />
-
-		<div class="command-bar" aria-label="Socratic Tutor Commands">
-			<span class="rec-meta" style="font-weight:600">Commands:</span>
-			{#each ['show progress', 'harder', 'easier', 'just tell me', 'save state'] as cmd}
-				<button type="button" class="cmd-pill mono" onclick={() => sendUserMessage(cmd)} disabled={isStreaming}>{cmd}</button>
-			{/each}
-			<button type="button" class="cmd-pill mono" onclick={() => (showResumeModal = true)} disabled={isStreaming}>resume from:</button>
 		</div>
+	{/if}
 
-		<form class="chat-composer" onsubmit={(e) => { e.preventDefault(); sendUserMessage(); }}>
-			<KanaInput bind:this={textareaEl} bind:value={input} bind:mode={imeMode} multiline rows={2} onsubmit={() => sendUserMessage()}
-				placeholder="Reason through your answer in English or Japanese (Enter to send, Shift+Enter for newline)…" disabled={isStreaming} />
-			<button type="submit" class="btn btn-primary" disabled={isStreaming || !input.trim()}>Send</button>
-		</form>
-	</section>
-
-	<aside class="sidebar">
-		<div class="card side-card">
-			<div class="panel-head">
-				<h3>ASCII Skill Map</h3>
-				<button type="button" class="btn btn-ghost btn-xs" onclick={copyAsciiMap}>{copiedAscii ? 'Copied ✓' : 'Copy'}</button>
-			</div>
-			<pre class="ascii-box mono" style="font-size:0.64rem">{asciiMap}</pre>
-			<p class="rec-meta mono" style="font-size:0.66rem">0 unaware · 1 heard · 2 follow · 3 w/ help · 4 independent · 5 teach</p>
-		</div>
-
-		<div class="card side-card">
-			<div class="panel-head">
-				<h3>Stage {activeStage.number} Subskills</h3>
-				<span class="badge badge-indigo">{activeStage.jlpt}</span>
-			</div>
-			<div class="record-table">
-				{#each activeStage.subskills as sub}
-					{@const lvl = (tutorState.levels[sub.id] ?? 0) as MasteryLevel}
-					{@const isFocus = tutorState.currentSubskillId === sub.id}
-					<button type="button" class="sub-item" class:focus={isFocus} onclick={() => persist({ ...tutorState, currentSubskillId: sub.id })}>
-						<div class="panel-head" style="font-size:0.82rem"><strong>{sub.shortName}</strong><span class="mono rec-meta">{lvl}/5</span></div>
-						<div class="progress-bar mini"><div class="progress-fill" style={`width: ${(lvl / 5) * 100}%`}></div></div>
-						<span class="rec-meta">{isFocus ? '← current focus' : LEVEL_LABELS[lvl]}</span>
+	<div class="conv-layout">
+		<!-- Main Back-and-Forth Dialogue Pane -->
+		<section class="conv-panel card">
+			<header class="conv-header">
+				<div>
+					<div class="chip-row" style="margin-bottom:0.2rem">
+						<span class="badge" class:badge-primary={activeScenario.kind === 'mandatory' && activeScenario.jlpt === 'N5'} class:badge-indigo={activeScenario.jlpt === 'N4'}>
+							{activeScenario.kind === 'mandatory' ? `${activeScenario.jlpt} Mandatory` : 'Free Practice'}
+						</span>
+						<span class="badge" class:badge-success={!offlineActive} class:badge-warn={offlineActive}>
+							{offlineActive ? 'Offline Dialogue' : 'Live Japanese Partner'}
+						</span>
+						<span class="mono rec-meta">Turns: {userTurnCount}/{activeScenario.minTurns}</span>
+					</div>
+					<h2 class="conv-title">{activeScenario.partnerName} · {activeScenario.title} <span class="sub-jp">{activeScenario.jp}</span></h2>
+					<p class="rec-meta">{activeScenario.setting}</p>
+				</div>
+				<div class="head-actions">
+					<button type="button" class="btn btn-ghost btn-xs" class:btn-primary={convState.autoSpeak}
+						onclick={() => persist({ ...convState, autoSpeak: !convState.autoSpeak })}>
+						{convState.autoSpeak ? '🔊 Auto-Audio On' : '🔇 Auto-Audio Off'}
 					</button>
+					<button type="button" class="btn btn-ghost btn-xs" class:btn-primary={convState.showGlossDefault}
+						onclick={() => persist({ ...convState, showGlossDefault: !convState.showGlossDefault })}>
+						{convState.showGlossDefault ? 'English: Shown' : 'English: Tap to Peek'}
+					</button>
+					<button type="button" class="btn btn-sm" onclick={restartScenario} disabled={isStreaming}>Restart</button>
+				</div>
+			</header>
+
+			<!-- Mission Objectives Strip -->
+			<div class="missions-bar">
+				<span class="stat-label" style="margin-right:0.2rem">Goals:</span>
+				{#each activeScenario.missions as mission, idx}
+					<span class="mission-pill" class:met={metObjectives.has(idx)}>
+						<span class="mono">{metObjectives.has(idx) ? '✓' : '○'}</span>
+						<span>{mission}</span>
+					</span>
 				{/each}
 			</div>
-			{#if activeStage.recommendedDrill}
-				<a href={`${base}${activeStage.recommendedDrill}`} class="btn btn-sm" style="width:100%">Open Companion Practice Lab →</a>
-			{/if}
-		</div>
 
-		<div class="card side-card">
-			<div class="panel-head">
-				<h3>Tutor Knowledge Guidelines</h3>
-				<div class="chip-row">
-					<span class="badge badge-indigo">Unit {learnerProfile.currentUnitOrder}</span>
-					{#if hasManualOverrides}<button type="button" class="btn btn-ghost btn-xs" onclick={() => persist({ ...tutorState, knowledgeOverrides: {} })}>Reset</button>{/if}
-				</div>
-			</div>
-			<p class="rec-meta">{knownCapCount}/{SKILL_CAPABILITIES.length} skills active · synced from your Path. Click any skill to tell the tutor what you do or don’t know yet.</p>
-			{#if learnerProfile.needsPastTenseCatchUp}
-				<a href={`${base}/?catchup=past`} class="catchup-link">Polite past tense moved to Units 6–7 — take the 2-min catch-up on Path →</a>
-			{/if}
-			<div class="cap-grid">
-				{#each SKILL_CAPABILITIES as cap (cap.id)}
-					{@const known = learnerProfile.capabilities[cap.id]}
-					<button type="button" class="cap-pill" class:known class:overridden={tutorState.knowledgeOverrides?.[cap.id] !== undefined}
-						onclick={() => toggleKnowledgeOverride(cap.id)} title={`${known ? 'KNOWN (tutor may quiz)' : 'NOT LEARNED YET (off-limits)'} — ${cap.example}. Click to toggle.`}>
-						<span class="cap-mark" aria-hidden="true">{known ? '✓' : '✗'}</span>
-						<span class="cap-label">{cap.shortLabel}</span>
-						<span class="rec-meta mono">U{cap.unitOrder}</span>
-					</button>
+			<!-- Live Back-and-Forth Message Stream -->
+			<div class="chat-stream" bind:this={chatScrollEl}>
+				{#each messages as msg (msg.id)}
+					<article class="msg" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
+						<div class="msg-meta">
+							<span>{msg.role === 'assistant' ? activeScenario.partnerName : 'You'}</span>
+							{#if msg.role === 'assistant'}
+								<button type="button" class="speak-pill" onclick={() => speakJapanese(msg.content)} title="Listen to Japanese">🔊 Listen</button>
+								{#if msg.englishGloss}
+									<button type="button" class="speak-pill" onclick={() => toggleGloss(msg.id)}>
+										{convState.showGlossDefault || revealedGloss[msg.id] ? 'Hide English' : 'English'}
+									</button>
+								{/if}
+							{/if}
+						</div>
+						<div class="msg-bubble conv-bubble">
+							<p class="msg-line" class:jp-display={msg.role === 'assistant'}>{msg.content}</p>
+							{#if msg.role === 'assistant' && msg.englishGloss && (convState.showGlossDefault || revealedGloss[msg.id])}
+								<p class="gloss-line">{msg.englishGloss}</p>
+							{/if}
+						</div>
+						{#if msg.coachTip}
+							<div class="coach-tip"><strong>Coach tip:</strong> {msg.coachTip}</div>
+						{/if}
+					</article>
 				{/each}
-			</div>
-		</div>
 
-		{#if tutorState.notes.length}
+				{#if isStreaming}
+					<article class="msg assistant">
+						<div class="msg-meta"><span>{activeScenario.partnerName}</span><span>typing…</span></div>
+						<div class="msg-bubble conv-bubble">
+							<p class="msg-line jp-display">{streamingText || '…'}</p>
+						</div>
+					</article>
+				{/if}
+			</div>
+
+			{#if completion}
+				<div class="fb-banner ok" style="margin:0.75rem 1rem 0;border-radius:var(--radius-sm)">
+					<div>
+						<span class="badge badge-success">Conversation Milestone Complete ✓</span>
+						<p style="margin-top:0.25rem;font-size:0.86rem">
+							{completion.summary}
+							{#if activeScenario.blocksUnitOrder}
+								<strong> Unit {activeScenario.blocksUnitOrder} is now unlocked on your Path!</strong>
+							{/if}
+						</p>
+					</div>
+					<a href={`${base}/`} class="btn btn-primary btn-sm">Back to Path →</a>
+				</div>
+			{/if}
+
+			{#if showStarters}
+				<div class="starter-drawer">
+					<span class="rec-meta" style="font-weight:600">Useful patterns you can adapt:</span>
+					<div class="chip-row">
+						{#each activeScenario.starterPhrases as ph}
+							<button type="button" class="starter-chip" onclick={() => { input = ph; showStarters = false; inputEl?.focus(); }}>{ph}</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
+			<form class="chat-composer" onsubmit={(e) => { e.preventDefault(); void sendReply(); }}>
+				<KanaInput
+					bind:this={inputEl}
+					bind:value={input}
+					bind:mode={imeMode}
+					multiline
+					rows={2}
+					onsubmit={() => void sendReply()}
+					placeholder={`Reply to ${activeScenario.partnerName} in Japanese (Hiragana IME active — Enter to send)…`}
+					disabled={isStreaming}
+				/>
+				<div class="head-actions">
+					<button type="button" class="btn btn-ghost btn-sm" onclick={() => (showStarters = !showStarters)}>
+						{showStarters ? 'Hide Nudge' : 'Need a nudge?'}
+					</button>
+					<button type="submit" class="btn btn-primary" disabled={isStreaming || !input.trim()}>Send</button>
+				</div>
+			</form>
+		</section>
+
+		<!-- Scenario Sidebar -->
+		<aside class="conv-sidebar">
 			<div class="card side-card">
-				<h3>Misconception Notes</h3>
-				<ul class="notes-list">{#each tutorState.notes as note}<li>{note}</li>{/each}</ul>
+				<div class="panel-head">
+					<h3>Mandatory N5 Path Chats</h3>
+					<span class="badge badge-primary mono">{n5CompletedCount}/{N5_MANDATORY_CONVERSATIONS.length}</span>
+				</div>
+				<p class="rec-meta">Required back-and-forth conversations spaced every 2 units from Unit 6 onward.</p>
+				<div class="sc-list">
+					{#each N5_MANDATORY_CONVERSATIONS as sc (sc.id)}
+						{@const st = scenarioStatus(sc)}
+						<button type="button" class="sc-item" class:selected={activeScenario.id === sc.id} class:done={st === 'done'} class:due={st === 'due'} onclick={() => selectScenario(sc)}>
+							<div class="panel-head">
+								<strong>{sc.order}. {sc.title}</strong>
+								<span class="badge" class:badge-success={st === 'done'} class:badge-primary={st === 'due'}>
+									{st === 'done' ? 'Done ✓' : st === 'due' ? 'DUE' : `After U${sc.requiredAfterUnitOrder}`}
+								</span>
+							</div>
+							<span class="rec-meta">{sc.partnerName} · {sc.jp}</span>
+						</button>
+					{/each}
+				</div>
 			</div>
-		{/if}
-	</aside>
-</div>
 
-{#if showResumeModal}
-	<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Resume saved state">
-		<div class="modal card">
-			<h3>Resume from Saved State</h3>
-			<p class="panel-sub">Paste a compact state block generated by <code>save state</code> to restore your mastery levels and focus subskill.</p>
-			<textarea bind:value={resumeDraft} rows="7" class="mono modal-textarea" placeholder="=== SOCRATIC STATE ===&#10;stage: particles-syntax&#10;levels: copula-politeness=3, wa-vs-ga=2..."></textarea>
-			<div class="modal-actions">
-				<button type="button" class="btn" onclick={() => (showResumeModal = false)}>Cancel</button>
-				<button type="button" class="btn btn-primary" onclick={applyResumeModal}>Restore & Continue</button>
+			<div class="card side-card">
+				<div class="panel-head">
+					<h3>Stage 2 · JLPT N4 Chats</h3>
+					<span class="badge badge-indigo">N4</span>
+				</div>
+				<div class="sc-list">
+					{#each N4_MANDATORY_CONVERSATIONS as sc (sc.id)}
+						{@const st = scenarioStatus(sc)}
+						<button type="button" class="sc-item" class:selected={activeScenario.id === sc.id} class:done={st === 'done'} onclick={() => selectScenario(sc)}>
+							<div class="panel-head">
+								<strong>{sc.title}</strong>
+								<span class="badge" class:badge-success={st === 'done'} class:badge-indigo={st !== 'done'}>
+									{st === 'done' ? 'Done ✓' : 'N4'}
+								</span>
+							</div>
+							<span class="rec-meta">{sc.partnerName} · {sc.jp}</span>
+						</button>
+					{/each}
+				</div>
 			</div>
-		</div>
+
+			<div class="card side-card">
+				<h3>Open Free-Talk Scenarios</h3>
+				<p class="rec-meta">Chat anytime — automatically stays inside your current learned grammar & script.</p>
+				<div class="sc-list">
+					{#each FREE_CONVERSATIONS as sc (sc.id)}
+						<button type="button" class="sc-item" class:selected={activeScenario.id === sc.id} onclick={() => selectScenario(sc)}>
+							<strong>{sc.title}</strong>
+							<span class="rec-meta">{sc.partnerName} · {sc.jp}</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+		</aside>
 	</div>
 {/if}
 
 <style>
-	.tutor-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.9fr); gap: 1.15rem; align-items: start; }
-	.chat-panel { display: flex; flex-direction: column; height: calc(100vh - 7.5rem); min-height: 540px; overflow: hidden; }
-	.chat-header { padding: 0.8rem 1rem; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap; }
-	.stage-select { padding: 0.4rem 0.68rem; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface-alt); color: var(--text); font-size: 0.84rem; font-weight: 600; max-width: 100%; }
-	.notice-banner { padding: 0.55rem 1rem; font-size: 0.8rem; background: var(--warn-soft); color: var(--warn); border-bottom: 1px solid var(--border); }
-	.command-bar { padding: 0.48rem 1rem; border-top: 1px solid var(--border); background: var(--surface-alt); display: flex; align-items: center; gap: 0.36rem; flex-wrap: wrap; }
-	.cmd-pill { padding: 0.2rem 0.56rem; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-secondary); font-size: 0.72rem; }
-	.cmd-pill:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
-	.sidebar { display: flex; flex-direction: column; gap: 0.95rem; }
-	.side-card { padding: 1rem; display: flex; flex-direction: column; gap: 0.65rem; }
-	.side-card h3 { font-size: 0.9rem; font-weight: 700; }
-	.sub-item { text-align: left; padding: 0.58rem 0.68rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; gap: 0.28rem; }
-	.sub-item.focus { border-color: var(--primary); background: var(--primary-soft); }
-	.catchup-link { display: block; padding: 0.46rem 0.65rem; border-radius: var(--radius-sm); background: var(--primary-soft); border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border)); color: var(--primary); font-size: 0.76rem; font-weight: 600; }
-	.cap-grid { display: flex; flex-direction: column; gap: 0.32rem; }
-	.cap-pill { display: flex; align-items: center; gap: 0.45rem; text-align: left; padding: 0.36rem 0.55rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); color: var(--text-muted); font-size: 0.75rem; }
-	.cap-pill:hover { border-color: var(--border-strong); color: var(--text); }
-	.cap-pill.known { background: color-mix(in srgb, var(--success) 10%, var(--surface)); border-color: color-mix(in srgb, var(--success) 35%, var(--border)); color: var(--text); }
-	.cap-pill.overridden { border-style: dashed; }
-	.cap-mark { width: 1rem; text-align: center; font-weight: 700; flex-shrink: 0; }
-	.cap-pill.known .cap-mark { color: var(--success); }
-	.cap-label { flex: 1; min-width: 0; line-height: 1.25; }
-	.notes-list { padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; color: var(--text-secondary); }
-	.modal-textarea { width: 100%; padding: 0.72rem; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); font-size: 0.78rem; }
-	@media (max-width: 960px) { .tutor-layout { grid-template-columns: 1fr; } .chat-panel { height: 74vh; } }
+	.conv-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.9fr); gap: 1.15rem; align-items: start; }
+	.conv-panel { display: flex; flex-direction: column; height: calc(100vh - 11.5rem); min-height: 540px; overflow: hidden; }
+	.conv-header { padding: 0.85rem 1.05rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8rem; flex-wrap: wrap; }
+	.conv-title { font-size: 1.08rem; }
+	.missions-bar { padding: 0.55rem 1.05rem; background: var(--surface-alt); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 0.38rem; flex-wrap: wrap; }
+	.mission-pill { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.18rem 0.56rem; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 0.72rem; color: var(--text-secondary); }
+	.mission-pill.met { border-color: var(--success); background: var(--success-soft); color: var(--success); font-weight: 600; }
+	.conv-bubble { gap: 0.3rem; }
+	.gloss-line { font-size: 0.82rem; color: var(--text-secondary); padding-top: 0.28rem; border-top: 1px dashed var(--border-strong); }
+	.coach-tip { font-size: 0.78rem; padding: 0.36rem 0.65rem; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); border-left: 3px solid var(--warn); color: var(--text); max-width: 92%; }
+	.starter-drawer { padding: 0.6rem 1rem; border-top: 1px solid var(--border); background: var(--surface-alt); display: flex; flex-direction: column; gap: 0.4rem; }
+	.starter-chip { border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); padding: 0.26rem 0.62rem; border-radius: 999px; font-size: 0.82rem; }
+	.starter-chip:hover { border-color: var(--primary); color: var(--primary); }
+	.conv-sidebar { display: flex; flex-direction: column; gap: 0.9rem; }
+	.side-card { padding: 0.95rem 1rem; display: flex; flex-direction: column; gap: 0.55rem; }
+	.side-card h3 { font-size: 0.92rem; font-weight: 700; }
+	.sc-list { display: flex; flex-direction: column; gap: 0.4rem; }
+	.sc-item { text-align: left; padding: 0.58rem 0.72rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; gap: 0.16rem; font-size: 0.84rem; }
+	.sc-item:hover { border-color: var(--primary); }
+	.sc-item.selected { border-color: var(--primary); background: var(--primary-soft); }
+	.sc-item.done { border-left: 3px solid var(--success); }
+	.sc-item.due:not(.selected) { border-color: color-mix(in srgb, var(--primary) 65%, var(--border)); }
+	@media (max-width: 960px) { .conv-layout { grid-template-columns: 1fr; } .conv-panel { height: 74vh; } }
 </style>

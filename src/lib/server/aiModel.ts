@@ -7,7 +7,7 @@ import { buildScopeRewriteInstruction, detectScopeViolations, type ScopeGuardCon
 const GATEWAY_MODEL = 'google/gemini-2.5-flash-lite';
 const GATEWAY_FALLBACKS = ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'];
 const DIRECT_MODEL = 'gemini-3.8-flash';
-const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update)>[\s\S]*?<\/\1>/g;
+const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update|conv_state)>[\s\S]*?<\/\1>/g;
 
 export type ChatMsg = { role: 'user' | 'assistant'; content: string };
 

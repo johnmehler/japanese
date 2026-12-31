@@ -17,6 +17,10 @@
 	import { getKana } from '$lib/data/kana';
 	import { getN5VocabForPathUnit, n4Vocab, n5Vocab } from '$lib/data/vocab';
 	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
+	import {
+		N5_MANDATORY_CONVERSATIONS, createDefaultConversationState, getBlockingConversationForUnit,
+		getNextDueMandatoryConversation, isConversationUnlocked, loadConversationState, type ConversationState
+	} from '$lib/conversations';
 	import { createDefaultState, loadSocraticState, type SocraticState } from '$lib/socratic';
 	import { buildFullRoadmap } from '$lib/roadmap';
 	import { getVocabHoldHref, isUnitHeldByVocab } from '$lib/vocabPacing';
@@ -41,6 +45,7 @@
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
 	let socraticState = $state<SocraticState>(createDefaultState());
+	let convState = $state<ConversationState>(createDefaultConversationState());
 	let mounted = $state(false);
 	let screen = $state<Screen>('home');
 	let activeTrack = $state<'N5' | 'N4'>('N5');
@@ -117,19 +122,21 @@
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
 	let dueAssessment = $derived(getNextDueAssessment(progress, transcript));
-	let roadmap = $derived(buildFullRoadmap(progress, mastery, transcript, socraticState));
+	let roadmap = $derived(buildFullRoadmap(progress, mastery, transcript, socraticState, convState));
 	let vocabPacing = $derived(roadmap.n5VocabPacing);
 	let blockingVocab = $derived(vocabPacing.isBlockedForCurrent ? vocabPacing.earliestUnmastered : null);
+	let dueConversation = $derived(getNextDueMandatoryConversation(progress, convState));
+	let blockingConversation = $derived(getBlockingConversationForUnit(currentUnit.order, progress, convState));
 	let notesModalUnit = $derived(notesModalUnitId ? getUnitById(notesModalUnitId) : null);
 
 	onMount(() => {
 		const loadAll = () => {
 			progress = loadPathProgress(); mastery = loadMasteryMap();
 			mistakeLog = loadMistakeLog(); transcript = loadTranscript();
-			socraticState = loadSocraticState();
+			socraticState = loadSocraticState(); convState = loadConversationState();
 		};
 		loadAll(); mounted = true;
-		if (buildFullRoadmap(progress, mastery, transcript, socraticState).n5ReadyForN4) activeTrack = 'N4';
+		if (buildFullRoadmap(progress, mastery, transcript, socraticState, convState).n5ReadyForN4) activeTrack = 'N4';
 		const onSync = () => { if (screen === 'home') loadAll(); };
 		window.addEventListener(SYNC_UPDATED_EVENT, onSync);
 
@@ -206,6 +213,10 @@
 
 	async function startAdaptiveNextLesson() {
 		if (planningLesson) return;
+		if (blockingConversation && (progress.unitMastery[currentUnit.id] ?? 0) < 4) {
+			void goto(`${base}/tutor?conv=${blockingConversation.id}`);
+			return;
+		}
 		if (blockingVocab && (progress.unitMastery[currentUnit.id] ?? 0) < 4) {
 			void goto(`${base}${getVocabHoldHref(blockingVocab, 'n5')}`);
 			return;
@@ -232,9 +243,16 @@
 	}
 
 	function startGuidedSession(unit: PathUnit = currentUnit, testOut = false) {
-		if ((progress.unitMastery[unit.id] ?? 0) < 4 && isUnitHeldByVocab(vocabPacing, unit.order) && vocabPacing.earliestUnmastered) {
-			void goto(`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`);
-			return;
+		if ((progress.unitMastery[unit.id] ?? 0) < 4) {
+			const convBlock = getBlockingConversationForUnit(unit.order, progress, convState);
+			if (convBlock) {
+				void goto(`${base}/tutor?conv=${convBlock.id}`);
+				return;
+			}
+			if (isUnitHeldByVocab(vocabPacing, unit.order) && vocabPacing.earliestUnmastered) {
+				void goto(`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`);
+				return;
+			}
 		}
 		initSession(unit, testOut, null);
 		if (testOut) { void enterSocraticPhase(); return; }
@@ -273,7 +291,10 @@
 		if (!drillQueue.length) {
 			currentItem = null;
 			if (screen === 'reviews') {
-				if (blockingVocab && (progress.unitMastery[sessionUnit.id] ?? 0) < 4 && isUnitHeldByVocab(vocabPacing, sessionUnit.order)) {
+				if (
+					(progress.unitMastery[sessionUnit.id] ?? 0) < 4 &&
+					(Boolean(getBlockingConversationForUnit(sessionUnit.order, progress, convState)) || isUnitHeldByVocab(vocabPacing, sessionUnit.order))
+				) {
 					screen = 'home';
 				} else {
 					screen = 'preview';
@@ -457,11 +478,26 @@
 		</section>
 	{/if}
 
+	{#if dueConversation && !blockingConversation}
+		<section class="panel card accent-banner">
+			<div class="panel-head">
+				<div>
+					<span class="badge badge-primary">MANDATORY CONVERSATION DUE</span>
+					<h2 style="margin-top:0.25rem">{dueConversation.title} <span class="sub-jp">{dueConversation.jp}</span></h2>
+					<p class="panel-sub">{dueConversation.summary}</p>
+				</div>
+				<a href={`${base}/tutor?conv=${dueConversation.id}`} class="btn btn-primary btn-xl">Start Conversation →</a>
+			</div>
+		</section>
+	{/if}
+
 	<!-- Compact Daily Command Strip -->
-	<section class="panel card next-hero" class:accent-banner={Boolean(blockingVocab)}>
+	<section class="panel card next-hero" class:accent-banner={Boolean(blockingConversation || blockingVocab)}>
 		<div class="panel-head">
 			<div class="chip-row">
-				{#if blockingVocab}
+				{#if blockingConversation}
+					<span class="badge badge-primary">MANDATORY CONVERSATION · REQUIRED BEFORE UNIT {currentUnit.order}</span>
+				{:else if blockingVocab}
 					<span class="badge badge-primary">VOCAB PACING HOLD · MAX {vocabPacing.maxLeadUnits} UNITS AHEAD</span>
 				{:else}
 					<span class="badge badge-primary">UP NEXT · UNIT {currentUnit.order} OF {FLUENCY_PATH.length}</span>
@@ -478,7 +514,27 @@
 			</div>
 		</div>
 
-		{#if blockingVocab}
+		{#if blockingConversation}
+			<div class="hero-main-row">
+				<div class="hero-text">
+					<h1 class="jp-serif" style="font-size:1.48rem">{blockingConversation.title} <span class="sub-jp">{blockingConversation.jp}</span></h1>
+					<p class="page-desc" style="margin:0.15rem 0 0">
+						Complete a <strong>{blockingConversation.minTurns}-turn Japanese back-and-forth conversation</strong> with <strong>{blockingConversation.partnerName}</strong> to put your Unit {blockingConversation.requiredAfterUnitOrder} Japanese to work and unlock <strong>Unit {currentUnit.order}</strong>.
+					</p>
+				</div>
+				<div class="head-actions">
+					<a href={`${base}/tutor?conv=${blockingConversation.id}`} class="btn btn-primary btn-lg">Start Conversation ({blockingConversation.partnerName}) →</a>
+					{#if dueItems.length}
+						<button type="button" class="btn btn-sm" onclick={startDueReviewsOnly}>Review {dueItems.length} Due Cards</button>
+					{/if}
+				</div>
+			</div>
+			<div class="chip-row">
+				{#each blockingConversation.missions as m}
+					<span class="badge">○ {m}</span>
+				{/each}
+			</div>
+		{:else if blockingVocab}
 			<div class="hero-main-row">
 				<div class="hero-text">
 					<h1 class="jp-serif" style="font-size:1.48rem">Catch Up Unit {blockingVocab.pathUnit} Vocab Before Unit {currentUnit.order}</h1>
@@ -570,7 +626,7 @@
 	<div class="page-head" style="margin-bottom:0.75rem">
 		<div>
 			<h2 class="jp-serif" style="font-size:1.38rem">Multi-Lane Fluency Roadmap <span class="sub-jp">N5 → N4 進路マップ</span></h2>
-			<p class="panel-sub">Track every skill area in parallel — see exactly what to do next in Kana, Grammar, Vocab, Kanji, and Exams for JLPT N5, then advance into JLPT N4.</p>
+			<p class="panel-sub">Track every skill area in parallel — Script (Kana + Kanji), Grammar, Vocab, Mandatory Conversations, and Checkpoints for JLPT N5, then advance into JLPT N4.</p>
 		</div>
 		<div class="seg-toggle" role="group" aria-label="Path Layout">
 			<button type="button" class:active={pathView === 'roadmap'} onclick={() => (pathView = 'roadmap')}>Multi-Lane Map</button>
@@ -592,21 +648,24 @@
 				{@const lvl = progress.unitMastery[unit.id] ?? 0}
 				{@const isCurrent = idx === progress.currentUnitIndex}
 				{@const isMastered = lvl >= 4}
-				{@const vocabHeld = !isMastered && isUnitHeldByVocab(vocabPacing, unit.order)}
-				{@const isLocked = (idx > progress.currentUnitIndex && !isMastered) || vocabHeld}
+				{@const convBlock = !isMastered ? getBlockingConversationForUnit(unit.order, progress, convState) : null}
+				{@const vocabHeld = !isMastered && !convBlock && isUnitHeldByVocab(vocabPacing, unit.order)}
+				{@const isLocked = (idx > progress.currentUnitIndex && !isMastered) || Boolean(convBlock) || vocabHeld}
 				{@const unstudied = isMastered ? unit.items.filter((i) => !progress.srsCards[i.id]).length : 0}
 				{@const chVocab = unit.order >= 6 ? getN5VocabForPathUnit(unit.order) : []}
 				{@const chKnown = chVocab.filter((v) => getRecord(mastery, `vocab:${v.id}`).status === 'known').length}
 				{@const cp = SYLLABUS_ASSESSMENTS.find((a) => a.unlockAfterUnitOrder === unit.order)}
+				{@const convAfter = N5_MANDATORY_CONVERSATIONS.find((c) => c.requiredAfterUnitOrder === unit.order)}
 
-				<article class="panel card unit-card" class:current={isCurrent && !vocabHeld} class:mastered={isMastered} class:locked={isLocked}>
+				<article class="panel card unit-card" class:current={isCurrent && !vocabHeld && !convBlock} class:mastered={isMastered} class:locked={isLocked}>
 					<div class="panel-head">
 						<div class="unit-left">
-							<span class="status-dot mono">{isMastered ? '✓' : vocabHeld ? '!' : isCurrent ? '●' : unit.order}</span>
+							<span class="status-dot mono">{isMastered ? '✓' : convBlock || vocabHeld ? '!' : isCurrent ? '●' : unit.order}</span>
 							<div>
 								<div class="chip-row" style="margin-bottom:0.2rem">
 									<span class="rec-meta">{unit.stageLabel}</span>
 									{#if isMastered}<span class="badge badge-success">{lvl}/5 Mastered</span>{#if unstudied}<span class="badge badge-primary">+{unstudied} new items</span>{/if}
+									{:else if convBlock}<span class="badge badge-primary">Conversation Hold · Finish "{convBlock.title}"</span>
 									{:else if vocabHeld && vocabPacing.earliestUnmastered}<span class="badge badge-warn">Vocab Hold · Finish U{vocabPacing.earliestUnmastered.pathUnit} ({vocabPacing.earliestUnmastered.pct}% / {vocabPacing.thresholdPct}%)</span>
 									{:else if isCurrent}<span class="badge badge-primary">Current Focus</span>{/if}
 								</div>
@@ -622,7 +681,8 @@
 							<button type="button" class="btn btn-ghost btn-sm" onclick={() => toggleUnitNotes(unit.id)}>{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}</button>
 							{#if unit.order >= 7 && unit.order <= 10 && !isLocked}<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">Verb Lab →</a>{/if}
 							{#if chVocab.length && !isLocked}<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">Vocab Lists →</a>{/if}
-							{#if vocabHeld && vocabPacing.earliestUnmastered}<a href={`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`} class="btn btn-primary btn-sm">Finish U{vocabPacing.earliestUnmastered.pathUnit} Vocab →</a>
+							{#if convBlock}<a href={`${base}/tutor?conv=${convBlock.id}`} class="btn btn-primary btn-sm">Start Chat →</a>
+							{:else if vocabHeld && vocabPacing.earliestUnmastered}<a href={`${base}${getVocabHoldHref(vocabPacing.earliestUnmastered, 'n5')}`} class="btn btn-primary btn-sm">Finish U{vocabPacing.earliestUnmastered.pathUnit} Vocab →</a>
 							{:else if isCurrent}<button type="button" class="btn btn-primary btn-sm" onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>Study →</button>
 							{:else if isMastered}<button type="button" class="btn btn-sm" class:btn-primary={unstudied > 0} onclick={() => startGuidedSession(unit, false)} disabled={planningLesson}>{unstudied ? 'Drill New →' : 'Review'}</button>
 							{:else}<button type="button" class="btn btn-ghost btn-sm" onclick={() => startGuidedSession(unit, true)} disabled={planningLesson}>Test Out</button>{/if}
@@ -632,6 +692,28 @@
 						<div style="padding-top:0.75rem;border-top:1px solid var(--border)"><LessonList lessons={unit.lessons} compact /></div>
 					{/if}
 				</article>
+
+				{#if convAfter}
+					{@const cUnlocked = isConversationUnlocked(convAfter, progress)}
+					{@const cDone = Boolean(convState.completed[convAfter.id])}
+					<article class="rec-row card cp-card" class:cp-due={cUnlocked && !cDone} class:cp-passed={cDone} class:locked={!cUnlocked && !cDone}>
+						<div class="unit-left">
+							<span class="status-dot mono">{cDone ? '✓' : '話'}</span>
+							<div>
+								<div class="chip-row">
+									<span class="badge badge-warn">MANDATORY CONVERSATION</span>
+									{#if cDone}<span class="badge badge-success">Completed ✓</span>
+									{:else if cUnlocked}<span class="badge badge-primary">Required Now</span>
+									{:else}<span class="rec-meta">{convAfter.minTurns} turns · after Unit {convAfter.requiredAfterUnitOrder}</span>{/if}
+								</div>
+								<strong style="font-size:0.98rem">{convAfter.title} ({convAfter.partnerName}) <span class="sub-jp">{convAfter.jp}</span></strong>
+							</div>
+						</div>
+						<a href={`${base}/tutor?conv=${convAfter.id}`} class="btn btn-sm" class:btn-primary={cUnlocked && !cDone}>
+							{cDone ? 'Chat Again' : cUnlocked ? 'Start Conversation →' : 'Preview'}
+						</a>
+					</article>
+				{/if}
 
 				{#if cp}
 					{@const cpUnlocked = isAssessmentUnlocked(cp, progress, transcript)}
@@ -811,7 +893,9 @@
 					<div><span class="badge badge-success">Unit {sessionUnit.order} Mastered ({checkPassed.mastery}/5)</span><p style="margin-top:0.3rem">{checkPassed.summary}</p></div>
 					<div class="head-actions">
 						<button type="button" class="btn" onclick={exitToHome}>Back to Path</button>
-						{#if blockingVocab}
+						{#if blockingConversation}
+							<a href={`${base}/tutor?conv=${blockingConversation.id}`} class="btn btn-primary">Start Required Chat: {blockingConversation.title} →</a>
+						{:else if blockingVocab}
 							<a href={`${base}${getVocabHoldHref(blockingVocab, 'n5')}`} class="btn btn-primary">Catch Up Unit {blockingVocab.pathUnit} Vocab →</a>
 						{:else if sessionUnit.order < FLUENCY_PATH.length}
 							<button type="button" class="btn btn-primary" onclick={startAdaptiveNextLesson} disabled={planningLesson}>{planningLesson ? 'Preparing…' : 'Next Lesson →'}</button>

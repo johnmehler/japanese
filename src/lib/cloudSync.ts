@@ -15,7 +15,8 @@ const FIXED_STORES: Record<string, string> = {
 	mastery: 'nihongo:mastery:v1',
 	mistakes: 'nihongo:mistakes:v1',
 	transcript: 'nihongo:transcript:v1',
-	socratic: 'nihongo:socratic:v1'
+	socratic: 'nihongo:socratic:v1',
+	conversations: 'nihongo:conversations:v1'
 };
 
 export const srsPrefixToStoreKey = (prefix: string) => `srs_${prefix.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -69,6 +70,7 @@ function hasData(storeKey: string, payload: unknown): boolean {
 	}
 	if (storeKey === 'transcript') return Array.isArray(o.attempts) && o.attempts.length > 0;
 	if (storeKey === 'socratic') return Object.keys((o.levels as object) ?? {}).length > 0 || Object.keys((o.sessions as object) ?? {}).length > 0;
+	if (storeKey === 'conversations') return Object.keys((o.completed as object) ?? {}).length > 0 || Object.keys((o.threads as object) ?? {}).length > 0;
 	return Object.keys(o).length > 0;
 }
 
@@ -159,6 +161,18 @@ function mergePayloads(storeKey: string, localVal: unknown, cloudVal: unknown): 
 			totalSessions: Math.max(Number(a.totalSessions ?? 0), Number(b.totalSessions ?? 0)),
 			lastStudyDate: maxDate(a.lastStudyDate, b.lastStudyDate)
 		};
+	}
+	if (storeKey === 'conversations') {
+		const completed = { ...((b.completed as Record<string, Rec>) ?? {}), ...((a.completed as Record<string, Rec>) ?? {}) };
+		const threads: Record<string, Rec[]> = { ...((a.threads as Record<string, Rec[]>) ?? {}) };
+		for (const [cid, msgs] of Object.entries((b.threads as Record<string, Rec[]>) ?? {})) {
+			if (!threads[cid] || msgs.length > threads[cid].length) threads[cid] = msgs;
+		}
+		const objectivesByScenario: Record<string, number[]> = { ...((b.objectivesByScenario as Record<string, number[]>) ?? {}) };
+		for (const [cid, arr] of Object.entries((a.objectivesByScenario as Record<string, number[]>) ?? {})) {
+			objectivesByScenario[cid] = [...new Set([...(objectivesByScenario[cid] ?? []), ...(arr ?? [])])];
+		}
+		return { ...b, ...a, completed, threads, objectivesByScenario };
 	}
 	if (storeKey.startsWith('srs_')) return mergeCards(a as Record<string, Rec>, b as Record<string, Rec>);
 	return cloudVal;

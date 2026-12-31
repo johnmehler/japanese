@@ -79,7 +79,7 @@
 			<div class="stage-title-row">
 				<h2>JLPT N5 Path <span class="sub-jp">基礎・N5</span></h2>
 			</div>
-			<p class="stage-sub">Kana → Kana-First Grammar → 716 N5 Vocab → 92 N5 Kanji → N5 Mock Final</p>
+			<p class="stage-sub">Parallel Script (Kana + Kanji) → Grammar → 716 N5 Vocab → 4 Mandatory Chats → N5 Final</p>
 			<div class="progress-bar mini"><div class="progress-fill" style={`width: ${roadmap.n5.overallPct}%`}></div></div>
 		</button>
 
@@ -106,7 +106,7 @@
 			<div class="stage-title-row">
 				<h2>JLPT N4 Path <span class="sub-jp">中級基礎・N4</span></h2>
 			</div>
-			<p class="stage-sub">Perspective & Clauses → Transitivity & Modality → Passive/Causative, Keigo & 668 N4 Vocab</p>
+			<p class="stage-sub">N4 Kanji → Perspective, Clauses & Keigo → 668 N4 Vocab → N4 Conversations → N4 Final</p>
 			<div class="progress-bar mini"><div class="progress-fill n4-fill" style={`width: ${roadmap.n4.overallPct}%`}></div></div>
 		</button>
 	</div>
@@ -116,7 +116,7 @@
 			<div>
 				<span class="badge badge-indigo">JLPT N4 ROADMAP PREVIEW</span>
 				<p class="panel-sub" style="margin-top:0.2rem">
-					This multi-lane N4 path unlocks automatically once you master all 12 N5 units and pass the <strong>JLPT N5 Mock Final</strong> — or click any lane node below to preview and challenge early.
+					This multi-lane N4 path unlocks automatically once you master all 12 N5 units, complete the <strong>4 mandatory N5 conversations</strong>, and pass the <strong>JLPT N5 Mock Final</strong> — or click any lane node below to preview and challenge early.
 				</p>
 			</div>
 			<button type="button" class="btn btn-sm" onclick={() => switchTrack('N5')}>← Return to N5 Path</button>

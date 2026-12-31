@@ -1,14 +1,15 @@
 import { buildNextLessonPrompt, type AdaptiveLessonPlan, type NextLessonRequest } from '$lib/adaptivePlanner';
+import { getConversationById, runOfflineConversationTurn } from '$lib/conversations';
 import { desktopAiChat, isDesktopApp, loadDesktopSettings, resolveApiUrl } from '$lib/desktop';
 import { runOfflineExamTurn, runOfflineTranscriptAudit, runOfflineVocabSentenceTurn } from '$lib/offlineEngines';
 import { buildScopeRewriteInstruction, detectScopeViolations, sanitizeSocraticBriefForProfile, type ScopeGuardConfig } from '$lib/scopeGuard';
 import {
-	buildExamSpec, buildPathTutorSpec, buildTranscriptAuditSpec, buildTutorSpec, buildVocabSentenceSpec,
-	type AuditPayload, type BuiltPromptSpec, type ExamPayload, type PathTutorPayload, type TutorPayload, type VocabSentencePayload
+	buildConversationSpec, buildExamSpec, buildPathTutorSpec, buildTranscriptAuditSpec, buildTutorSpec, buildVocabSentenceSpec,
+	type AuditPayload, type BuiltPromptSpec, type ConversationPayload, type ExamPayload, type PathTutorPayload, type TutorPayload, type VocabSentencePayload
 } from '$lib/tutorPrompts';
 import { streamPostText } from '$lib/utils';
 
-const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update)>[\s\S]*?<\/\1>/g;
+const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update|conv_state)>[\s\S]*?<\/\1>/g;
 
 function preserveTags(original: string, rewritten: string): string {
 	let out = rewritten.trimEnd();
@@ -231,5 +232,22 @@ export async function streamTranscriptAudit(payload: AuditPayload, onDelta: (ful
 		const offlineText = runOfflineTranscriptAudit(payload);
 		onDelta(offlineText);
 		return offlineText;
+	}
+}
+
+export async function streamConversationTurn(
+	payload: ConversationPayload,
+	onDelta: (fullText: string) => void,
+	signal?: AbortSignal
+): Promise<{ text: string; offline: boolean }> {
+	try {
+		const text = await callTutorEndpoint('/api/conversation', payload, () => buildConversationSpec(payload), onDelta, signal);
+		return { text, offline: false };
+	} catch (err) {
+		if (signal?.aborted) throw err;
+		const scenario = getConversationById(payload.scenarioId);
+		const offlineText = runOfflineConversationTurn(scenario, payload.messages);
+		onDelta(offlineText);
+		return { text: offlineText, offline: true };
 	}
 }
