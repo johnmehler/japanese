@@ -6,5 +6,5 @@ import { buildTutorSpec, type TutorPayload } from '$lib/tutorPrompts';
 export const POST: RequestHandler = async ({ request }) => {
 	const body = await readJsonBody<TutorPayload>(request);
 	if (!body) return json({ error: 'Invalid JSON request body.' }, { status: 400 });
-	return handleTutorStream(buildTutorSpec(body), 'AI Gateway request failed.', true);
+	return handleTutorStream(buildTutorSpec(body), 'Gemini API request failed.', true);
 };

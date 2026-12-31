@@ -22,7 +22,7 @@ export const GET: RequestHandler = async ({ url }) => {
 		}
 	} catch { /* fall through to Gemini TTS */ }
 
-	const apiKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
+	const apiKey = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim();
 	if (!apiKey) return new Response('TTS unavailable', { status: 503 });
 
 	try {

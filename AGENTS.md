@@ -10,5 +10,5 @@
 - **Kana-Phase Scope:** Units 1–5 Socratic checks must only test reading, voicing, glides, and mora timing — never quiz English vocabulary meanings for unlearned words.
 - **Typography:** Use everyday modern Japanese Gothic sans-serif (`Hiragino Kaku Gothic ProN`, `Yu Gothic`, `Meiryo`, `Noto Sans JP`) — avoid serif/calligraphy fonts.
 - **AI & Audio:**
-  - Tutor endpoints (`src/lib/server/aiModel.ts`) use `GOOGLE_GENERATIVE_AI_API_KEY` directly (`gemini-3.8-flash`, `thinkingLevel: 'low'`) to draw from the user's GCP credits, with automatic fallback to Vercel AI Gateway (`VERCEL_OIDC_TOKEN`).
+  - Tutor endpoints (`src/lib/server/aiModel.ts`) and the desktop app (`src-tauri/src/tts_ai.rs`) use the direct Gemini API key only (`GOOGLE_GENERATIVE_AI_API_KEY` / `GEMINI_API_KEY`, or local AppData key on desktop) with `gemini-4-neon` (`thinkingLevel: 'low'`) — no Vercel AI Gateway or alternate AI backends.
   - Pronunciation (`src/routes/api/tts/+server.ts` + `src/lib/audio.ts`) uses neutral Tokyo Japanese dictionary TTS (`audio/mpeg`) cached on Vercel CDN + browser memory.

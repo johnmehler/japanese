@@ -4,9 +4,7 @@ import { generateText, streamText } from 'ai';
 import { env } from '$env/dynamic/private';
 import { buildScopeRewriteInstruction, detectScopeViolations, type ScopeGuardConfig } from './scopeGuard';
 
-const GATEWAY_MODEL = 'google/gemini-2.5-flash-lite';
-const GATEWAY_FALLBACKS = ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'];
-const DIRECT_MODEL = 'gemini-3.8-flash';
+const DEFAULT_MODEL = 'gemini-4-neon';
 const CONTROL_TAG_RE = /<(unit_check|exam_grade|vocab_check|skill_update|conv_state)>[\s\S]*?<\/\1>/g;
 
 export type ChatMsg = { role: 'user' | 'assistant'; content: string };
@@ -33,35 +31,45 @@ function preserveTags(original: string, rewritten: string): string {
 	return out;
 }
 
-const directModel = () => {
-	const key = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-	return key ? createGoogleGenerativeAI({ apiKey: key })(env.GOOGLE_MODEL?.trim() || DIRECT_MODEL) : null;
-};
+function getGeminiModel() {
+	const key = env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim();
+	if (!key) {
+		throw new Error('Gemini API key not configured. Set GOOGLE_GENERATIVE_AI_API_KEY (or GEMINI_API_KEY).');
+	}
+	const configured = env.GOOGLE_MODEL?.trim();
+	const modelId = !configured || configured === 'gemini-3.8-flash' ? DEFAULT_MODEL : configured;
+	return { model: createGoogleGenerativeAI({ apiKey: key })(modelId), modelId };
+}
 
-const gatewayOpts = { google: { thinkingConfig: { thinkingBudget: 0 } }, gateway: { models: GATEWAY_FALLBACKS, caching: 'auto' as const } };
+const isGemini4OrHelium = (modelId: string) =>
+	modelId.startsWith('gemini-4') || modelId.startsWith('gemini-helium');
+
 const directOpts = { google: { thinkingConfig: { thinkingLevel: 'low' as const } } };
+
+function buildCallArgs(
+	modelId: string,
+	params: { system?: string; messages?: ChatMsg[]; prompt?: string; temperature: number; maxOutputTokens: number }
+) {
+	return {
+		...(params.system ? { system: params.system } : {}),
+		...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
+		// Gemini 4 Neon shares thinking + output tokens (65,536 sync default) and ignores temperature.
+		// Omit low maxOutputTokens caps & temperature per Gemini 4 docs; latency/tokens are controlled via thinkingLevel.
+		...(isGemini4OrHelium(modelId) ? {} : { temperature: params.temperature, maxOutputTokens: params.maxOutputTokens })
+	};
+}
 
 export async function generateTutorTextOnce(params: {
 	system?: string; messages?: ChatMsg[]; prompt?: string; temperature: number; maxOutputTokens: number;
-}): Promise<{ text: string; provider: 'google-direct' | 'vercel-gateway' }> {
-	const baseArgs = {
-		...(params.system ? { system: params.system } : {}),
-		...(params.messages ? { messages: params.messages } : { prompt: params.prompt ?? '' }),
-		temperature: params.temperature,
-		maxOutputTokens: params.maxOutputTokens
-	};
-	const dm = directModel();
-	if (dm) {
-		try {
-			const res = await generateText({ model: dm, ...baseArgs, providerOptions: directOpts });
-			if (res.text.trim()) return { text: res.text, provider: 'google-direct' };
-		} catch (err) {
-			console.warn('[aiModel] Google direct call failed, falling back to Gateway:', err instanceof Error ? err.message : err);
-		}
-	}
-	const res = await generateText({ model: env.AI_GATEWAY_MODEL?.trim() || GATEWAY_MODEL, ...baseArgs, providerOptions: gatewayOpts });
-	if (!res.text.trim()) throw new Error('AI model returned an empty response.');
-	return { text: res.text, provider: 'vercel-gateway' };
+}): Promise<{ text: string; provider: 'google-direct' }> {
+	const { model, modelId } = getGeminiModel();
+	const res = await generateText({
+		model,
+		...buildCallArgs(modelId, params),
+		providerOptions: directOpts
+	});
+	if (!res.text.trim()) throw new Error('Gemini returned an empty response.');
+	return { text: res.text, provider: 'google-direct' };
 }
 
 export async function streamTutorResponse(params: {
@@ -102,42 +110,38 @@ export async function streamTutorResponse(params: {
 		});
 	}
 
-	const dm = directModel();
-	if (dm) {
-		try {
-			const res = streamText({ model: dm, system: params.system, messages: params.messages, temperature: params.temperature, maxOutputTokens: params.maxOutputTokens, providerOptions: directOpts });
-			const iter = res.textStream[Symbol.asyncIterator]();
-			while (true) {
-				const next = await iter.next();
-				if (next.done) break;
-				if (next.value) {
-					const enc = new TextEncoder();
-					const stream = new ReadableStream<Uint8Array>({
-						async start(ctrl) {
-							try {
-								ctrl.enqueue(enc.encode(next.value));
-								while (true) {
-									const { value, done } = await iter.next();
-									if (done) break;
-									if (value) ctrl.enqueue(enc.encode(value));
-								}
-								ctrl.close();
-							} catch (e) { ctrl.error(e); }
+	const { model, modelId } = getGeminiModel();
+	const res = streamText({
+		model,
+		...buildCallArgs(modelId, params),
+		providerOptions: directOpts
+	});
+	const iter = res.textStream[Symbol.asyncIterator]();
+	while (true) {
+		const next = await iter.next();
+		if (next.done) break;
+		if (next.value) {
+			const enc = new TextEncoder();
+			const stream = new ReadableStream<Uint8Array>({
+				async start(ctrl) {
+					try {
+						ctrl.enqueue(enc.encode(next.value));
+						while (true) {
+							const { value, done } = await iter.next();
+							if (done) break;
+							if (value) ctrl.enqueue(enc.encode(value));
 						}
-					});
-					return new Response(stream, {
-						status: 200,
-						headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': 'google-direct' }
-					});
+						ctrl.close();
+					} catch (e) { ctrl.error(e); }
 				}
-			}
-		} catch (err) {
-			console.warn('[aiModel] Google direct stream failed, falling back to Gateway:', err instanceof Error ? err.message : err);
+			});
+			return new Response(stream, {
+				status: 200,
+				headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': 'google-direct' }
+			});
 		}
 	}
-
-	const fb = streamText({ model: env.AI_GATEWAY_MODEL?.trim() || GATEWAY_MODEL, system: params.system, messages: params.messages, temperature: params.temperature, maxOutputTokens: params.maxOutputTokens, providerOptions: gatewayOpts });
-	return fb.toTextStreamResponse({ headers: { 'Cache-Control': 'no-cache, no-transform', 'X-Tutor-Provider': 'vercel-gateway' } });
+	throw new Error('Gemini returned an empty response.');
 }
 
 export async function handleTutorStream(

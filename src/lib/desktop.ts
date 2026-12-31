@@ -5,13 +5,13 @@ import { FLUENCY_PATH } from '$lib/data/path';
 import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
 import { readLocalJson, writeLocalJson } from '$lib/utils';
 
-export type DesktopAiMode = 'gemini-direct' | 'offline-only';
 export type ChimePreset = 'temple_bell' | 'warm_fifth' | 'deep_gong';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
 
 export interface DesktopSettings {
 	apiOrigin: string;
 	apiBasePath: string;
-	aiMode: DesktopAiMode;
 	geminiModel: string;
 }
 
@@ -114,8 +114,7 @@ const DEFAULT_API_ORIGIN =
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
 	apiOrigin: DEFAULT_API_ORIGIN,
 	apiBasePath: '/japanese',
-	aiMode: 'gemini-direct',
-	geminiModel: 'gemini-3.8-flash'
+	geminiModel: DEFAULT_GEMINI_MODEL
 };
 
 export function isDesktopApp(): boolean {
@@ -130,15 +129,13 @@ export function getBuildSupabaseEnv(): { url: string; key: string } {
 }
 
 export function loadDesktopSettings(): DesktopSettings {
-	const saved = readLocalJson<Partial<DesktopSettings> & { aiMode?: string }>(SETTINGS_KEY);
+	const saved = readLocalJson<Partial<DesktopSettings>>(SETTINGS_KEY);
 	if (!saved) return { ...DEFAULT_DESKTOP_SETTINGS };
-	const aiMode: DesktopAiMode = saved.aiMode === 'offline-only' ? 'offline-only' : 'gemini-direct';
 	return {
 		...DEFAULT_DESKTOP_SETTINGS,
-		aiMode,
 		apiOrigin: (saved.apiOrigin || DEFAULT_API_ORIGIN).trim().replace(/\/+$/, ''),
 		apiBasePath: typeof saved.apiBasePath === 'string' ? saved.apiBasePath.trim().replace(/\/+$/, '') : '/japanese',
-		geminiModel: (saved.geminiModel || DEFAULT_DESKTOP_SETTINGS.geminiModel).trim()
+		geminiModel: DEFAULT_GEMINI_MODEL
 	};
 }
 
@@ -216,8 +213,7 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
 
 export async function fetchDesktopTtsAudio(text: string): Promise<DesktopTtsResult | null> {
 	if (!isDesktopApp()) return null;
-	const s = loadDesktopSettings();
-	const offlineOnly = s.aiMode === 'offline-only' || (typeof navigator !== 'undefined' && !navigator.onLine);
+	const offlineOnly = typeof navigator !== 'undefined' && !navigator.onLine;
 	const apiUrl = resolveApiUrl(`/api/tts?v=3&text=${encodeURIComponent(text)}`);
 	return tauriInvoke<DesktopTtsResult | null>('get_tts_audio', {
 		text,

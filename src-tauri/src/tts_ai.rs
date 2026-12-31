@@ -242,24 +242,27 @@ pub async fn get_or_fetch_tts(
     })
 }
 
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-neon";
+
 pub async fn run_desktop_ai_chat(
     app_data_dir: &Path,
     req: DesktopAiChatRequest,
 ) -> Result<String, String> {
     let (api_key, _) = resolve_gemini_api_key(app_data_dir).ok_or_else(|| {
-        "No local Gemini API key configured. Add your key in Desktop Settings (or set GOOGLE_GENERATIVE_AI_API_KEY)."
+        "No Gemini API key configured. Add your key in Desktop Settings (or set GOOGLE_GENERATIVE_AI_API_KEY / GEMINI_API_KEY)."
             .to_string()
     })?;
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let model = if req.model.trim().is_empty() {
-        "gemini-3.8-flash"
+    let raw_model = req.model.trim();
+    let model = if raw_model.is_empty() || raw_model == "gemini-3.8-flash" {
+        DEFAULT_GEMINI_MODEL
     } else {
-        req.model.trim()
+        raw_model
     };
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -275,13 +278,23 @@ pub async fn run_desktop_ai_chat(
         })
         .collect();
 
-    let mut gen_cfg = serde_json::json!({
-        "temperature": req.temperature,
-        "maxOutputTokens": req.max_output_tokens
-    });
-    if model.starts_with("gemini-3") {
-        gen_cfg["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "LOW" });
-    }
+    let is_gemini_4_or_helium = model.starts_with("gemini-4") || model.starts_with("gemini-helium");
+    let gen_cfg = if is_gemini_4_or_helium {
+        // Gemini 4 Neon shares thinking + output tokens (65,536 sync cap) and ignores temperature.
+        // Omit low maxOutputTokens caps & temperature per Gemini 4 migration docs; control latency via thinkingLevel.
+        serde_json::json!({
+            "thinkingConfig": { "thinkingLevel": "LOW" }
+        })
+    } else {
+        let mut cfg = serde_json::json!({
+            "temperature": req.temperature,
+            "maxOutputTokens": req.max_output_tokens
+        });
+        if model.starts_with("gemini-3") {
+            cfg["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "LOW" });
+        }
+        cfg
+    };
 
     let mut payload = serde_json::json!({
         "contents": contents,
@@ -327,10 +340,11 @@ pub async fn run_desktop_ai_chat(
 }
 
 pub async fn check_gemini_connection(app_data_dir: &Path, model: &str) -> GeminiTestResult {
-    let clean_model = if model.trim().is_empty() {
-        "gemini-3.8-flash".to_string()
+    let raw_model = model.trim();
+    let clean_model = if raw_model.is_empty() || raw_model == "gemini-3.8-flash" {
+        DEFAULT_GEMINI_MODEL.to_string()
     } else {
-        model.trim().to_string()
+        raw_model.to_string()
     };
     let req = DesktopAiChatRequest {
         model: clean_model.clone(),
@@ -340,13 +354,13 @@ pub async fn check_gemini_connection(app_data_dir: &Path, model: &str) -> Gemini
             content: "Ping".to_string(),
         }],
         temperature: 0.0,
-        max_output_tokens: 16,
+        max_output_tokens: 2048,
     };
     match run_desktop_ai_chat(app_data_dir, req).await {
         Ok(_) => GeminiTestResult {
             ok: true,
             model: clean_model.clone(),
-            message: format!("Connected directly to {} with your local Gemini API key.", clean_model),
+            message: format!("Connected directly to {} with your Gemini API key.", clean_model),
         },
         Err(e) => GeminiTestResult {
             ok: false,

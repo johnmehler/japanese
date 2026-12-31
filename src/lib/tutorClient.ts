@@ -1,6 +1,6 @@
 import { buildNextLessonPrompt, type AdaptiveLessonPlan, type NextLessonRequest } from '$lib/adaptivePlanner';
 import { getConversationById, runOfflineConversationTurn } from '$lib/conversations';
-import { desktopAiChat, isDesktopApp, loadDesktopSettings, resolveApiUrl } from '$lib/desktop';
+import { DEFAULT_GEMINI_MODEL, desktopAiChat, isDesktopApp, resolveApiUrl } from '$lib/desktop';
 import { runOfflineExamTurn, runOfflineTranscriptAudit, runOfflineVocabSentenceTurn } from '$lib/offlineEngines';
 import { buildScopeRewriteInstruction, detectScopeViolations, sanitizeSocraticBriefForProfile, type ScopeGuardConfig } from '$lib/scopeGuard';
 import {
@@ -22,8 +22,7 @@ function preserveTags(original: string, rewritten: string): string {
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
 async function runDesktopGeminiSpec(spec: BuiltPromptSpec): Promise<string> {
-	const s = loadDesktopSettings();
-	const model = s.geminiModel || 'gemini-3.8-flash';
+	const model = DEFAULT_GEMINI_MODEL;
 
 	const callOnce = (system: string, messages: BuiltPromptSpec['messages'], temperature: number) =>
 		desktopAiChat({
@@ -81,10 +80,6 @@ async function callTutorEndpoint(
 		return streamPostText(resolveApiUrl(apiPath), payload, onDelta, signal);
 	}
 
-	const settings = loadDesktopSettings();
-	if (settings.aiMode === 'offline-only') {
-		throw new Error('Offline-only mode enabled');
-	}
 	if (!isOnline()) {
 		throw new Error('Device is offline');
 	}
@@ -98,7 +93,7 @@ async function callTutorEndpoint(
 
 export async function requestAdaptiveLessonPlan(payload: NextLessonRequest): Promise<AdaptiveLessonPlan> {
 	const { unit, profile, fallback, prompt } = buildNextLessonPrompt(payload);
-	const settings = isDesktopApp() ? loadDesktopSettings() : null;
+	const desktop = isDesktopApp();
 
 	const parseAiPlan = (text: string): AdaptiveLessonPlan => {
 		const parsed = JSON.parse(text.replace(/```json|```/g, '').trim()) as { title?: string; teacherNote?: string; socraticBrief?: string };
@@ -112,8 +107,8 @@ export async function requestAdaptiveLessonPlan(payload: NextLessonRequest): Pro
 		};
 	};
 
-	if (settings) {
-		if (settings.aiMode === 'offline-only' || !isOnline()) return fallback;
+	if (desktop) {
+		if (!isOnline()) return fallback;
 		try {
 			const text = await runDesktopGeminiSpec({
 				system: '',

@@ -3,7 +3,7 @@
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import {
-		clearSnoozeAndMute, clearTtsCache, getCoreOfflineAudioClips, getDaemonStatus, getTtsCacheStats,
+		DEFAULT_GEMINI_MODEL, clearSnoozeAndMute, clearTtsCache, getCoreOfflineAudioClips, getDaemonStatus, getTtsCacheStats,
 		isDesktopApp, listenDesktopEvent, loadDesktopSettings, pauseNudgesToday, playChimePreview,
 		prefetchOfflineAudioPack, saveDesktopSettings, saveLocalGeminiKey, scheduleDesktopSrsPush,
 		sendTestNudge, setAutostart, smoothOverdueBacklog, snoozeNudges, testGeminiConnection, updateDaemonConfig,
@@ -143,9 +143,9 @@
 	}
 
 	function persistFrontendSettings() {
-		saveDesktopSettings(settings);
-		notice = 'Gemini AI settings saved.';
-		errorMsg = null;
+		const next = { ...settings, geminiModel: DEFAULT_GEMINI_MODEL };
+		settings = next;
+		saveDesktopSettings(next);
 	}
 
 	async function handleSaveGeminiKey() {
@@ -154,14 +154,16 @@
 			persistFrontendSettings();
 			const trimmed = geminiKeyInput.trim();
 			if (!trimmed) {
-				notice = `Gemini model saved (${settings.geminiModel}).`;
+				errorMsg = status?.has_gemini_key
+					? 'Paste a new Gemini API key to replace the saved key (or click Remove to clear it).'
+					: 'Paste your Gemini API key (AIza...) before saving.';
 				return;
 			}
 			const hasKey = await saveLocalGeminiKey(trimmed);
 			geminiKeyInput = '';
 			const s = await getDaemonStatus();
 			if (s) status = s;
-			notice = hasKey ? 'Local Gemini API key saved on this PC (never synced to cloud).' : 'Local Gemini API key removed.';
+			notice = hasKey ? `Gemini API key saved locally for ${DEFAULT_GEMINI_MODEL} (never synced to cloud).` : 'Local Gemini API key removed.';
 		} catch (e) {
 			errorMsg = e instanceof Error ? e.message : 'Failed to save key.';
 		}
@@ -183,8 +185,8 @@
 	async function handleTestGemini() {
 		testingGemini = true; geminiTestRes = null; errorMsg = null;
 		try {
-			saveDesktopSettings(settings);
-			geminiTestRes = await testGeminiConnection(settings.geminiModel);
+			persistFrontendSettings();
+			geminiTestRes = await testGeminiConnection(DEFAULT_GEMINI_MODEL);
 		} catch (e) {
 			geminiTestRes = { ok: false, message: e instanceof Error ? e.message : 'Gemini test failed.' };
 		} finally {
@@ -254,7 +256,7 @@
 	{#if !desktop}
 		<div class="card panel">
 			<span class="badge badge-primary">Web Browser Session</span>
-			<p>You are viewing Nihongo Path in a web browser. Build and launch the Tauri desktop app (<code>npm run desktop:build</code>) to run the always-on system tray daemon, low-pitch sonorous chimes, persistent disk audio cache, and 100% offline local AI.</p>
+			<p>You are viewing Nihongo Path in a web browser. Build and launch the Tauri desktop app (<code>npm run desktop:build</code>) to run the always-on system tray daemon, low-pitch sonorous chimes, persistent disk audio cache, and direct Gemini 4 Neon tutoring.</p>
 		</div>
 	{:else if loading || !status || !config}
 		<div class="card panel"><p class="panel-sub">Loading study daemon telemetry…</p></div>
@@ -421,31 +423,31 @@
 			</div>
 		</section>
 
-		<!-- 4. AI Tutor — Local Gemini API Key -->
+		<!-- 4. AI Tutor — Gemini API Key -->
 		<section class="card panel">
 			<div class="panel-head">
 				<div>
-					<h2>AI Tutor — Local Gemini API Key</h2>
-					<p class="panel-sub">Calls Google Gemini directly from this PC using your local API key — zero Vercel required. Stored only in AppData (or read from <code>GOOGLE_GENERATIVE_AI_API_KEY</code>) and never synced to cloud; falls back seamlessly to built-in offline coaches when offline.</p>
+					<h2>AI Tutor — Gemini API Key</h2>
+					<p class="panel-sub">Powered directly by <strong>Gemini 4 Neon</strong> (<code>{DEFAULT_GEMINI_MODEL}</code>) using your local Gemini API key. Stored only in AppData (or read from <code>GOOGLE_GENERATIVE_AI_API_KEY</code> / <code>GEMINI_API_KEY</code>) and never synced to cloud.</p>
 				</div>
-				<span class="badge" class:badge-success={status.has_gemini_key && settings.aiMode !== 'offline-only'} class:badge-warn={!status.has_gemini_key || settings.aiMode === 'offline-only'}>
-					{#if settings.aiMode === 'offline-only'}
-						Offline-Only Mode
-					{:else if status.gemini_key_source === 'saved'}
-						Key Saved Locally ✓
-					{:else if status.gemini_key_source === 'env'}
-						Using Env Variable ✓
-					{:else}
-						No Key Set (Offline Fallback)
-					{/if}
-				</span>
+				<div class="head-actions">
+					<span class="badge badge-indigo mono">{DEFAULT_GEMINI_MODEL}</span>
+					<span class="badge" class:badge-success={status.has_gemini_key} class:badge-warn={!status.has_gemini_key}>
+						{#if status.gemini_key_source === 'saved'}
+							Key Saved Locally ✓
+						{:else if status.gemini_key_source === 'env'}
+							Using Env Variable ✓
+						{:else}
+							Not Set
+						{/if}
+					</span>
+				</div>
 			</div>
 
 			<div class="sub-box">
-				<span class="stat-label">Local Gemini API Key & Model</span>
+				<span class="stat-label">Gemini API Key (Stored Locally Only)</span>
 				<div class="chip-row">
 					<input type="password" class="text-in" style="flex:1;min-width:220px" bind:value={geminiKeyInput} placeholder={status.has_gemini_key ? 'Enter a new key to replace saved key' : 'AIza...'} />
-					<input type="text" class="text-in" style="width:190px" bind:value={settings.geminiModel} placeholder="gemini-3.8-flash" onchange={persistFrontendSettings} />
 					<button type="button" class="btn btn-primary btn-sm" onclick={handleSaveGeminiKey}>Save Key</button>
 					<button type="button" class="btn btn-sm" onclick={handleTestGemini} disabled={testingGemini || !status.has_gemini_key || !online}>
 						{testingGemini ? 'Testing…' : 'Test Key'}
@@ -458,15 +460,6 @@
 					<div class={geminiTestRes.ok ? 'msg-ok' : 'msg-err'}>{geminiTestRes.message}</div>
 				{/if}
 			</div>
-
-			<label class="toggle-row">
-				<input type="checkbox" checked={settings.aiMode === 'offline-only'}
-					onchange={(e) => { settings = { ...settings, aiMode: (e.target as HTMLInputElement).checked ? 'offline-only' : 'gemini-direct' }; persistFrontendSettings(); }} />
-				<span>
-					<strong>Offline-Only Mode (Airplane Mode)</strong>
-					<small>Disable all Gemini & TTS network calls and run purely on built-in offline tutors, conversations, and cached disk audio</small>
-				</span>
-			</label>
 		</section>
 	{/if}
 </section>
