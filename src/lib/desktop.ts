@@ -1,5 +1,6 @@
 import { base } from '$app/paths';
 import { getNextDueAssessment, loadTranscript } from '$lib/assessments';
+import { notifyStoreChanged, srsPrefixToStoreKey } from '$lib/cloudSync';
 import { FLUENCY_PATH } from '$lib/data/path';
 import { hiragana, hiraganaDakuten, hiraganaYoon, katakana } from '$lib/data/kana';
 import { readLocalJson, writeLocalJson } from '$lib/utils';
@@ -26,6 +27,7 @@ export interface DaemonConfig {
 	quiet_start_hour: number;
 	quiet_end_hour: number;
 	min_due_batch: number;
+	max_session_due: number;
 	cooldown_minutes: number;
 	snooze_until_ms: number | null;
 	muted_date: string | null;
@@ -36,11 +38,14 @@ export interface DaemonConfig {
 export interface DaemonReadiness {
 	total_tracked_cards: number;
 	due_now_count: number;
+	raw_due_count: number;
+	backlog_count: number;
 	due_path_count: number;
 	due_kana_count: number;
 	due_vocab_count: number;
 	due_other_count: number;
 	consolidation_count: number;
+	consolidation_raw_count: number;
 	fresh_interval_due_count: number;
 	overdue_hours_max: number;
 	estimated_retention_pct: number;
@@ -275,23 +280,57 @@ export function collectSrsScheduleSnapshot(): SrsScheduleSnapshot {
 	const mistakes = readLocalJson<Record<string, { missCount?: number }>>('nihongo:mistakes:v1') ?? {};
 
 	const pathItemsById = new Map(FLUENCY_PATH.flatMap((u) => u.items.map((it) => [it.id, it])));
+	const unitIdx = Math.max(0, Math.min(FLUENCY_PATH.length - 1, Number(path?.currentUnitIndex ?? 0)));
+	const kanaUnitsMastered = unitIdx >= 5 || Number(path?.unitMastery?.['u5-katakana-2'] ?? 0) >= 4;
+
+	const mergeCanonicalCard = (canonKey: string, incoming: SrsCardSnapshot) => {
+		const prev = cardsMap.get(canonKey);
+		if (!prev) {
+			cardsMap.set(canonKey, incoming);
+			return;
+		}
+		// Keep the fresher review across duplicated path/mastery/srs stores so reviewing in one view clears both
+		const incomingFresher =
+			incoming.last_seen_ms > prev.last_seen_ms ||
+			(incoming.last_seen_ms === prev.last_seen_ms && incoming.due_at_ms >= prev.due_at_ms);
+		const fresher = incomingFresher ? incoming : prev;
+		const older = incomingFresher ? prev : incoming;
+		cardsMap.set(canonKey, {
+			id: prev.id.startsWith('path:') ? prev.id : incoming.id,
+			label: fresher.label || older.label,
+			category: fresher.category || older.category,
+			due_at_ms: Math.max(prev.due_at_ms, incoming.due_at_ms),
+			interval_days: fresher.interval_days > 0 ? Math.max(fresher.interval_days, older.interval_days) : 0,
+			ease_factor: fresher.ease_factor,
+			repetitions: Math.max(prev.repetitions, incoming.repetitions),
+			wrong: fresher.interval_days > 0 ? Math.min(prev.wrong, incoming.wrong) : Math.max(prev.wrong, incoming.wrong),
+			status: fresher.interval_days > 0 && fresher.status === 'flagged' ? 'learning' : fresher.status,
+			last_seen_ms: Math.max(prev.last_seen_ms, incoming.last_seen_ms)
+		});
+	};
 
 	if (path?.srsCards) {
 		for (const [id, c] of Object.entries(path.srsCards)) {
 			if (!c || typeof c.dueDate !== 'number') continue;
 			const item = pathItemsById.get(id);
-			const key = `path:${id}`;
-			cardsMap.set(key, {
-				id: key,
+			const category = item?.category ?? 'path';
+			const intervalDays = Number(c.interval ?? 0);
+			// Once Kana Units 1–5 are mastered, skip clean already-known kana from inflating overdue backlog
+			if (kanaUnitsMastered && category === 'kana' && intervalDays > 0) continue;
+			const canonKey = item
+				? (item.category === 'kana' ? `kana:${item.prompt}` : `${item.category}:${item.id}`)
+				: `path:${id}`;
+			mergeCanonicalCard(canonKey, {
+				id: `path:${id}`,
 				label: item?.prompt ?? id,
-				category: item?.category ?? 'path',
+				category,
 				due_at_ms: Math.round(c.dueDate),
-				interval_days: Number(c.interval ?? 0),
+				interval_days: intervalDays,
 				ease_factor: Number(c.easeFactor ?? 2.5),
 				repetitions: Number(c.repetitions ?? 0),
 				wrong: 0,
-				status: Number(c.interval ?? 0) === 0 ? 'learning' : 'known',
-				last_seen_ms: Math.round(c.dueDate - Number(c.interval ?? 0) * 86_400_000)
+				status: intervalDays === 0 ? 'learning' : 'known',
+				last_seen_ms: Math.round(c.dueDate - intervalDays * 86_400_000)
 			});
 		}
 	}
@@ -299,17 +338,22 @@ export function collectSrsScheduleSnapshot(): SrsScheduleSnapshot {
 	for (const [k, rec] of Object.entries(mastery)) {
 		if (!rec || rec.status === 'unseen' || !rec.lastSeen) continue;
 		const category = k.startsWith('kana:') ? 'kana' : k.startsWith('vocab:') ? 'vocab' : k.startsWith('kanji:') ? 'kanji' : 'grammar';
+		const intervalDays = Number(rec.interval ?? 0);
+		const wrong = Number(rec.wrong ?? 0);
+		const normalizedStatus = intervalDays > 0 && rec.status === 'flagged' ? 'learning' : (rec.status ?? 'learning');
+		// Once Kana Units 1–5 are mastered, only keep actively weak/failed kana in the SRS daemon queue
+		if (kanaUnitsMastered && category === 'kana' && intervalDays > 0 && wrong === 0 && normalizedStatus !== 'flagged') continue;
 		const label = k.includes(':') ? k.slice(k.indexOf(':') + 1) : k;
-		cardsMap.set(`mastery:${k}`, {
+		mergeCanonicalCard(k, {
 			id: `mastery:${k}`,
 			label,
 			category,
 			due_at_ms: Math.round(rec.dueDate && rec.dueDate > 0 ? rec.dueDate : rec.lastSeen),
-			interval_days: Number(rec.interval ?? 0),
+			interval_days: intervalDays,
 			ease_factor: Number(rec.easeFactor ?? 2.5),
 			repetitions: Number(rec.repetitions ?? 0),
-			wrong: Number(rec.wrong ?? 0),
-			status: rec.status ?? 'learning',
+			wrong,
+			status: normalizedStatus,
 			last_seen_ms: Math.round(rec.lastSeen)
 		});
 	}
@@ -324,25 +368,25 @@ export function collectSrsScheduleSnapshot(): SrsScheduleSnapshot {
 				const category = lsKey.startsWith('srs:kanji') ? 'kanji' : lsKey.startsWith('srs:verbs') ? 'verbs' : 'other';
 				for (const [cardId, c] of Object.entries(deck)) {
 					if (!c || typeof c.dueDate !== 'number') continue;
-					const key = `${lsKey}:${cardId}`;
-					cardsMap.set(key, {
-						id: key,
+					const intervalDays = Number(c.interval ?? 0);
+					const canonKey = `${category}:${cardId}`;
+					mergeCanonicalCard(canonKey, {
+						id: `${lsKey}:${cardId}`,
 						label: cardId,
 						category,
 						due_at_ms: Math.round(c.dueDate),
-						interval_days: Number(c.interval ?? 0),
+						interval_days: intervalDays,
 						ease_factor: Number(c.easeFactor ?? 2.5),
 						repetitions: Number(c.repetitions ?? 0),
 						wrong: 0,
-						status: Number(c.interval ?? 0) === 0 ? 'learning' : 'known',
-						last_seen_ms: Math.round(c.dueDate - Number(c.interval ?? 0) * 86_400_000)
+						status: intervalDays === 0 ? 'learning' : 'known',
+						last_seen_ms: Math.round(c.dueDate - intervalDays * 86_400_000)
 					});
 				}
 			}
 		} catch { /* ignore */ }
 	}
 
-	const unitIdx = Math.max(0, Math.min(FLUENCY_PATH.length - 1, Number(path?.currentUnitIndex ?? 0)));
 	const currentUnit = FLUENCY_PATH[unitIdx] ?? FLUENCY_PATH[0];
 	const transcript = loadTranscript();
 	const dueAssessment = path
@@ -390,6 +434,102 @@ export function scheduleDesktopSrsPush(immediate = false): void {
 	};
 	if (immediate) run();
 	else srsPushTimer = setTimeout(run, 400);
+}
+
+/**
+ * Smoothly redistributes an overdue SRS backlog across the next `spreadDays` days while keeping up to
+ * `keepDueToday` highest-priority cards due right now. Preserves every card's interval, ease factor,
+ * and repetitions — preventing review-avalanche burnout after time away or initial sync.
+ */
+export function smoothOverdueBacklog(keepDueToday = 20, spreadDays = 5): { rescheduled: number; keptToday: number } {
+	if (typeof localStorage === 'undefined') return { rescheduled: 0, keptToday: 0 };
+	const now = Date.now();
+	const DAY_MS = 86_400_000;
+	const keep = Math.max(5, Math.min(60, Math.round(keepDueToday)));
+	const days = Math.max(2, Math.min(14, Math.round(spreadDays)));
+	let rescheduled = 0;
+	let keptToday = 0;
+
+	// 1. Path SRS cards
+	const path = readLocalJson<Record<string, unknown> & { srsCards?: Record<string, { dueDate?: number; interval?: number; easeFactor?: number; repetitions?: number }> }>('nihongo:fluency-path:v1');
+	if (path?.srsCards) {
+		const overdueEntries = Object.entries(path.srsCards)
+			.filter(([, c]) => c && typeof c.dueDate === 'number' && c.dueDate <= now)
+			.sort((a, b) => {
+				const ia = Number(a[1].interval ?? 0) <= 0 ? 0 : 1;
+				const ib = Number(b[1].interval ?? 0) <= 0 ? 0 : 1;
+				if (ia !== ib) return ia - ib;
+				return Number(b[1].dueDate ?? 0) - Number(a[1].dueDate ?? 0);
+			});
+		const keepPath = Math.min(overdueEntries.length, Math.ceil(keep * 0.6));
+		keptToday += keepPath;
+		let pathDirty = false;
+		overdueEntries.slice(keepPath).forEach(([id, c], idx) => {
+			const dayOffset = 1 + (idx % days);
+			const jitterMs = (idx % 6) * 3_600_000;
+			path.srsCards![id] = { ...c, dueDate: now + dayOffset * DAY_MS + jitterMs };
+			rescheduled += 1;
+			pathDirty = true;
+		});
+		if (pathDirty) {
+			writeLocalJson('nihongo:fluency-path:v1', path);
+			notifyStoreChanged('path', path);
+		}
+	}
+
+	// 2. Mastery store (kana / vocab / kanji / grammar)
+	const mastery = readLocalJson<Record<string, { status?: string; lastSeen?: number; dueDate?: number; interval?: number; wrong?: number }>>('nihongo:mastery:v1');
+	if (mastery) {
+		const overdueMastery = Object.entries(mastery)
+			.filter(([, r]) => r && r.status !== 'unseen' && r.lastSeen && typeof r.dueDate === 'number' && r.dueDate > 0 && r.dueDate <= now)
+			.sort((a, b) => {
+				const ia = Number(a[1].interval ?? 0) <= 0 ? 0 : 1;
+				const ib = Number(b[1].interval ?? 0) <= 0 ? 0 : 1;
+				if (ia !== ib) return ia - ib;
+				return Number(b[1].dueDate ?? 0) - Number(a[1].dueDate ?? 0);
+			});
+		const keepMastery = Math.max(0, keep - keptToday);
+		keptToday += Math.min(overdueMastery.length, keepMastery);
+		let masteryDirty = false;
+		overdueMastery.slice(keepMastery).forEach(([k, r], idx) => {
+			const dayOffset = 1 + (idx % days);
+			const jitterMs = (idx % 6) * 3_600_000;
+			const normalizedStatus = Number(r.interval ?? 0) > 0 && r.status === 'flagged' ? 'learning' : r.status;
+			mastery[k] = { ...r, status: normalizedStatus, dueDate: now + dayOffset * DAY_MS + jitterMs };
+			rescheduled += 1;
+			masteryDirty = true;
+		});
+		if (masteryDirty) {
+			writeLocalJson('nihongo:mastery:v1', mastery);
+			notifyStoreChanged('mastery', mastery);
+		}
+	}
+
+	// 3. Standalone srs:* decks (kanji / verbs)
+	try {
+		for (let i = 0; i < localStorage.length; i++) {
+			const lsKey = localStorage.key(i);
+			if (!lsKey?.startsWith('srs:')) continue;
+			const deck = readLocalJson<Record<string, { dueDate?: number; interval?: number }>>(lsKey);
+			if (!deck) continue;
+			const overdue = Object.entries(deck).filter(([, c]) => c && typeof c.dueDate === 'number' && c.dueDate <= now);
+			if (overdue.length <= 4) continue;
+			let dirty = false;
+			overdue.slice(4).forEach(([cardId, c], idx) => {
+				const dayOffset = 1 + (idx % days);
+				deck[cardId] = { ...c, dueDate: now + dayOffset * DAY_MS + (idx % 4) * 3_600_000 };
+				rescheduled += 1;
+				dirty = true;
+			});
+			if (dirty) {
+				writeLocalJson(lsKey, deck);
+				notifyStoreChanged(srsPrefixToStoreKey(lsKey.slice(4)), deck);
+			}
+		}
+	} catch { /* ignore */ }
+
+	scheduleDesktopSrsPush(true);
+	return { rescheduled, keptToday };
 }
 
 export function getCoreOfflineAudioClips(): string[] {

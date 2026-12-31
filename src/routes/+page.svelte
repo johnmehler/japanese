@@ -147,8 +147,10 @@
 		const trackParam = $page.url.searchParams.get('track');
 		if (trackParam?.toUpperCase() === 'N4') activeTrack = 'N4';
 		if (catchup === 'past') startPastTenseCatchUp();
-		else if (actionParam === 'due' && progress.calibrated) startGuidedSession(currentUnit, false);
-		else if (unitParam && progress.calibrated) {
+		else if (actionParam === 'due' && progress.calibrated) {
+			if (getDueReviewItems(progress, 15).length) startDueReviewsOnly();
+			else startGuidedSession(currentUnit, false);
+		} else if (unitParam && progress.calibrated) {
 			const u = FLUENCY_PATH.find((x) => x.order === Number(unitParam) || x.id === unitParam);
 			if (u) startGuidedSession(u, false);
 		} else if (notesParam) {
@@ -157,7 +159,10 @@
 		}
 		const onOpenDue = () => {
 			loadAll();
-			if (progress.calibrated) startGuidedSession(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0], false);
+			if (progress.calibrated) {
+				if (getDueReviewItems(progress, 15).length) startDueReviewsOnly();
+				else startGuidedSession(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0], false);
+			}
 		};
 		window.addEventListener('nihongo:start-due-review', onOpenDue);
 		return () => {

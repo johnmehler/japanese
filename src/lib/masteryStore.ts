@@ -87,7 +87,7 @@ export function recordAttempt(map: MasteryMap, key: string, isCorrect: boolean):
 		? 'flagged'
 		: streak >= 3 && prev.status !== 'known'
 			? 'known'
-			: prev.status === 'unseen'
+			: prev.status === 'unseen' || prev.status === 'flagged'
 				? 'learning'
 				: prev.status;
 

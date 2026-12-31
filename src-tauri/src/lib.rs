@@ -88,10 +88,21 @@ fn update_tray_tooltip(app: &AppHandle, readiness: &DaemonReadiness, config: &Da
         "Daemon paused".to_string()
     } else if readiness.snoozed {
         "Nudges snoozed".to_string()
-    } else if readiness.due_now_count > 0 {
+    } else if readiness.consolidation_count >= 2 {
         format!(
-            "{} due · ~{}% recall{}",
+            "{} missed ready to consolidate · {} queued",
+            readiness.consolidation_count, readiness.due_now_count
+        )
+    } else if readiness.due_now_count > 0 {
+        let backlog = if readiness.backlog_count > 0 {
+            format!(" (+{} backlog)", readiness.backlog_count)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} ready{} · ~{}% recall{}",
             readiness.due_now_count,
+            backlog,
             readiness.estimated_retention_pct,
             if readiness.optimal_now { " · Optimal now" } else { "" }
         )
@@ -256,6 +267,7 @@ fn update_daemon_config(
     config.quiet_start_hour = config.quiet_start_hour.min(23);
     config.quiet_end_hour = config.quiet_end_hour.min(23);
     config.min_due_batch = config.min_due_batch.clamp(1, 50);
+    config.max_session_due = config.max_session_due.clamp(5, 60);
     config.cooldown_minutes = config.cooldown_minutes.clamp(15, 360);
 
     {

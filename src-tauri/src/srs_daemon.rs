@@ -8,8 +8,19 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
+/// Cognitive short-term consolidation window: 20 minutes to 2 hours after a miss.
+/// Items older than 2 hours age out naturally into regular daily SM-2 review so the
+/// consolidation bucket can never rack up indefinitely while the app is closed.
+const CONSOLIDATION_MIN_MS: i64 = 20 * MINUTE_MS;
+const CONSOLIDATION_MAX_MS: i64 = 2 * HOUR_MS;
+const MAX_CONSOLIDATION_BATCH: usize = 8;
+
 fn default_true() -> bool {
     true
+}
+
+fn default_max_session_due() -> usize {
+    20
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +34,8 @@ pub struct DaemonConfig {
     pub quiet_start_hour: u8,
     pub quiet_end_hour: u8,
     pub min_due_batch: usize,
+    #[serde(default = "default_max_session_due")]
+    pub max_session_due: usize,
     pub cooldown_minutes: u64,
     pub snooze_until_ms: Option<i64>,
     pub muted_date: Option<String>,
@@ -43,6 +56,7 @@ impl Default for DaemonConfig {
             quiet_start_hour: 22,
             quiet_end_hour: 8,
             min_due_batch: 4,
+            max_session_due: default_max_session_due(),
             cooldown_minutes: 90,
             snooze_until_ms: None,
             muted_date: None,
@@ -89,11 +103,14 @@ pub struct DaemonRuntime {
 pub struct DaemonReadiness {
     pub total_tracked_cards: usize,
     pub due_now_count: usize,
+    pub raw_due_count: usize,
+    pub backlog_count: usize,
     pub due_path_count: usize,
     pub due_kana_count: usize,
     pub due_vocab_count: usize,
     pub due_other_count: usize,
     pub consolidation_count: usize,
+    pub consolidation_raw_count: usize,
     pub fresh_interval_due_count: usize,
     pub overdue_hours_max: f64,
     pub estimated_retention_pct: u32,
@@ -162,12 +179,12 @@ pub fn evaluate_readiness(
     local_hour: u8,
     today_str: &str,
 ) -> DaemonReadiness {
-    let mut due_now_count = 0_usize;
+    let mut raw_due_count = 0_usize;
     let mut due_path_count = 0_usize;
     let mut due_kana_count = 0_usize;
     let mut due_vocab_count = 0_usize;
     let mut due_other_count = 0_usize;
-    let mut consolidation_count = 0_usize;
+    let mut consolidation_raw_count = 0_usize;
     let mut fresh_interval_due_count = 0_usize;
     let mut overdue_hours_max = 0.0_f64;
     let mut retention_sum = 0.0_f64;
@@ -179,13 +196,18 @@ pub fn evaluate_readiness(
         let r = estimate_card_retrievability(card, now_ms);
         retention_sum += r;
 
-        let is_short_term_miss = card.status == "flagged" || (card.interval_days <= 0.0 && card.wrong > 0);
-        if is_short_term_miss && card.last_seen_ms > 0 {
+        // Only genuinely unrecovered misses (interval == 0 AND due now) belong in the 20-min consolidation window.
+        // Recovered cards (interval >= 1d) leave immediately, and anything older than 2 hours ages out cleanly
+        // into regular daily SM-2 review so consolidation never racks up while the app is closed.
+        let is_unrecovered_miss = card.interval_days <= 0.0
+            && card.due_at_ms <= now_ms
+            && (card.status == "flagged" || card.wrong > 0);
+        if is_unrecovered_miss && card.last_seen_ms > 0 {
             let age_ms = now_ms - card.last_seen_ms;
-            let ready_at = card.last_seen_ms + 20 * MINUTE_MS;
-            if age_ms >= 20 * MINUTE_MS && age_ms <= 8 * HOUR_MS {
-                consolidation_count += 1;
-            } else if age_ms >= 0 && age_ms < 20 * MINUTE_MS {
+            let ready_at = card.last_seen_ms + CONSOLIDATION_MIN_MS;
+            if age_ms >= CONSOLIDATION_MIN_MS && age_ms <= CONSOLIDATION_MAX_MS {
+                consolidation_raw_count += 1;
+            } else if age_ms >= 0 && age_ms < CONSOLIDATION_MIN_MS {
                 earliest_consolidation_ready = Some(match earliest_consolidation_ready {
                     Some(prev) => prev.min(ready_at),
                     None => ready_at,
@@ -194,7 +216,7 @@ pub fn evaluate_readiness(
         }
 
         if card.due_at_ms <= now_ms {
-            due_now_count += 1;
+            raw_due_count += 1;
             let overdue_h = ((now_ms - card.due_at_ms) as f64) / HOUR_MS as f64;
             if overdue_h > overdue_hours_max {
                 overdue_hours_max = overdue_h;
@@ -218,6 +240,11 @@ pub fn evaluate_readiness(
             });
         }
     }
+
+    let session_cap = config.max_session_due.clamp(5, 60);
+    let due_now_count = raw_due_count.min(session_cap);
+    let backlog_count = raw_due_count.saturating_sub(due_now_count);
+    let consolidation_count = consolidation_raw_count.min(MAX_CONSOLIDATION_BATCH);
 
     let total_tracked_cards = snapshot.cards.len();
     let estimated_retention_pct = if total_tracked_cards > 0 {
@@ -270,19 +297,28 @@ pub fn evaluate_readiness(
 
     let reason = if consolidation_count >= 2 {
         format!(
-            "{} missed items reached the 20-min memory consolidation window (~{}% recall)",
+            "{} recently missed items hit the 20-min consolidation window (last 2h · ~{}% recall)",
             consolidation_count, estimated_retention_pct
         )
     } else if fresh_interval_due_count >= 2 {
         format!(
-            "{} fresh SM-2 cards hit their 24h forgetting curve ({} total due · ~{}% recall)",
-            fresh_interval_due_count, due_now_count, estimated_retention_pct
+            "{} fresh SM-2 cards hit their 24h forgetting curve ({} queued · ~{}% recall)",
+            fresh_interval_due_count.min(session_cap),
+            due_now_count,
+            estimated_retention_pct
         )
     } else if due_now_count >= config.min_due_batch.max(1) {
-        format!(
-            "{} cards reached peak spaced-repetition recall (~{}% estimated retention)",
-            due_now_count, estimated_retention_pct
-        )
+        if backlog_count > 0 {
+            format!(
+                "{}-card review batch queued (+{} paced in backlog · ~{}% recall)",
+                due_now_count, backlog_count, estimated_retention_pct
+            )
+        } else {
+            format!(
+                "{} cards reached peak spaced-repetition recall (~{}% estimated retention)",
+                due_now_count, estimated_retention_pct
+            )
+        }
     } else if streak_at_risk {
         format!(
             "Protect your {}-day streak before quiet hours — quick 3-min review keeps momentum",
@@ -329,11 +365,14 @@ pub fn evaluate_readiness(
     DaemonReadiness {
         total_tracked_cards,
         due_now_count,
+        raw_due_count,
+        backlog_count,
         due_path_count,
         due_kana_count,
         due_vocab_count,
         due_other_count,
         consolidation_count,
+        consolidation_raw_count,
         fresh_interval_due_count,
         overdue_hours_max: (overdue_hours_max * 10.0).round() / 10.0,
         estimated_retention_pct,
@@ -373,28 +412,35 @@ pub fn should_fire_nudge(
 
 pub fn format_nudge_copy(readiness: &DaemonReadiness, snapshot: &SrsScheduleSnapshot) -> (String, String) {
     let title = if readiness.consolidation_count >= 2 {
-        "日本語 · Memory Consolidation Window".to_string()
+        format!("日本語 · 20-Min Consolidation ({} missed)", readiness.consolidation_count)
     } else if readiness.due_now_count > 0 {
-        format!("日本語 · {} Cards Ready for Optimal Recall", readiness.due_now_count)
+        format!("日本語 · {} Cards Ready for Review", readiness.due_now_count)
     } else {
         "日本語 · Keep Your Japanese Streak Alive".to_string()
     };
 
     let body = if readiness.consolidation_count >= 2 {
         format!(
-            "{} recently missed items are at peak re-encoding (~{}% recall). A 2-minute pass locks them into long-term memory.",
-            readiness.consolidation_count, readiness.estimated_retention_pct
+            "{} recently missed items (last 2h) are at peak re-encoding. A crisp 2-minute pass locks them into long-term memory.",
+            readiness.consolidation_count
         )
     } else if readiness.due_now_count > 0 {
-        let unit_hint = if snapshot.current_unit_title.is_empty() {
-            String::new()
+        if readiness.backlog_count > 0 {
+            format!(
+                "Focused {}-card batch queued (+{} paced in backlog · ~{}% recall). Click to run a quick 3-minute pass.",
+                readiness.due_now_count, readiness.backlog_count, readiness.estimated_retention_pct
+            )
         } else {
-            format!(" · {}", snapshot.current_unit_title)
-        };
-        format!(
-            "Estimated retention is ~{}%{}. Click to run a crisp 3-minute SM-2 review.",
-            readiness.estimated_retention_pct, unit_hint
-        )
+            let unit_hint = if snapshot.current_unit_title.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", snapshot.current_unit_title)
+            };
+            format!(
+                "Estimated retention is ~{}%{}. Click to run a crisp 3-minute SM-2 review.",
+                readiness.estimated_retention_pct, unit_hint
+            )
+        }
     } else {
         readiness.reason.clone()
     };
@@ -494,5 +540,34 @@ mod tests {
         // After 160m, nudge fires again
         let rt_old = DaemonRuntime { last_nudge_at_ms: Some(now - 165 * MINUTE_MS), consecutive_ignored: 1, last_known_reviews: 10 };
         assert!(should_fire_nudge(&daytime, &cfg, &rt_old, now, false));
+    }
+
+    #[test]
+    fn caps_backlog_and_expires_old_or_recovered_consolidation_items() {
+        let now = 1_800_000_000_000_i64;
+        let mut cards = Vec::new();
+        // 1. Recovered flagged card (interval 1.0, due tomorrow) must NOT trigger consolidation
+        cards.push(mk_card("mastery:kana:ぬ", 1400, 1.0, "flagged", 40));
+        // 2. Old unrecovered miss from 5 hours ago must expire out of the 20m-2h consolidation window
+        cards.push(mk_card("mastery:kana:ね", -300, 0.0, "flagged", 300));
+        // 3. 15 fresh unrecovered misses in the 20m-2h window must cap consolidation_count at 8
+        for i in 0..15 {
+            cards.push(mk_card(&format!("mastery:vocab:fresh{i}"), -30, 0.0, "flagged", 30));
+        }
+        // 4. 200 overdue mature cards must cap due_now_count at max_session_due (20)
+        for i in 0..200 {
+            cards.push(mk_card(&format!("mastery:vocab:old{i}"), -5000, 6.0, "known", 15000));
+        }
+
+        let snap = SrsScheduleSnapshot { cards, ..Default::default() };
+        let cfg = DaemonConfig::default(); // max_session_due = 20
+        let rt = DaemonRuntime::default();
+        let r = evaluate_readiness(&snap, &cfg, &rt, now, 14, "2026-12-30");
+
+        assert_eq!(r.consolidation_raw_count, 15);
+        assert_eq!(r.consolidation_count, MAX_CONSOLIDATION_BATCH);
+        assert_eq!(r.raw_due_count, 216); // 1 old + 15 fresh + 200 mature (recovered card is future)
+        assert_eq!(r.due_now_count, 20);
+        assert_eq!(r.backlog_count, 196);
     }
 }

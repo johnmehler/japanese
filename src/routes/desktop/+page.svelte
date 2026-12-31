@@ -6,7 +6,7 @@
 		clearSnoozeAndMute, clearTtsCache, getCoreOfflineAudioClips, getDaemonStatus, getTtsCacheStats,
 		isDesktopApp, listenDesktopEvent, loadDesktopSettings, pauseNudgesToday, playChimePreview,
 		prefetchOfflineAudioPack, saveDesktopSettings, saveLocalGeminiKey, scheduleDesktopSrsPush,
-		sendTestNudge, setAutostart, snoozeNudges, testOllamaConnection, updateDaemonConfig,
+		sendTestNudge, setAutostart, smoothOverdueBacklog, snoozeNudges, testOllamaConnection, updateDaemonConfig,
 		type ChimePreset, type DaemonConfig, type DaemonStatus, type DesktopAiMode, type DesktopSettings
 	} from '$lib/desktop';
 
@@ -141,6 +141,16 @@
 		if (updated) { status = updated; config = { ...updated.config }; notice = 'Nudges resumed — optimal recall monitoring active.'; }
 	}
 
+	async function handleSmoothBacklog() {
+		errorMsg = null; notice = null;
+		const keep = config?.max_session_due ?? 20;
+		const res = smoothOverdueBacklog(keep, 5);
+		await refresh();
+		notice = res.rescheduled > 0
+			? `Smoothed ${res.rescheduled} overdue cards evenly across the next 5 days (${res.keptToday} kept in today's focus queue). Zero mastery lost.`
+			: 'Your review queue is already balanced — no excess backlog to smooth.';
+	}
+
 	function persistFrontendSettings() {
 		saveDesktopSettings(settings);
 		notice = 'Desktop connection & AI preferences saved.';
@@ -265,17 +275,22 @@
 					<p class="rec-meta mono">Next optimal window: {fmtClock(r.next_optimal_at_ms)}</p>
 				</div>
 				<div class="head-actions">
-					{#if r.due_now_count > 0 || r.consolidation_count > 0}
-						<button type="button" class="btn btn-primary" onclick={() => goto(`${base}/?action=due`)}>Start Due Reviews ({r.due_now_count}) →</button>
+					{#if r.consolidation_count > 0}
+						<button type="button" class="btn btn-primary" onclick={() => goto(`${base}/?action=due`)}>Consolidate {r.consolidation_count} Missed →</button>
+					{:else if r.due_now_count > 0}
+						<button type="button" class="btn btn-primary" onclick={() => goto(`${base}/?action=due`)}>Start Review Batch ({r.due_now_count}) →</button>
+					{/if}
+					{#if r.backlog_count > 0}
+						<button type="button" class="btn btn-sm" onclick={handleSmoothBacklog} title="Spread excess overdue cards evenly across the next 5 days without losing progress">Smooth +{r.backlog_count} Backlog (5d)</button>
 					{/if}
 					<button type="button" class="btn btn-sm" onclick={refresh}>Refresh</button>
 				</div>
 			</div>
 
 			<div class="stat-grid" style="margin-bottom:0">
-				<div class="stat-card card"><span class="stat-label">Estimated Retention</span><strong>{r.estimated_retention_pct}%</strong><span class="stat-note">{r.total_tracked_cards} tracked SM-2 cards</span></div>
-				<div class="stat-card card"><span class="stat-label">Due Right Now</span><strong class:bad-c={r.due_now_count > 0}>{r.due_now_count}</strong><span class="stat-note">Path {r.due_path_count} · Kana {r.due_kana_count} · Vocab {r.due_vocab_count}</span></div>
-				<div class="stat-card card"><span class="stat-label">20-Min Consolidation</span><strong class:bad-c={r.consolidation_count > 0}>{r.consolidation_count}</strong><span class="stat-note">Missed items at peak re-encoding</span></div>
+				<div class="stat-card card"><span class="stat-label">Estimated Retention</span><strong>{r.estimated_retention_pct}%</strong><span class="stat-note">{r.total_tracked_cards} deduplicated SM-2 cards</span></div>
+				<div class="stat-card card"><span class="stat-label">Session Queue (Cap {config.max_session_due})</span><strong class:bad-c={r.due_now_count > 0}>{r.due_now_count}</strong><span class="stat-note">{r.backlog_count > 0 ? `+${r.backlog_count} paced in backlog` : `Path ${r.due_path_count} · Kana ${r.due_kana_count} · Vocab ${r.due_vocab_count}`}</span></div>
+				<div class="stat-card card"><span class="stat-label">20-Min Consolidation</span><strong class:bad-c={r.consolidation_count > 0}>{r.consolidation_count}</strong><span class="stat-note">Unrecovered misses in last 20m–2h (max 8)</span></div>
 				<div class="stat-card card"><span class="stat-label">24h Decay Frontier</span><strong>{r.fresh_interval_due_count}</strong><span class="stat-note">{r.overdue_hours_max > 0 ? `Max overdue ${r.overdue_hours_max}h` : 'Zero overdue backlog'}</span></div>
 			</div>
 
@@ -353,6 +368,11 @@
 				<label class="field-box">
 					<span>Min Due Batch ({config.min_due_batch} cards)</span>
 					<input type="range" min="1" max="20" step="1" bind:value={config.min_due_batch}
+						onchange={() => config && persistDaemonConfig(config)} />
+				</label>
+				<label class="field-box">
+					<span>Max Session Due Cap ({config.max_session_due} cards)</span>
+					<input type="range" min="10" max="50" step="5" bind:value={config.max_session_due}
 						onchange={() => config && persistDaemonConfig(config)} />
 				</label>
 				<label class="field-box">

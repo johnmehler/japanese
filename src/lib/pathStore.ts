@@ -56,13 +56,18 @@ export function calibrateStartUnit(startIndex: number): PathProgress {
 	const unitMastery: Record<string, MasteryLevel> = {};
 	const lessonsRead: Record<string, boolean> = {};
 	const srsCards: Record<string, CardState> = {};
-	const dueDate = Date.now() + 6 * DAY_MS;
+	const now = Date.now();
+	let itemIdx = 0;
 	for (let i = 0; i < clamped; i++) {
 		const unit = FLUENCY_PATH[i];
 		unitMastery[unit.id] = 4;
 		lessonsRead[unit.id] = true;
 		for (const item of unit.items) {
-			srsCards[item.id] = { id: item.id, easeFactor: 2.5, interval: 6, repetitions: 2, dueDate };
+			// Stagger calibrated/placed-out items across 14–42 days so they never expire in one avalanche
+			const staggerDays = 14 + (itemIdx % 29);
+			const interval = 14 + (itemIdx % 15);
+			srsCards[item.id] = { id: item.id, easeFactor: 2.5, interval, repetitions: 3, dueDate: now + staggerDays * DAY_MS };
+			itemIdx += 1;
 		}
 	}
 	const next: PathProgress = { ...createDefaultPathProgress(), calibrated: true, currentUnitIndex: clamped, unitMastery, lessonsRead, srsCards };
@@ -73,9 +78,27 @@ export function calibrateStartUnit(startIndex: number): PathProgress {
 export function getDueReviewItems(progress: PathProgress, maxItems = 15): PathItem[] {
 	const now = Date.now();
 	const map = getAllPathItemsMap();
+	const kanaUnitsMastered =
+		progress.currentUnitIndex >= 5 || (progress.unitMastery['u5-katakana-2'] ?? 0) >= 4;
+
+	const tier = (c: CardState) => (c.interval <= 0 ? 0 : c.interval <= 6 ? 1 : 2);
+
 	return Object.entries(progress.srsCards)
-		.filter(([, c]) => c.dueDate <= now && map.has(c.id))
-		.sort((a, b) => a[1].dueDate - b[1].dueDate)
+		.filter(([id, c]) => {
+			if (c.dueDate > now) return false;
+			const item = map.get(id);
+			if (!item) return false;
+			// Once Kana Units 1–5 are mastered, skip clean non-failed kana cards so vocab/grammar aren't buried
+			if (kanaUnitsMastered && item.category === 'kana' && c.interval > 0) return false;
+			return true;
+		})
+		.sort((a, b) => {
+			const ta = tier(a[1]);
+			const tb = tier(b[1]);
+			if (ta !== tb) return ta - tb;
+			// Within each tier, surface the most recently due/active items first rather than ancient stale backlog
+			return b[1].dueDate - a[1].dueDate;
+		})
 		.slice(0, maxItems)
 		.map(([id]) => map.get(id)!);
 }
