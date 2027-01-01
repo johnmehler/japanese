@@ -3,8 +3,11 @@
 	import { base } from '$app/paths';
 	import {
 		ALL_ASSESSMENTS, N4_ASSESSMENTS, SYLLABUS_ASSESSMENTS, computeCourseAverage, computeN5Readiness,
-		getAssessmentById, isAssessmentUnlocked, loadTranscript, toLetterGrade, type TranscriptState
+		getAssessmentById, getAssessmentProgress, loadTranscript, toLetterGrade,
+		type TranscriptState
 	} from '$lib/assessments';
+	import { createDefaultConversationState, loadConversationState, type ConversationState } from '$lib/conversations';
+	import { createDefaultState as createDefaultSocraticState, loadSocraticState, type SocraticState } from '$lib/socratic';
 	import { FLUENCY_PATH, getAllGrammarItems } from '$lib/data/path';
 	import { createDefaultPathProgress, getMasteredUnitCount, getUnlockedKanjiSet, loadPathProgress, type PathProgress } from '$lib/pathStore';
 	import { KANJI_LIST } from '$lib/data/kanji';
@@ -20,6 +23,8 @@
 	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
 	let mastery = $state<MasteryMap>({});
 	let mistakeLog = $state<Record<string, MistakeEntry>>({});
+	let socraticState = $state<SocraticState>(createDefaultSocraticState());
+	let convState = $state<ConversationState>(createDefaultConversationState());
 	let auditText = $state('');
 	let auditing = $state(false);
 	let auditError = $state<string | null>(null);
@@ -40,6 +45,7 @@
 		const loadAll = () => {
 			progress = loadPathProgress(); transcript = loadTranscript();
 			mastery = loadMasteryMap(); mistakeLog = loadMistakeLog();
+			socraticState = loadSocraticState(); convState = loadConversationState();
 		};
 		loadAll();
 		window.addEventListener(SYNC_UPDATED_EVENT, loadAll);
@@ -51,7 +57,13 @@
 	let courseAvg = $derived(computeCourseAverage(transcript));
 	let examsPassed = $derived(SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
 	let n4ExamsPassed = $derived(N4_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
-	let quizletsPassed = $derived(Object.entries(transcript.bestByAssessment).filter(([id, a]) => id.startsWith('quizlet:') && a.passed).length);
+	let quizletBests = $derived(
+		Object.entries(transcript.bestByAssessment)
+			.filter(([id]) => id.startsWith('quizlet:'))
+			.sort(([, a], [, b]) => b.date - a.date)
+	);
+	let quizletsPassed = $derived(quizletBests.filter(([, a]) => a.passed).length);
+	let unlockCtx = $derived({ mastery, socratic: socraticState, conversations: convState });
 	let failedAttempts = $derived(transcript.attempts.filter((a) => !a.passed).length);
 
 	let kanaStats = $derived.by(() => {
@@ -176,7 +188,7 @@
 {/if}
 
 <div class="stat-grid">
-	<div class="stat-card card"><span class="stat-label">Graded Exams Passed</span><strong>{examsPassed} / {SYLLABUS_ASSESSMENTS.length}</strong><span class="stat-note">{failedAttempts} failed attempt{failedAttempts === 1 ? '' : 's'} on record</span></div>
+	<div class="stat-card card"><span class="stat-label">Syllabus Checkpoints</span><strong>{examsPassed + n4ExamsPassed} / {ALL_ASSESSMENTS.length}</strong><span class="stat-note">N5: {examsPassed}/{SYLLABUS_ASSESSMENTS.length} · N4: {n4ExamsPassed}/{N4_ASSESSMENTS.length} · {quizletsPassed} quizlets</span></div>
 	<div class="stat-card card"><span class="stat-label">Syllabus Units</span><strong>{unitsMastered} / {FLUENCY_PATH.length}</strong><span class="stat-note">Current: Unit {currentUnit.order}</span></div>
 	<div class="stat-card card"><span class="stat-label">True Kana Mastery</span><strong>{kanaStats.known} / {totalKana}</strong><span class="stat-note">{kanaStats.accuracy !== null ? `${kanaStats.accuracy}% accuracy (✓${kanaStats.correct} / ✗${kanaStats.wrong})` : 'No kana reps logged yet'}</span></div>
 	<div class="stat-card card"><span class="stat-label">True Vocab Mastery</span><strong>{vocabStats.known} / {totalVocab}</strong><span class="stat-note">{vocabStats.accuracy !== null ? `${vocabStats.accuracy}% accuracy (✓${vocabStats.correct} / ✗${vocabStats.wrong})` : 'No vocab reps logged yet'}</span></div>
@@ -184,17 +196,32 @@
 
 <section class="panel card">
 	<div class="panel-head">
-		<h2>Official Examination Record</h2>
-		<a href={`${base}/exam`} class="btn btn-sm">Exam Room →</a>
+		<div>
+			<h2>Official Examination Record</h2>
+			<p class="panel-sub">All {SYLLABUS_ASSESSMENTS.length} JLPT N5 checkpoints (Quarters 1–4) and {N4_ASSESSMENTS.length} JLPT N4 checkpoints (Quarters 1–3).</p>
+		</div>
+		<div class="head-actions">
+			<a href={`${base}/exam?tab=quizlets`} class="btn btn-ghost btn-sm">Quizlets ({quizletsPassed} passed) →</a>
+			<a href={`${base}/exam`} class="btn btn-sm">Exam Room →</a>
+		</div>
 	</div>
+
+	<h3 style="font-size:0.9rem;margin:0.4rem 0 0.35rem;color:var(--text-secondary)">Stage 1 · JLPT N5 Checkpoints ({examsPassed}/{SYLLABUS_ASSESSMENTS.length})</h3>
 	<div class="record-table">
-		{#each SYLLABUS_ASSESSMENTS as def}
+		{#each SYLLABUS_ASSESSMENTS as def (def.id)}
 			{@const best = transcript.bestByAssessment[def.id]}
-			{@const unlocked = isAssessmentUnlocked(def, progress)}
+			{@const prog = getAssessmentProgress(def, progress, transcript, unlockCtx)}
+			{@const unlocked = prog.unlocked}
 			<div class="rec-row">
-				<div class="rec-main">
-					<strong>{def.title}</strong>
-					<span class="rec-meta">After Unit {def.unlockAfterUnitOrder} · Pass bar {def.passPercent}%</span>
+				<div class="rec-main" style="flex:1;min-width:220px">
+					<div class="chip-row">
+						<span class="badge" style="font-size:0.7rem">{def.tierLabel}</span>
+						<strong>{def.title}</strong>
+					</div>
+					<span class="rec-meta">After Unit {def.unlockAfterUnitOrder} · Pass bar {def.passPercent}%{#if !best?.passed} · Unlock readiness {prog.overallPct}%{/if}</span>
+					{#if !best?.passed}
+						<div class="progress-bar" style="height:4px;max-width:280px;margin-top:0.2rem"><div class="progress-fill" style={`width: ${prog.overallPct}%`}></div></div>
+					{/if}
 				</div>
 				<div class="rec-right">
 					{#if best}
@@ -202,13 +229,67 @@
 						<span class="badge" class:badge-success={best.passed} class:badge-primary={!best.passed}>{best.passed ? 'PASS' : 'FAIL'} · {best.letterGrade} ({best.finalPercent}%)</span>
 						<a href={`${base}/exam?review=${best.date}`} class="btn btn-ghost btn-xs">Review</a>
 					{:else}
-						<span class="badge">{unlocked ? 'DUE' : 'NOT TAKEN'}</span>
+						<span class="badge" class:badge-primary={unlocked}>{unlocked ? 'DUE' : `${prog.overallPct}% READY`}</span>
 					{/if}
-					<a href={`${base}/exam?id=${def.id}`} class="btn btn-xs">{best ? 'Retake' : 'Sit'}</a>
+					<a href={best || unlocked ? `${base}/exam?id=${def.id}` : `${base}/exam#${def.id}`} class="btn btn-xs">{best ? 'Retake' : unlocked ? 'Sit' : 'Progress'}</a>
 				</div>
 			</div>
 		{/each}
 	</div>
+
+	<h3 style="font-size:0.9rem;margin:1rem 0 0.35rem;color:var(--text-secondary)">Stage 2 · JLPT N4 Checkpoints ({n4ExamsPassed}/{N4_ASSESSMENTS.length})</h3>
+	<div class="record-table">
+		{#each N4_ASSESSMENTS as def (def.id)}
+			{@const best = transcript.bestByAssessment[def.id]}
+			{@const prog = getAssessmentProgress(def, progress, transcript, unlockCtx)}
+			{@const unlocked = prog.unlocked}
+			<div class="rec-row">
+				<div class="rec-main" style="flex:1;min-width:220px">
+					<div class="chip-row">
+						<span class="badge badge-indigo" style="font-size:0.7rem">{def.tierLabel}</span>
+						<strong>{def.title}</strong>
+					</div>
+					<span class="rec-meta">Pass bar {def.passPercent}%{#if !best?.passed} · Unlock readiness {prog.overallPct}%{/if}</span>
+					{#if !best?.passed}
+						<div class="progress-bar" style="height:4px;max-width:280px;margin-top:0.2rem"><div class="progress-fill" style={`width: ${prog.overallPct}%`}></div></div>
+					{/if}
+				</div>
+				<div class="rec-right">
+					{#if best}
+						<span class="mono rec-meta">Written {best.writtenPercent}%{#if best.socraticPercent !== null} · Oral {best.socraticPercent}%{/if}</span>
+						<span class="badge" class:badge-success={best.passed} class:badge-primary={!best.passed}>{best.passed ? 'PASS' : 'FAIL'} · {best.letterGrade} ({best.finalPercent}%)</span>
+						<a href={`${base}/exam?review=${best.date}`} class="btn btn-ghost btn-xs">Review</a>
+					{:else}
+						<span class="badge" class:badge-primary={unlocked}>{unlocked ? 'DUE' : `${prog.overallPct}% READY`}</span>
+					{/if}
+					<a href={best || unlocked ? `${base}/exam?id=${def.id}` : `${base}/exam#${def.id}`} class="btn btn-xs">{best ? 'Retake' : unlocked ? 'Sit' : 'Progress'}</a>
+				</div>
+			</div>
+		{/each}
+	</div>
+
+	{#if quizletBests.length}
+		<h3 style="font-size:0.9rem;margin:1rem 0 0.35rem;color:var(--text-secondary)">Post-Lesson Quizlets ({quizletsPassed} passed)</h3>
+		<div class="record-table">
+			{#each quizletBests as [id, best] (id)}
+				{@const def = getAssessmentById(id)}
+				<div class="rec-row">
+					<div class="rec-main" style="flex:1;min-width:220px">
+						<div class="chip-row">
+							<span class="badge" style="font-size:0.7rem">{def.tierLabel}</span>
+							<strong>{def.title}</strong>
+						</div>
+						<span class="rec-meta mono">{new Date(best.date).toLocaleDateString()}</span>
+					</div>
+					<div class="rec-right">
+						<span class="badge" class:badge-success={best.passed} class:badge-primary={!best.passed}>{best.passed ? 'PASS' : 'FAIL'} · {best.letterGrade} ({best.finalPercent}%)</span>
+						<a href={`${base}/exam?review=${best.date}`} class="btn btn-ghost btn-xs">Review</a>
+						<a href={`${base}/exam?id=${id}`} class="btn btn-xs">Retake</a>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </section>
 
 <section class="panel card">
