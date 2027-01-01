@@ -334,6 +334,7 @@
 		<button type="button" class="btn" class:btn-primary={viewMode === 'explore'} onclick={() => (viewMode = 'explore')}>Radical Explorer</button>
 		<button type="button" class="btn" class:btn-primary={viewMode === 'drill' && drillType === 'meaning'} onclick={() => startDrill('meaning')}>SRS: Meanings</button>
 		<button type="button" class="btn" class:btn-primary={viewMode === 'drill' && drillType === 'reading'} onclick={() => startDrill('reading')}>SRS: Readings</button>
+		<a href={`${base}/exam?id=quizlet:kanji:${selectedJlpt === 'N4' ? 'N4' : 'N5'}:${selectedGroup === 'all' ? 'nature-elements' : selectedGroup}`} class="btn btn-ghost">Kanji Quizlet →</a>
 	</div>
 </div>
 
@@ -573,8 +574,11 @@
 				{/each}
 			</div>
 			<div class="head-actions">
-				<button type="button" class="btn btn-primary" onclick={() => startGuidedLesson()}>Learn Next 5 Kanji →</button>
-				<button type="button" class="btn" onclick={() => (viewMode = 'explore')}>Back to Explorer</button>
+				{#if guidedBatch[0]}
+					<a href={`${base}/exam?id=quizlet:kanji:${guidedBatch[0].jlpt}:${guidedBatch[0].group}`} class="btn btn-primary">Take Graded Kanji Quizlet →</a>
+				{/if}
+				<button type="button" class="btn" onclick={() => startGuidedLesson()}>Learn Next 5 Kanji →</button>
+				<button type="button" class="btn btn-ghost" onclick={() => (viewMode = 'explore')}>Back to Explorer</button>
 			</div>
 		</section>
 	{/if}

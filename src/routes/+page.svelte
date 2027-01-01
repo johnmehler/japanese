@@ -17,7 +17,7 @@
 	import { getKana } from '$lib/data/kana';
 	import { getKanjiByChar } from '$lib/data/kanji';
 	import { getN5VocabForPathUnit, n4Vocab, n5TopicUnits, n5Vocab } from '$lib/data/vocab';
-	import { SYLLABUS_ASSESSMENTS, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
+	import { SYLLABUS_ASSESSMENTS, getAssessmentProgress, getNextDueAssessment, isAssessmentUnlocked, loadTranscript, type TranscriptState } from '$lib/assessments';
 	import {
 		N5_MANDATORY_CONVERSATIONS, createDefaultConversationState, getBlockingConversationForUnit,
 		getNextDueMandatoryConversation, isConversationUnlocked, loadConversationState, type ConversationState
@@ -125,7 +125,7 @@
 	let weakVocabCount = $derived(Object.entries(mastery).filter(([k, r]) => k.startsWith('vocab:') && isWeakOrFlagged(r)).length);
 	let runningMistakes = $derived(getSortedMistakes(mistakeLog));
 	let repeatMistakeCount = $derived(runningMistakes.filter((m) => m.missCount >= 2).length);
-	let dueAssessment = $derived(getNextDueAssessment(progress, transcript));
+	let dueAssessment = $derived(getNextDueAssessment(progress, transcript, { mastery, socratic: socraticState, conversations: convState }));
 	let roadmap = $derived(buildFullRoadmap(progress, mastery, transcript, socraticState, convState));
 	let vocabPacing = $derived(roadmap.n5VocabPacing);
 	let blockingVocab = $derived(vocabPacing.isBlockedForCurrent ? vocabPacing.earliestUnmastered : null);
@@ -437,7 +437,7 @@
 		}
 	}
 
-	const cpBadgeLabel = (kind: string) => kind === 'quiz' ? 'GRADED QUIZ' : kind === 'unit-test' ? 'UNIT TEST' : kind === 'midterm' ? 'N5 MIDTERM' : 'JLPT N5 MOCK FINAL';
+	const cpBadgeLabel = (kind: string) => kind === 'quizlet' ? 'QUIZLET' : kind === 'quiz' ? 'SECTION QUIZ' : kind === 'unit-test' ? 'QUARTER EXAM' : kind === 'midterm' ? 'MIDTERM EXAM' : 'MOCK FINAL';
 </script>
 
 <svelte:window onkeydown={handleDrillKey} />
@@ -694,6 +694,7 @@
 						</div>
 						<div class="head-actions">
 							<button type="button" class="btn btn-ghost btn-sm" onclick={() => toggleUnitNotes(unit.id)}>{expandedNotesUnitId === unit.id ? 'Hide Notes' : 'Lesson Notes'}</button>
+							{#if (isMastered || isCurrent) && !cp}<a href={`${base}/exam?id=quizlet:unit:${unit.order}`} class="btn btn-ghost btn-sm">{transcript.bestByAssessment[`quizlet:unit:${unit.order}`]?.passed ? `Quizlet ${transcript.bestByAssessment[`quizlet:unit:${unit.order}`].letterGrade} ✓` : 'Unit Quizlet →'}</a>{/if}
 							{#if unit.order >= 7 && unit.order <= 10 && !isLocked}<a href={`${base}/verbs`} class="btn btn-ghost btn-sm">Verb Lab →</a>{/if}
 							{#if chVocab.length && !isLocked}<a href={`${base}/vocab?pathUnit=${unit.order}`} class="btn btn-ghost btn-sm">Vocab Topics →</a>{/if}
 							{#if convBlock}<a href={`${base}/tutor?conv=${convBlock.id}`} class="btn btn-primary btn-sm">Start Chat →</a>
@@ -731,23 +732,31 @@
 				{/if}
 
 				{#if cp}
-					{@const cpUnlocked = isAssessmentUnlocked(cp, progress, transcript)}
+					{@const cpProg = getAssessmentProgress(cp, progress, transcript, { mastery, socratic: socraticState, conversations: convState })}
+					{@const cpUnlocked = cpProg.unlocked}
 					{@const cpBest = transcript.bestByAssessment[cp.id]}
+					{@const cpNext = cpProg.requirements.find((r) => !r.met)}
 					<article class="rec-row card cp-card" class:cp-due={cpUnlocked && !cpBest?.passed} class:cp-passed={cpBest?.passed} class:locked={!cpUnlocked && !cpBest}>
-						<div class="unit-left">
+						<div class="unit-left" style="flex:1;min-width:240px">
 							<span class="status-dot mono">{cpBest?.passed ? cpBest.letterGrade : cp.kind === 'quiz' ? 'Q' : '★'}</span>
-							<div>
+							<div style="flex:1;min-width:0">
 								<div class="chip-row">
 									<span class="badge" class:badge-primary={cp.kind !== 'quiz'}>{cpBadgeLabel(cp.kind)}</span>
 									{#if cpBest?.passed}<span class="badge badge-success">Passed · {cpBest.finalPercent}%</span>
-									{:else if cpUnlocked}<span class="badge badge-primary">Due Now</span>
-									{:else}<span class="rec-meta">Pass {cp.passPercent}% required</span>{/if}
+									{:else if cpUnlocked}<span class="badge badge-primary">Due Now · {cpProg.overallPct}% ready</span>
+									{:else}<span class="mono rec-meta">Unlock progress: {cpProg.overallPct}% ({cpProg.metCount}/{cpProg.totalCount})</span>{/if}
 								</div>
 								<strong style="font-size:0.98rem">{cp.title} <span class="sub-jp">{cp.jp}</span></strong>
+								{#if !cpBest?.passed}
+									<div style="max-width:420px;margin-top:0.28rem">
+										<div class="progress-bar" style="height:5px"><div class="progress-fill" style={`width: ${cpProg.overallPct}%`}></div></div>
+										{#if cpNext}<span class="rec-meta" style="display:block;margin-top:0.16rem">Next to unlock: {cpNext.label} — {cpNext.detail}</span>{/if}
+									</div>
+								{/if}
 							</div>
 						</div>
-						<a href={`${base}/exam?id=${cp.id}`} class="btn btn-sm" class:btn-primary={cpUnlocked && !cpBest?.passed}>
-							{cpBest?.passed ? 'Retake' : cpUnlocked ? `Take ${cp.kind === 'quiz' ? 'Quiz' : 'Exam'} →` : 'Preview'}
+						<a href={cpBest?.passed || cpUnlocked ? `${base}/exam?id=${cp.id}` : `${base}/exam#${cp.id}`} class="btn btn-sm" class:btn-primary={cpUnlocked && !cpBest?.passed}>
+							{cpBest?.passed ? 'Retake' : cpUnlocked ? `Take ${cp.kind === 'quiz' ? 'Quiz' : 'Exam'} →` : 'View Progress →'}
 						</a>
 					</article>
 				{/if}

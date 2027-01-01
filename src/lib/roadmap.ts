@@ -1,6 +1,6 @@
 import {
-	N4_ASSESSMENTS, SYLLABUS_ASSESSMENTS, computeN5Readiness, isAssessmentUnlocked,
-	type AssessmentDef, type TranscriptState
+	N4_ASSESSMENTS, SYLLABUS_ASSESSMENTS, computeN5Readiness, getAssessmentById, getAssessmentProgress,
+	getRetentionCheckStatus, isAssessmentUnlocked, type AssessmentDef, type TranscriptState, type UnlockContext
 } from '$lib/assessments';
 import {
 	FREE_CONVERSATIONS, N4_MANDATORY_CONVERSATIONS, N5_MANDATORY_CONVERSATIONS,
@@ -117,29 +117,40 @@ function unitStatus(unit: PathUnit, progress: PathProgress): NodeStatus {
 	return idx < progress.currentUnitIndex ? 'active' : 'upcoming';
 }
 
-function makeExamNode(cp: AssessmentDef, progress: PathProgress, transcript: TranscriptState): RoadmapNode {
-	const unlocked = isAssessmentUnlocked(cp, progress, transcript);
+function makeExamNode(cp: AssessmentDef, progress: PathProgress, transcript: TranscriptState, ctx?: UnlockContext): RoadmapNode {
+	const prog = getAssessmentProgress(cp, progress, transcript, ctx);
+	const unlocked = prog.unlocked;
 	const best = transcript.bestByAssessment[cp.id];
-	const status: NodeStatus = best?.passed ? 'done' : unlocked ? 'due' : 'locked';
+	const retention = getRetentionCheckStatus(cp, transcript);
+	const status: NodeStatus = best?.passed ? (retention.due ? 'active' : 'done') : unlocked ? 'due' : 'locked';
+	const nextUnmet = prog.requirements.find((r) => !r.met);
 	return {
 		id: `exam:${cp.id}`,
-		title: cp.title.replace(/^(?:Quiz \d+: |Unit Test \d+: |N5 Midterm Exam: |N4 Midterm: )/, ''),
+		title: cp.title.replace(/^(?:Section Quiz \d+: |Quarter \d+ Exam: |N5 Midterm Exam: |N4 Section Quiz \d+: |N4 Midterm Exam: )/, ''),
 		jp: cp.jp,
 		subtitle: best?.passed
-			? `Passed · ${best.letterGrade} (${best.finalPercent}%)`
+			? retention.due
+				? `Passed ${best.letterGrade} (${best.finalPercent}%) · ${retention.daysSince}d ago — retention check`
+				: `Passed · ${best.letterGrade} (${best.finalPercent}%) · ${cp.tierLabel}`
 			: best
 				? `Last attempt ${best.finalPercent}% — retake (${cp.passPercent}% to pass)`
 				: unlocked
-					? `Ready now · ${cp.questionCount} Qs${cp.hasSocraticSection ? ' + Oral' : ''}`
-					: cp.jlpt === 'N4'
-						? 'Unlocks after JLPT N5 Mock Final'
-						: `Unlocks after Unit ${cp.unlockAfterUnitOrder} · ${cp.passPercent}% pass`,
+					? `Ready now · ${cp.questionCount} Qs${cp.hasSocraticSection ? ' + Oral' : ''} (${prog.overallPct}% ready)`
+					: nextUnmet
+						? `Unlock ${prog.overallPct}% · ${nextUnmet.label} (${nextUnmet.done}/${nextUnmet.total})`
+						: `${cp.tierLabel} · ${prog.overallPct}% ready`,
 		status,
-		badge: best?.passed ? `${best.letterGrade} ${best.finalPercent}%` : unlocked ? 'DUE' : cp.kind === 'final' ? 'FINAL' : undefined,
+		done: best?.passed ? 100 : prog.overallPct,
+		total: 100,
+		badge: best?.passed
+			? (retention.due ? `REFRESH · ${best.letterGrade}` : `${best.letterGrade} ${best.finalPercent}%`)
+			: unlocked
+				? 'DUE'
+				: `${prog.overallPct}%`,
 		action: {
 			kind: 'href',
-			label: best?.passed ? 'Retake' : unlocked ? 'Take Exam' : 'Challenge',
-			href: `/exam?id=${cp.id}`
+			label: best?.passed ? (retention.due ? 'Refresh' : 'Retake') : unlocked ? (cp.kind === 'quiz' ? 'Take Quiz' : 'Take Exam') : 'View Progress',
+			href: best?.passed || unlocked ? `/exam?id=${cp.id}` : `/exam#${cp.id}`
 		}
 	};
 }
@@ -409,6 +420,9 @@ export function buildFullRoadmap(
 	const phase3Status: NodeStatus = [8, 9, 10].every((o) => (progress.unitMastery[byOrder(o).id] ?? 0) >= 4) && Boolean(conversations.completed['conv-2-daily-plans']) && Boolean(conversations.completed['conv-3-station-favors']) ? 'done' : currentOrder >= 8 && currentOrder <= 10 ? 'active' : currentOrder > 10 ? 'active' : 'upcoming';
 	const phase4Status: NodeStatus = n5ReadyForN4 ? 'done' : currentOrder >= 11 ? 'active' : 'upcoming';
 
+	const unlockCtx: UnlockContext = { mastery, socratic, conversations };
+	const mkExam = (id: string) => makeExamNode(getAssessmentById(id), progress, transcript, unlockCtx);
+
 	const n5Phases: RoadmapPhase[] = [
 		{
 			id: 'n5-p1', number: 1, title: 'Sound & Script Foundation', jp: '仮名・部首入門',
@@ -470,8 +484,8 @@ export function buildFullRoadmap(
 					}
 				],
 				exams: [
-					makeExamNode(SYLLABUS_ASSESSMENTS[0], progress, transcript),
-					makeExamNode(SYLLABUS_ASSESSMENTS[1], progress, transcript)
+					mkExam('quiz-1-hiragana'),
+					mkExam('quiz-2-kana-complete')
 				]
 			}
 		},
@@ -508,7 +522,10 @@ export function buildFullRoadmap(
 				conversations: [
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[0], progress, conversations, n5ReadyForN4)
 				],
-				exams: [makeExamNode(SYLLABUS_ASSESSMENTS[2], progress, transcript)]
+				exams: [
+					mkExam('quiz-n5-u6-core'),
+					mkExam('midterm-foundations')
+				]
 			}
 		},
 		{
@@ -536,7 +553,8 @@ export function buildFullRoadmap(
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[2], progress, conversations, n5ReadyForN4)
 				],
 				exams: [
-					makeExamNode(SYLLABUS_ASSESSMENTS[3], progress, transcript),
+					mkExam('quiz-3-kanji-verbs'),
+					mkExam('q3-exam-verbs-te'),
 					{
 						id: 'lab:verbs', title: 'Verb Conjugation Reflex', jp: '活用ドリル',
 						subtitle: 'Drill Godan/Ichidan classification & tense stems',
@@ -567,8 +585,8 @@ export function buildFullRoadmap(
 					makeConversationNode(N5_MANDATORY_CONVERSATIONS[3], progress, conversations, n5ReadyForN4)
 				],
 				exams: [
-					makeExamNode(SYLLABUS_ASSESSMENTS[4], progress, transcript),
-					makeExamNode(SYLLABUS_ASSESSMENTS[5], progress, transcript)
+					mkExam('unit-test-2-n5-grammar'),
+					mkExam('final-n5-mock')
 				]
 			}
 		}
@@ -578,7 +596,7 @@ export function buildFullRoadmap(
 		const s = n5VocabByUnit(o);
 		return s.known < s.total;
 	}) ?? 6;
-	const nextN5Exam = SYLLABUS_ASSESSMENTS.find((a) => !transcript.bestByAssessment[a.id]?.passed) ?? SYLLABUS_ASSESSMENTS[5];
+	const nextN5Exam = SYLLABUS_ASSESSMENTS.find((a) => !transcript.bestByAssessment[a.id]?.passed) ?? SYLLABUS_ASSESSMENTS[SYLLABUS_ASSESSMENTS.length - 1];
 	const nextN5Conv = dueConversation ?? N5_MANDATORY_CONVERSATIONS.find((c) => !conversations.completed[c.id]) ?? N5_MANDATORY_CONVERSATIONS[0];
 	const scriptDone = kanaKnown + n5KanjiCombined;
 	const scriptTotal = kanaTotal + n5KanjiTotal;
@@ -647,10 +665,10 @@ export function buildFullRoadmap(
 			id: 'exams', num: 5, title: 'Checkpoints', jp: '試験', tone: 'plum',
 			done: n5ExamsPassed, total: SYLLABUS_ASSESSMENTS.length, pct: pct(n5ExamsPassed, SYLLABUS_ASSESSMENTS.length), unitLabel: 'passed',
 			nextTodo: n5ExamsPassed >= SYLLABUS_ASSESSMENTS.length
-				? 'All 6 N5 exams passed!'
-				: isAssessmentUnlocked(nextN5Exam, progress, transcript)
-					? `Due now: ${nextN5Exam.title.split(':')[0]}`
-					: `${nextN5Exam.title.split(':')[0]} after U${nextN5Exam.unlockAfterUnitOrder}`,
+				? `All ${SYLLABUS_ASSESSMENTS.length} N5 exams passed!`
+				: isAssessmentUnlocked(nextN5Exam, progress, transcript, unlockCtx)
+					? `Due now: ${nextN5Exam.tierLabel}`
+					: `${nextN5Exam.tierLabel} after U${nextN5Exam.unlockAfterUnitOrder}`,
 			nextAction: { kind: 'href', label: 'Exam Room', href: `/exam?id=${nextN5Exam.id}` },
 			labHref: '/exam'
 		}
@@ -759,7 +777,10 @@ export function buildFullRoadmap(
 				],
 				'n4-vocab': [mkN4VocabNode(1, 'Work, School & Plans'), mkN4VocabNode(2, 'Family, Social & Keigo')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[0], progress, conversations, n5ReadyForN4)],
-				'n4-exams': [mkSocraticNode('vocab-verbs-collocations', 'vocab-context', 'Natural Collocations', '連語表現', '薬を飲む / 眼鏡をかける / 着る vs はく', 'Quiz me Socratically on natural Japanese verb collocations like 薬を飲む, 眼鏡をかける, and 着る vs はく.')]
+				'n4-exams': [
+					mkExam('quiz-n4-q1-perspective'),
+					mkSocraticNode('vocab-verbs-collocations', 'vocab-context', 'Natural Collocations', '連語表現', '薬を飲む / 眼鏡をかける / 着る vs はく', 'Quiz me Socratically on natural Japanese verb collocations like 薬を飲む, 眼鏡をかける, and 着る vs はく.')
+				]
 			}
 		},
 		{
@@ -774,7 +795,7 @@ export function buildFullRoadmap(
 				],
 				'n4-vocab': [mkN4VocabNode(3, 'Food, Home & Transit'), mkN4VocabNode(4, 'Nature, Body & Pairs')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[1], progress, conversations, n5ReadyForN4)],
-				'n4-exams': [makeExamNode(N4_ASSESSMENTS[0], progress, transcript)]
+				'n4-exams': [mkExam('n4-midterm')]
 			}
 		},
 		{
@@ -790,11 +811,12 @@ export function buildFullRoadmap(
 				],
 				'n4-vocab': [mkN4VocabNode(5, 'Emotions & Motion'), mkN4VocabNode(6, 'Society & Grammar Nuance')],
 				'n4-conversations': [makeConversationNode(N4_MANDATORY_CONVERSATIONS[2], progress, conversations, n5ReadyForN4)],
-				'n4-exams': [makeExamNode(N4_ASSESSMENTS[1], progress, transcript)]
+				'n4-exams': [mkExam('quiz-n4-q3-voice-keigo'), mkExam('final-n4-mock')]
 			}
 		}
 	];
 
+	const nextN4Exam = N4_ASSESSMENTS.find((a) => !transcript.bestByAssessment[a.id]?.passed) ?? N4_ASSESSMENTS[N4_ASSESSMENTS.length - 1];
 	const nextN4VocabCh = n4VocabPacing.earliestUnmastered?.pathUnit ?? 1;
 	const nextN4Conv = N4_MANDATORY_CONVERSATIONS.find((c) => !conversations.completed[c.id]) ?? N4_MANDATORY_CONVERSATIONS[0];
 
@@ -830,8 +852,14 @@ export function buildFullRoadmap(
 		{
 			id: 'n4-exams', num: 5, title: 'N4 Checkpoints', jp: 'N4 試験', tone: 'plum',
 			done: n4ExamsPassed, total: N4_ASSESSMENTS.length, pct: pct(n4ExamsPassed, N4_ASSESSMENTS.length), unitLabel: 'passed',
-			nextTodo: n4ExamsPassed >= N4_ASSESSMENTS.length ? 'JLPT N4 Certified!' : !n5ReadyForN4 ? 'Pass N5 first' : 'Take N4 Midterm / Final',
-			nextAction: { kind: 'href', label: 'N4 Exams', href: '/exam?id=n4-midterm' },
+			nextTodo: n4ExamsPassed >= N4_ASSESSMENTS.length
+				? `All ${N4_ASSESSMENTS.length} N4 exams passed!`
+				: !n5ReadyForN4
+					? 'Pass N5 first'
+					: isAssessmentUnlocked(nextN4Exam, progress, transcript, unlockCtx)
+						? `Due now: ${nextN4Exam.tierLabel}`
+						: nextN4Exam.tierLabel,
+			nextAction: { kind: 'href', label: 'N4 Exams', href: `/exam?id=${nextN4Exam.id}` },
 			labHref: '/exam'
 		}
 	];

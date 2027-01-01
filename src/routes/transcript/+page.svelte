@@ -2,8 +2,8 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import {
-		SYLLABUS_ASSESSMENTS, computeCourseAverage, computeN5Readiness, getAssessmentById,
-		isAssessmentUnlocked, loadTranscript, toLetterGrade, type TranscriptState
+		ALL_ASSESSMENTS, N4_ASSESSMENTS, SYLLABUS_ASSESSMENTS, computeCourseAverage, computeN5Readiness,
+		getAssessmentById, isAssessmentUnlocked, loadTranscript, toLetterGrade, type TranscriptState
 	} from '$lib/assessments';
 	import { FLUENCY_PATH, getAllGrammarItems } from '$lib/data/path';
 	import { createDefaultPathProgress, getMasteredUnitCount, getUnlockedKanjiSet, loadPathProgress, type PathProgress } from '$lib/pathStore';
@@ -50,6 +50,8 @@
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
 	let courseAvg = $derived(computeCourseAverage(transcript));
 	let examsPassed = $derived(SYLLABUS_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
+	let n4ExamsPassed = $derived(N4_ASSESSMENTS.filter((a) => transcript.bestByAssessment[a.id]?.passed).length);
+	let quizletsPassed = $derived(Object.entries(transcript.bestByAssessment).filter(([id, a]) => id.startsWith('quizlet:') && a.passed).length);
 	let failedAttempts = $derived(transcript.attempts.filter((a) => !a.passed).length);
 
 	let kanaStats = $derived.by(() => {
@@ -103,13 +105,13 @@
 		auditAbort = ctrl;
 		auditing = true; auditError = null; auditText = '';
 		try {
-			const examSummary = SYLLABUS_ASSESSMENTS.map((d) => {
+			const examSummary = ALL_ASSESSMENTS.map((d) => {
 				const b = transcript.bestByAssessment[d.id];
 				return b ? `${d.title}: ${b.passed ? 'PASS' : 'FAIL'} ${b.finalPercent}% (${b.letterGrade})` : `${d.title}: Not taken`;
 			});
 			await streamTranscriptAudit({
 				unitsMastered, totalUnits: FLUENCY_PATH.length, currentUnitTitle: `Unit ${currentUnit.order}: ${currentUnit.title}`,
-				examAverage: courseAvg, examsPassed, totalExams: SYLLABUS_ASSESSMENTS.length, examSummary,
+				examAverage: courseAvg, examsPassed: examsPassed + n4ExamsPassed, totalExams: ALL_ASSESSMENTS.length, examSummary,
 				kanaKnown: kanaStats.known, kanaTotal: totalKana, kanaAccuracy: kanaStats.accuracy,
 				vocabKnown: vocabStats.known, vocabTotal: totalVocab, vocabAccuracy: vocabStats.accuracy,
 				chronicMistakes: allMistakes.slice(0, 12)
@@ -144,7 +146,9 @@
 		<span>N5 Vocab: <strong>{n5Readiness.vocabPct}%</strong> ({vocabStats.n5Known}/{totalN5Vocab})</span>
 		<span>N5 Kanji: <strong>{n5Readiness.kanjiPct}%</strong> ({unlockedKanjiCount}/{totalN5Kanji})</span>
 		<span>Grammar: <strong>{n5Readiness.grammarPct}%</strong> ({grammarKnownCount}/{allGrammarItems.length})</span>
-		<span>Exams: <strong>{n5Readiness.examPct}%</strong> ({examsPassed}/{SYLLABUS_ASSESSMENTS.length})</span>
+		<span>N5 Exams: <strong>{n5Readiness.examPct}%</strong> ({examsPassed}/{SYLLABUS_ASSESSMENTS.length})</span>
+		{#if n4ExamsPassed > 0}<span>N4 Exams: <strong>{n4ExamsPassed}/{N4_ASSESSMENTS.length}</strong></span>{/if}
+		{#if quizletsPassed > 0}<span>Quizlets Passed: <strong>{quizletsPassed}</strong></span>{/if}
 	</div>
 </section>
 

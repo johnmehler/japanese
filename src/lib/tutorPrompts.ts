@@ -1,4 +1,4 @@
-import { getAssessmentById } from '$lib/assessments';
+import { getAssessmentById, getCoveredN4Topics, getCoveredVocabTopicTitles } from '$lib/assessments';
 import { getConversationById } from '$lib/conversations';
 import { getStageById, type MasteryLevel } from '$lib/data/curriculum';
 import { FLUENCY_PATH, formatUnitLessonsForPrompt, getUnitById } from '$lib/data/path';
@@ -191,39 +191,44 @@ export function buildExamSpec(body: ExamPayload): BuiltPromptSpec | null {
 	const def = getAssessmentById(body.assessmentId);
 	if (!def.hasSocraticSection) return null;
 
-	const covered = FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
+	const isN4 = def.jlpt === 'N4';
+	const covered = isN4 ? [] : FLUENCY_PATH.filter((u) => def.coveredUnitOrders.includes(u.order));
+	const n4Topics = isN4 ? getCoveredN4Topics(def) : [];
+	const vocabTopicTitles = getCoveredVocabTopicTitles(def);
 	const profile = normalizeLearnerProfile(body.learnerProfile, {
 		unitOrder: def.unlockAfterUnitOrder,
-		completedUnitIds: covered.map((u) => u.id),
+		completedUnitIds: isN4 ? FLUENCY_PATH.map((u) => u.id) : covered.map((u) => u.id),
 		unlockedKanji: Array.isArray(body.unlockedKanji) ? body.unlockedKanji : [],
 		includeCurrentUnit: true, maxUnitOrder: def.unlockAfterUnitOrder
 	});
 
 	const taughtKanji = covered.flatMap((u) => u.items).filter((i) => i.category === 'kanji')
 		.map((i) => `${i.prompt}(${i.answer}${i.subprompt ? `, ${i.subprompt}` : ''})`).join(', ');
-	const missed = filterMistakesForProfile(
-		Array.isArray(body.writtenMissed) ? body.writtenMissed.map((m) => ({ label: m.prompt, expected: m.answer, wrongInput: m.wrongInput })) : [],
-		profile, def.unlockAfterUnitOrder
-	);
+	const missed = isN4
+		? (Array.isArray(body.writtenMissed) ? body.writtenMissed.map((m) => ({ label: m.prompt, expected: m.answer, wrongInput: m.wrongInput })) : [])
+		: filterMistakesForProfile(
+			Array.isArray(body.writtenMissed) ? body.writtenMissed.map((m) => ({ label: m.prompt, expected: m.answer, wrongInput: m.wrongInput })) : [],
+			profile, def.unlockAfterUnitOrder
+		);
 
 	const totalQs = def.socraticQuestionCount || 4;
-	const examHeader = def.unlockAfterUnitOrder <= 7 && !profile.unlockedKanji.length ? def.title : `${def.title} (${def.jp})`;
+	const examHeader = !isN4 && def.unlockAfterUnitOrder <= 7 && !profile.unlockedKanji.length ? def.title : `${def.title} (${def.jp})`;
+	const syllabusBlock = isN4
+		? `JLPT N4 Syllabus Covered (${def.tierLabel}):\n${n4Topics.map((t) => `- ${t.title} (${t.jp}): ${t.summary}`).join('\n')}${vocabTopicTitles.length ? `\nCovered N4 Vocab Topic Units: ${vocabTopicTitles.join(', ')}` : ''}`
+		: `Syllabus covered:\n${covered.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`).join('\n')}${vocabTopicTitles.length ? `\nCovered N5 Vocab Topic Units: ${vocabTopicTitles.join(', ')}` : ''}\n\n**EXACT TAUGHT CONCEPT LESSONS ON THIS EXAM (strict boundary — ONLY test rules, terms, and readings present here):**\n${formatUnitLessonsForPrompt(covered)}`;
+
 	const system = `You are a strict university Japanese examiner administering Section II (Oral/Socratic Defense) of:
 **${examHeader}**
 Total exam questions in this section: **${totalQs}**
 
-Syllabus covered:
-${covered.map((u) => `Unit ${u.order}: ${u.title} (${u.socraticConcepts.join(', ')})`).join('\n')}
-
-**EXACT TAUGHT CONCEPT LESSONS ON THIS EXAM (strict boundary — ONLY test rules, terms, and readings present here):**
-${formatUnitLessonsForPrompt(covered)}
+${syllabusBlock}
 
 ${taughtKanji ? `Taught kanji on this exam: ${taughtKanji}` : ''}
 Items missed on Section I (Written): ${missed.length ? missed.slice(0, 8).map((m) => `${m.label} → ${m.expected} (wrote "${m.wrongInput}")`).join('; ') : 'None (perfect written section)'}
 
-${formatKnowledgeGuidelinesForPrompt(profile, { mode: 'exam', unitOrder: def.unlockAfterUnitOrder, allowKanji: def.unlockAfterUnitOrder >= 8 })}
+${isN4 ? 'The learner has completed JLPT N5 and is being examined on the JLPT N4 grammar & vocabulary listed above. Use natural JLPT N5/N4 kanji and Japanese sentences.' : formatKnowledgeGuidelinesForPrompt(profile, { mode: 'exam', unitOrder: def.unlockAfterUnitOrder, allowKanji: def.unlockAfterUnitOrder >= 8 })}
 
-STRICT FAIRNESS / 100% SHOT RULE: NEVER ask about untaught terms, untaught kanji readings, or unlearned words/grammar outside the exact taught syllabus and Learner Knowledge Guidelines above.
+STRICT FAIRNESS / 100% SHOT RULE: NEVER ask about untaught terms, untaught kanji readings, or unlearned words/grammar outside the exact taught syllabus${isN4 ? '' : ' and Learner Knowledge Guidelines'} above.
 
 ## Strict Formal Examination Rules
 1. Communicate strictly in **English** (Japanese only for target words/sentences).
@@ -234,15 +239,15 @@ STRICT FAIRNESS / 100% SHOT RULE: NEVER ask about untaught terms, untaught kanji
 <mistake>{"label":"short item/concept","expected":"correct rule/answer","wrongInput":"student answer"}</mistake>
 6. Test synthesis, production, and edge cases across the covered units (probing Section I misses).
 7. Immediately after **Question ${totalQs} of ${totalQs}**, grade Section II strictly (0–100; 90+ requires sharp precision, <70 for multiple errors), write a 2-sentence Examiner Critique, and append at the VERY END:
-<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>${buildNoPastTenseConstraintForProfile(profile, { unitOrder: def.unlockAfterUnitOrder })}`;
+<exam_grade>{"score":85,"critique":"Concise clinical critique of strengths and exact areas to drill."}</exam_grade>${isN4 ? '' : buildNoPastTenseConstraintForProfile(profile, { unitOrder: def.unlockAfterUnitOrder })}`;
 
 	const messages = sanitizeChatMessages(
 		body.messages,
-		`Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.${buildOpeningScopeReminder(profile, def.unlockAfterUnitOrder)}`
+		`Begin Section II of ${def.title}. Ask Question 1 of ${totalQs} directly.${isN4 ? '' : buildOpeningScopeReminder(profile, def.unlockAfterUnitOrder)}`
 	);
 	return {
 		system, messages, temperature: 0.35, maxOutputTokens: 1000,
-		scopeGuard: buildScopeGuardConfig(profile, { unitOrder: def.unlockAfterUnitOrder, allowKanji: def.unlockAfterUnitOrder >= 8 })
+		scopeGuard: isN4 ? undefined : buildScopeGuardConfig(profile, { unitOrder: def.unlockAfterUnitOrder, allowKanji: def.unlockAfterUnitOrder >= 8 })
 	};
 }
 

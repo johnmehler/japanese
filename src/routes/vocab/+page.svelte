@@ -9,6 +9,7 @@
 	import { computeLearnerKnowledgeProfile } from '$lib/learnerProfile';
 	import { loadSocraticState } from '$lib/socratic';
 	import { computeN4VocabPacing, computeN5VocabPacing } from '$lib/vocabPacing';
+	import { loadTranscript, type TranscriptState } from '$lib/assessments';
 	import { speakJapanese } from '$lib/audio';
 	import { SYNC_UPDATED_EVENT } from '$lib/cloudSync';
 	import { streamVocabSentenceCoach } from '$lib/tutorClient';
@@ -27,6 +28,7 @@
 	const vocabKey = (id: string) => `vocab:${id}`;
 
 	let mastery = $state<MasteryMap>({});
+	let transcript = $state<TranscriptState>({ attempts: [], bestByAssessment: {} });
 	let unlockedKanji = $state<Set<string>>(new Set());
 	let pathCurrentOrder = $state(6);
 	let vocabLevel = $state<'n5' | 'n4'>('n5');
@@ -78,6 +80,7 @@
 	onMount(() => {
 		const loadAll = () => {
 			mastery = loadMasteryMap();
+			transcript = loadTranscript();
 			const prog = loadPathProgress();
 			unlockedKanji = getUnlockedKanjiSet(prog, mastery);
 			pathCurrentOrder = prog.currentUnitIndex + 1;
@@ -519,6 +522,7 @@
 								{@const st = topicStats(topic)}
 								{@const pct = Math.round((st.known / Math.max(1, topic.words.length)) * 100)}
 								{@const nextPart = nextSetForTopic(topic)}
+								{@const quizletBest = transcript.bestByAssessment[`quizlet:vocab:${topic.id}`]}
 								<article class="set-card card" class:complete={pct === 100}>
 									<div class="topic-card-top">
 										<div>
@@ -542,14 +546,24 @@
 									</div>
 									<div class="progress-bar mini"><div class="progress-fill" style={`width: ${pct}%`}></div></div>
 									{#if topic.sets.length === 1}
-										<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(topic.sets[0])}>
-											{pct === 100 ? 'Review Unit' : `Study Unit (${topic.words.length} words) →`}
-										</button>
+										<div class="chip-row">
+											<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(topic.sets[0])}>
+												{pct === 100 ? 'Review Unit' : `Study Unit (${topic.words.length} words) →`}
+											</button>
+											<a href={`${base}/exam?id=quizlet:vocab:${topic.id}`} class="btn btn-sm" class:btn-primary={pct >= 80 && !quizletBest?.passed} class:btn-ghost={pct < 80 || Boolean(quizletBest?.passed)}>
+												{quizletBest?.passed ? `Quizlet ${quizletBest.letterGrade} ✓` : 'Quizlet →'}
+											</a>
+										</div>
 									{:else}
 										<div class="topic-parts-row">
-											<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(nextPart)}>
-												{pct === 100 ? 'Review Part 1' : `${st.known > 0 ? 'Continue' : 'Study'} ${nextPart.shortLabel} (${nextPart.words.length}) →`}
-											</button>
+											<div class="chip-row">
+												<button type="button" class="btn btn-sm" class:btn-primary={pct < 100} onclick={() => openStudySet(nextPart)}>
+													{pct === 100 ? 'Review Part 1' : `${st.known > 0 ? 'Continue' : 'Study'} ${nextPart.shortLabel} (${nextPart.words.length}) →`}
+												</button>
+												<a href={`${base}/exam?id=quizlet:vocab:${topic.id}`} class="btn btn-sm" class:btn-primary={pct >= 80 && !quizletBest?.passed} class:btn-ghost={pct < 80 || Boolean(quizletBest?.passed)}>
+													{quizletBest?.passed ? `Quizlet ${quizletBest.letterGrade} ✓` : 'Quizlet →'}
+												</a>
+											</div>
 											<div class="chip-row">
 												{#each topic.sets as part (part.id)}
 													{@const ps = setStats(part)}
@@ -731,7 +745,10 @@
 				</div>
 			{/if}
 			<div class="head-actions">
-				<button type="button" class="btn btn-primary" onclick={() => openStudySet(nextSetAfterActive)}>Study {nextSetAfterActive.label} →</button>
+				{#if activeSet.topicId && !isWeakDoubleDown}
+					<a href={`${base}/exam?id=quizlet:vocab:${activeSet.topicId}`} class="btn btn-primary">Take Topic Quizlet (Graded) →</a>
+				{/if}
+				<button type="button" class="btn" class:btn-primary={!activeSet.topicId || isWeakDoubleDown} onclick={() => openStudySet(nextSetAfterActive)}>Study {nextSetAfterActive.label} →</button>
 				{#if setMissedIds.length}<button type="button" class="btn" onclick={startWeakDoubleDown}>Double Down on Weak Words Now</button>{/if}
 				<button type="button" class="btn btn-ghost" onclick={() => (mode = 'browse')}>Back to Topic Units</button>
 			</div>

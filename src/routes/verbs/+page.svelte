@@ -341,6 +341,7 @@
 		{#each [['guide', 'Guide & Matrix'], ['classify', 'Godan vs Ichidan'], ['conjugate', 'Conjugation Drills']] as const as [t, lbl]}
 			<button type="button" class="btn" class:btn-primary={activeTab === t} onclick={() => switchTab(t)}>{lbl}</button>
 		{/each}
+		<a href={`${base}/exam?id=quizlet:verbs:N5`} class="btn btn-ghost">Verb Quizlet →</a>
 	</div>
 </div>
 
