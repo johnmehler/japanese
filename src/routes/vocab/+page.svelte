@@ -158,6 +158,14 @@
 			.sort((a, b) => weaknessScore(getRecord(mastery, vocabKey(b.id))) - weaknessScore(getRecord(mastery, vocabKey(a.id))));
 	});
 
+	function fillClozeSentence(item: VocabItem): { jp: string; en: string } | null {
+		if (!item.cloze) return null;
+		const useKanji = showKanji && Boolean(item.cloze.kanji);
+		const template = useKanji ? item.cloze.kanji! : item.cloze.jp;
+		const target = useKanji ? item.word : (item.kana || item.word);
+		return { jp: template.replace(/＿+/g, target), en: item.cloze.en };
+	}
+
 	function switchVocabLevel(lvl: 'n5' | 'n4') {
 		vocabLevel = lvl;
 		stageFilter = 'all';
@@ -396,22 +404,32 @@
 
 {#snippet vocabRow(item: VocabItem, sheet = false)}
 	{@const rec = getRecord(mastery, vocabKey(item.id))}
-	<div class="rec-row" class:row-known={sheet && rec.status === 'known'} class:row-weak={sheet && isWeakOrFlagged(rec)}>
-		<div class="chip-row" style="min-width:210px">
-			<button type="button" class="mini-audio" onclick={() => speakJapanese(item.kana || item.word)}>🔊</button>
-			<strong>{displayWord(item)}</strong>
-			{#if wordUsesKanji(item) && item.kana}<span class="rec-meta">{item.kana}</span>{/if}
-			<span class="mono rec-meta">{item.romaji}</span>
+	{@const example = sheet ? fillClozeSentence(item) : null}
+	<div class="rec-row" class:row-known={sheet && rec.status === 'known'} class:row-weak={sheet && isWeakOrFlagged(rec)} class:row-has-example={Boolean(example)}>
+		<div class="rec-row-main">
+			<div class="chip-row" style="min-width:210px">
+				<button type="button" class="mini-audio" onclick={() => speakJapanese(item.kana || item.word)}>🔊</button>
+				<strong>{displayWord(item)}</strong>
+				{#if wordUsesKanji(item) && item.kana}<span class="rec-meta">{item.kana}</span>{/if}
+				<span class="mono rec-meta">{item.romaji}</span>
+			</div>
+			<div style="flex:1;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">
+				<span style="font-size:0.9rem">{item.meaning}</span>
+				{#if item.pos}<span class="pos-pill">{item.pos}</span>{/if}
+			</div>
+			{#if !sheet && item.topicTitle}<span class="badge">{item.topicTitle}</span>{/if}
+			<div class="head-actions">
+				<button type="button" class="btn btn-xs" class:btn-primary={rec.status === 'known'} onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'known'))}>{rec.status === 'known' ? 'Known ✓' : sheet ? 'Already Know' : 'Mark Known'}</button>
+				<button type="button" class="btn btn-ghost btn-xs" onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'flagged'))}>{sheet ? (isWeakOrFlagged(rec) ? 'Flagged ✗' : 'Flag Weak') : 'Flag'}</button>
+			</div>
 		</div>
-		<div style="flex:1;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">
-			<span style="font-size:0.9rem">{item.meaning}</span>
-			{#if item.pos}<span class="pos-pill">{item.pos}</span>{/if}
-		</div>
-		{#if !sheet && item.topicTitle}<span class="badge">{item.topicTitle}</span>{/if}
-		<div class="head-actions">
-			<button type="button" class="btn btn-xs" class:btn-primary={rec.status === 'known'} onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'known'))}>{rec.status === 'known' ? 'Known ✓' : sheet ? 'Already Know' : 'Mark Known'}</button>
-			<button type="button" class="btn btn-ghost btn-xs" onclick={() => (mastery = setManualStatus(mastery, vocabKey(item.id), 'flagged'))}>{sheet ? (isWeakOrFlagged(rec) ? 'Flagged ✗' : 'Flag Weak') : 'Flag'}</button>
-		</div>
+		{#if example}
+			<div class="row-example">
+				<button type="button" class="mini-audio" onclick={() => speakJapanese(example.jp)} title="Listen to example sentence">🔊</button>
+				<span class="row-example-jp">{example.jp}</span>
+				<span class="row-example-en">— {example.en}</span>
+			</div>
+		{/if}
 	</div>
 {/snippet}
 
@@ -783,6 +801,11 @@
 	.part-pill.part-done { border-color: color-mix(in srgb, var(--success) 55%, var(--border)); background: var(--success-soft); color: var(--success); }
 	.row-known { border-left: 3px solid var(--success); }
 	.row-weak { border-left: 3px solid var(--primary); }
+	.rec-row-main { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; width: 100%; }
+	.row-has-example { flex-direction: column; align-items: stretch; gap: 0.38rem; }
+	.row-example { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; padding: 0.35rem 0.6rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border); font-size: 0.84rem; }
+	.row-example-jp { font-weight: 600; color: var(--text); }
+	.row-example-en { color: var(--text-secondary); }
 	.sent-head { padding: 1.2rem 1.35rem 0.9rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.75rem; }
 	.sent-stream-wrap { display: flex; flex-direction: column; min-height: 320px; max-height: 460px; overflow: hidden; }
 	.bank-chip { display: inline-flex; gap: 0.35rem; align-items: baseline; padding: 0.22rem 0.58rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); font-size: 0.78rem; }

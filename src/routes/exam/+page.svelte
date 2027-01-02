@@ -235,7 +235,10 @@
 				finalizeExam(Math.max(0, Math.min(100, Math.round(grade.score))), grade.critique?.trim() ?? '', false);
 			}
 		} catch {
-			if (!ctrl.signal.aborted) finalizeExam(null, 'Oral defense unavailable — graded on Section I written score.');
+			if (!ctrl.signal.aborted) {
+				socraticMsgs = [...socraticMsgs, { id: crypto.randomUUID(), role: 'assistant', content: 'Oral defense unavailable — graded on Section I written score.' }];
+				finalizeExam(null, 'Oral defense unavailable — graded on Section I written score.', false);
+			}
 		} finally {
 			if (examinerAbort === ctrl) { isStreaming = false; streamingText = ''; await scrollChat(); if (!finalAttempt) socraticInputEl?.focus(); }
 		}
