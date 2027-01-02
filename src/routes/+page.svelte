@@ -96,11 +96,26 @@
 
 	const clearTimer = () => { if (autoAdvanceTimer) { clearTimeout(autoAdvanceTimer); autoAdvanceTimer = null; } };
 	const exitToHome = () => { clearTimer(); socraticAbort?.abort(); isStreaming = false; isPastCatchUp = false; screen = 'home'; };
+	const cancelCalibration = () => { progress = { ...progress, calibrated: true }; savePathProgress(progress); screen = 'home'; };
+	const handleCalibrateStart = (idx: number) => {
+		if (hasExistingProgress && typeof window !== 'undefined') {
+			const ok = window.confirm('Recalibrating will reset your Fluency Path unit progress and path SRS schedule. Continue?');
+			if (!ok) return;
+		}
+		progress = calibrateStartUnit(idx);
+		screen = 'home';
+	};
 	const itemMasteryKey = (item: PathItem) => (item.category === 'kana' ? `kana:${item.prompt}` : `${item.category}:${item.id}`);
 
 	onDestroy(() => { clearTimer(); socraticAbort?.abort(); });
 
 	let currentUnit = $derived(FLUENCY_PATH[progress.currentUnitIndex] ?? FLUENCY_PATH[0]);
+	let hasExistingProgress = $derived(
+		progress.currentUnitIndex > 0 ||
+		progress.totalReviews > 0 ||
+		Object.keys(progress.unitMastery).length > 0 ||
+		Object.keys(progress.srsCards).length > 0
+	);
 	let dueItems = $derived(getDueReviewItems(progress));
 	let masteredCount = $derived(getMasteredUnitCount(progress));
 	let unlockedKanji = $derived(getUnlockedKanjiSet(progress, mastery));
@@ -447,9 +462,15 @@
 		<span class="badge badge-primary">Step 1 of 1 · Quick Calibration</span>
 		<h1 class="jp-serif">Where are you starting in Japanese?</h1>
 		<p class="page-desc">Pick your starting point. The system will guide you one measured step at a time: <strong>Spaced Reviews → Small New Batch → Jane Street Socratic Check</strong>.</p>
+		{#if hasExistingProgress}
+			<div class="onboard-keep">
+				<button type="button" class="btn btn-primary" onclick={cancelCalibration}>Cancel — Keep Current Progress</button>
+				<p class="rec-meta">You currently have saved progress (Unit {currentUnit.order}: {currentUnit.title}). Choosing a starting point below will reset your Fluency Path progress.</p>
+			</div>
+		{/if}
 		<div class="onboard-grid">
 			{#each [[0, 'UNIT 01', 'Complete Beginner', 'Start from scratch with Hiragana (あ–こ), pure vowel timing, and build up cleanly.'], [5, 'UNIT 06', 'I Can Read Kana', 'Skip basic kana drills and start at sentence structure (だ/です), は vs が, and core N5.'], [8, 'UNIT 09', 'I Know N5 Basics', 'Start at the verb conjugation engine, て-form, kanji radicals, and N4 fluency syntax.']] as const as [idx, tag, title, desc]}
-				<button type="button" class="onboard-choice" onclick={() => { progress = calibrateStartUnit(idx); screen = 'home'; }}>
+				<button type="button" class="onboard-choice" onclick={() => handleCalibrateStart(idx)}>
 					<span class="mono bad-c" style="font-size:0.72rem;font-weight:700">{tag}</span><strong>{title}</strong><p>{desc}</p>
 				</button>
 			{/each}
@@ -1035,6 +1056,7 @@
 
 <style>
 	.onboard { max-width: 760px; margin: 1.5rem auto; padding: 2rem; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 0.9rem; }
+	.onboard-keep { display: flex; flex-direction: column; align-items: center; gap: 0.45rem; width: 100%; padding: 0.85rem 1rem; border-radius: var(--radius-sm); background: var(--surface-alt); border: 1px solid var(--border-strong); }
 	.onboard-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.85rem; width: 100%; margin-top: 0.4rem; }
 	.onboard-choice { text-align: left; padding: 1.1rem; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface-alt); color: var(--text); display: flex; flex-direction: column; gap: 0.3rem; }
 	.onboard-choice:hover { border-color: var(--primary); }
